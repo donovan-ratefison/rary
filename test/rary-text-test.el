@@ -1,0 +1,381 @@
+;;; rary-text-test.el --- Tests for rary-text  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run in batch: no board is shown.  The Org ID locations go to a
+;; temporary file, not to the user directory.
+
+;;; Code:
+
+(require 'ert)
+(require 'rary-text)
+
+(setq org-id-locations-file (make-temp-file "rary-text-test-ids-"))
+
+(defmacro rary-text-test--with-board (&rest body)
+  "Run BODY in a new board buffer, then kill the buffer."
+  (declare (indent 0))
+  `(let ((buf (rary-board-create "*rary-text-test*")))
+     (unwind-protect
+         (with-current-buffer buf ,@body)
+       (kill-buffer buf))))
+
+(defun rary-text-test--valid-p (markup)
+  "Return non-nil when MARKUP is valid Pango markup for the converter.
+Tags must be known, balanced and properly nested.  The only entities
+are &amp; &lt; and &gt;.  No other < > or & is allowed."
+  (let ((stack nil) (pos 0) (ok t))
+    (while (and ok (string-match "<\\(/?\\)\\([a-z]+\\)\\([^<>]*\\)>\\|&\\([a-z]+\\);\\|[<>&]"
+                                 markup pos))
+      (setq pos (match-end 0))
+      (cond ((match-beginning 2)
+             (let ((tag (match-string 2 markup)))
+               (setq ok (member tag '("b" "i" "u" "s" "tt" "span")))
+               (if (equal (match-string 1 markup) "/")
+                   (setq ok (and ok (equal (pop stack) tag)))
+                 (push tag stack))))
+            ((match-beginning 4)
+             (setq ok (member (match-string 4 markup) '("amp" "lt" "gt"))))
+            (t (setq ok nil))))
+    (and ok (null stack))))
+
+(defun rary-text-test--plain (markup)
+  "Return the plain text of MARKUP: no tags, entities decoded."
+  (replace-regexp-in-string
+   "&\\(amp\\|lt\\|gt\\);" (lambda (m) (pcase m ("&amp;" "&") ("&lt;" "<") (_ ">")))
+   (replace-regexp-in-string "<[^>]*>" "" markup) t t))
+
+(defun rary-text-test--both (string)
+  "Return the Org and Markdown markup of STRING, checked valid."
+  (let ((org (rary-text-org-to-markup string))
+        (md (rary-text-markdown-to-markup string)))
+    (should (rary-text-test--valid-p org))
+    (should (rary-text-test--valid-p md))
+    (list org md)))
+
+(ert-deftest rary-text-test-org-constructs ()
+  (let ((m (rary-text-org-to-markup rary-text--demo-org)))
+    (should (rary-text-test--valid-p m))
+    (should (string-prefix-p "<span size=\"x-large\"><b>Org node</b></span>\n" m))
+    (should (string-match-p "<span size=\"x-large\"><b><span foreground=\"#[0-9a-f]+\">TODO</span> Plan the board</b></span> <span [^>]+>:work:demo:</span>" m))
+    (should (string-match-p "<span size=\"large\"><b><span [^>]+>DONE</span> Lists</b>" m))
+    (dolist (s '("<b>bold</b>" "<i>italic</i>" "<u>underline</u>" "<s>strike</s>"
+                 "<tt>code</tt>" "<tt>verbatim</tt>" "a &lt; b &amp; c &gt; d"
+                 "\n\u2022 first item\n  \u2022 nested item\n1. numbered\n"
+                 "\u2022 \u2610 open box" "\u2022 \u2611 done box" "\u2022 \u2612 partial box"
+                 "underline=\"single\">Org site</span>"
+                 "underline=\"single\">file:/etc/hostname</span>"
+                 "underline=\"single\">https://gnu.org</span>"
+                 "<tt> (message \"&lt;not run&gt;\" *no* /emphasis/) </tt>"
+                 "<tt> fixed width line </tt>" "<i>A quote in italic.</i>"
+                 "<tt>|------+-----|</tt>" "<tt>| foo  |  12 |</tt>"
+                 "\u2500\u2500\u2500\u2500"))
+      (should (string-search s m)))
+    ;; Hidden lines.
+    (dolist (s '("options" "comment" "SCHEDULED" "PROPERTIES" "CUSTOM_ID" ":END:" "begin_src"
+                 "end_src" "begin_quote" "#+" "**" "\n-----"))
+      (should-not (string-search s m)))
+    ;; A code block has a background.
+    (should (string-match-p "<span background=\"#[0-9a-f]\\{6\\}\"><tt> (message" m))))
+
+(ert-deftest rary-text-test-markdown-constructs ()
+  (let ((m (rary-text-markdown-to-markup rary-text--demo-md)))
+    (should (rary-text-test--valid-p m))
+    (should (string-prefix-p "<span size=\"x-large\"><b>Markdown node</b></span>\n" m))
+    (should (string-search "<span size=\"large\"><b>Lists</b></span>" m))
+    (dolist (s '("<b>bold</b>, <b>bold</b>, <i>italic</i>, <i>italic</i>, <s>strike</s> and <tt>code</tt>"
+                 "snake_case_name, 2 * 3 * 4."
+                 "\u2022 first item\n  \u2022 nested item\n1. numbered"
+                 "\u2022 \u2610 open box" "\u2022 \u2611 done box"
+                 "underline=\"single\">Markdown</span>" "underline=\"single\">https://gnu.org</span>"
+                 "underline=\"single\">logo</span>"
+                 "<tt> print(\"&lt;not run&gt;\", **kwargs) </tt>" "<i>A quote in italic.</i>"
+                 "<tt>| Name        | Qty |</tt>\n<tt>|-------------|-----|</tt>\n<tt>| foo         | 12  |</tt>\n<tt>| longer name | 3   |</tt>"
+                 "\u2500\u2500\u2500\u2500"))
+      (should (string-search s m)))
+    (dolist (s '("```" "python" "![" "](" "&gt; A quote" "***" "## "))
+      (should-not (string-search s m)))))
+
+(ert-deftest rary-text-test-headings-and-lines ()
+  (should (equal (rary-text-org-to-markup "*** Third\n**** Fourth")
+                 "<span><b>Third</b></span>\n<span><b>Fourth</b></span>"))
+  (should (equal (rary-text-markdown-to-markup "### Third ###")
+                 "<span><b>Third</b></span>"))
+  ;; Lines stay lines, blank lines stay, leading and trailing blank lines go.
+  (should (equal (rary-text-org-to-markup "\n\none\ntwo\n\nthree\n\n")
+                 "one\ntwo\n\nthree"))
+  (should (equal (rary-text-markdown-to-markup "---\n- - -\n___")
+                 (let ((r (concat "<span foreground=\"#8a94a6\" weight=\"normal\">"
+                                  (make-string 24 ?\u2500) "</span>")))
+                   (string-join (list r r r) "\n"))))
+  ;; A drawer without its :END: line is text.  A comment block is hidden.
+  (should (equal (rary-text-org-to-markup ":NOTE:\ntext") ":NOTE:\ntext"))
+  (should (equal (rary-text-org-to-markup "#+begin_comment\nhidden\n#+end_comment\nshown")
+                 "shown"))
+  (should (equal (rary-text-org-to-markup "#+BEGIN_CENTER\nmiddle\n#+END_CENTER") "middle"))
+  (let ((org-todo-keywords-1 '("WAIT")))
+    (should (string-search ">WAIT</span> Later" (rary-text-org-to-markup "* WAIT Later"))))
+  ;; Lowercase "todo" is not a keyword.
+  (should (equal (rary-text-org-to-markup "* todo list")
+                 "<span size=\"x-large\"><b>todo list</b></span>")))
+
+(ert-deftest rary-text-test-escaping ()
+  (pcase-let ((`(,org ,md) (rary-text-test--both "a < b & c > d")))
+    (should (equal org "a &lt; b &amp; c &gt; d"))
+    (should (equal md "a &lt; b &amp; c &gt; d")))
+  (should (equal (rary-text-org-to-markup "~<x>&~") "<tt>&lt;x&gt;&amp;</tt>"))
+  (should (equal (rary-text-markdown-to-markup "`<x>&`") "<tt>&lt;x&gt;&amp;</tt>"))
+  (should (equal (rary-text-markdown-to-markup "<b>raw</b>") "&lt;b&gt;raw&lt;/b&gt;"))
+  (should (equal (rary-text-org-to-markup "a\1b") "a\uFFFDb"))
+  (should (equal (rary-text-org-to-markup "a\r\nb") "a\nb")))
+
+(ert-deftest rary-text-test-bad-input ()
+  (dolist (s '("" "*bold" "**x" "*a /b* c/" "~<code" "=a <b=" "[[broken" "[[a][b" "[x](y" "`code"
+               "#+begin_src\n<x & y" "```\n<x &" "~~~js\n*a*" ":PROPERTIES:\nno end" "|a|b|\n|-|"
+               "* " "- [ ]" "*a *b* c*" "**a *b** c*" "_a *b_ c*" "<https://x" "[[*h][<x>]]"
+               "\\*not*" "* TODO" "#+title:" "|" "-" "1." ">"))
+    (rary-text-test--both s))
+  (should (equal (rary-text-org-to-markup "") ""))
+  (should (equal (rary-text-org-to-markup "*bold") "*bold"))
+  (should (equal (rary-text-markdown-to-markup "**x") "**x"))
+  ;; Random text made of syntax characters is always valid.
+  (let ((chars "*/_+~=[]()<>&`#|:-!\" \n\tab1."))
+    (random "rary-text")
+    (dotimes (_ 300)
+      (rary-text-test--both
+       (apply #'string (cl-loop repeat (random 40)
+                                collect (aref chars (random (length chars)))))))))
+
+(ert-deftest rary-text-test-emphasis-rules ()
+  (pcase-let ((`(,org ,md) (rary-text-test--both "a*b*c and 2 * 3 * 4 and x/usr/bin/y")))
+    (should (equal org "a*b*c and 2 * 3 * 4 and x/usr/bin/y"))
+    (should (equal md "a*b*c and 2 * 3 * 4 and x/usr/bin/y")))
+  (should (equal (rary-text-org-to-markup "a *b* c") "a <b>b</b> c"))
+  (should (equal (rary-text-org-to-markup "(*b*), /i/.") "(<b>b</b>), <i>i</i>."))
+  (should (equal (rary-text-org-to-markup "*bold /it/ x*") "<b>bold <i>it</i> x</b>"))
+  (should (equal (rary-text-org-to-markup "~*a*~ =/b/=") "<tt>*a*</tt> <tt>/b/</tt>"))
+  (should (equal (rary-text-markdown-to-markup "`**a**`") "<tt>**a**</tt>"))
+  (should (equal (rary-text-markdown-to-markup "snake_case_name") "snake_case_name"))
+  (should (equal (rary-text-markdown-to-markup "**b *i* x**") "<b>b <i>i</i> x</b>"))
+  ;; No emphasis or link inside a code block.
+  (should-not (string-search "<b>" (rary-text-org-to-markup "#+begin_src\n*a* [[x]]\n#+end_src")))
+  (should-not (string-search "underline" (rary-text-markdown-to-markup "```\n[a](b) **c**\n```"))))
+
+(ert-deftest rary-text-test-link-positions ()
+  (dolist (case '((org "* Head\nSee [[https://a.org][Site]], [[id:abc]] and https://c.d/x."
+                       (("Site" "https://a.org") ("id:abc" "id:abc") ("https://c.d/x" "https://c.d/x")))
+                  (markdown "# Head\nSee [Site](https://a.org), ![Pic](p.png) and <mailto:a@b.c>."
+                            (("Site" "https://a.org") ("Pic" "p.png")
+                             ("mailto:a@b.c" "mailto:a@b.c")))))
+    (pcase-let* ((`(,syntax ,text ,expected) case)
+                 (plain (rary-text-test--plain (car (rary-text--convert text syntax))))
+                 (links (rary-text-links text syntax)))
+      (should (= (length links) 3))
+      (cl-loop for (start end target) in links
+               for (shown want) in expected
+               do (should (equal (substring plain start end) shown))
+               do (should (equal target want)))))
+  (should-not (rary-text-links "[[x]]" 'plain)))
+
+(ert-deftest rary-text-test-refused-links ()
+  (dolist (target '("elisp:(kill-emacs)" "shell:rm -rf /tmp/x" "foo:bar" "help:car"))
+    (should-error (rary-text-follow target) :type 'user-error))
+  ;; Internal links need a node with a source.
+  (should-error (rary-text-follow "*Heading") :type 'user-error)
+  (rary-text-test--with-board
+    (rary-add-node :id "a" :format 'org :text "[[elisp:(kill-emacs)][x]]")
+    (rary-select '("a"))
+    (should-error (rary-text-follow-link) :type 'user-error)))
+
+(ert-deftest rary-text-test-file-link ()
+  (let* ((dir (make-temp-file "rary-text-test-" t))
+         (file (expand-file-name "target.txt" dir)))
+    (unwind-protect
+        (progn
+          (write-region "hello" nil file)
+          (save-window-excursion
+            (let ((default-directory (file-name-as-directory dir)))
+              (rary-text-follow "file:target.txt"))
+            (should (equal (buffer-file-name) file))
+            (kill-buffer)))
+      (delete-directory dir t))))
+
+(defun rary-text-test--org-file (dir)
+  "Write a test Org file in DIR and return its name."
+  (let ((file (expand-file-name "notes.org" dir)))
+    (write-region "* TODO First heading :tag:
+Body line.
+** Child
+Child text.
+* Second
+Other text.
+" nil file)
+    file))
+
+(ert-deftest rary-text-test-references ()
+  (let* ((dir (make-temp-file "rary-text-test-" t))
+         (org (rary-text-test--org-file dir))
+         (md (expand-file-name "page.md" dir))
+         (txt (expand-file-name "page.txt" dir))
+         src)
+    (unwind-protect
+        (rary-text-test--with-board
+          (write-region "# Page\ntext" nil md)
+          (write-region "plain" nil txt)
+          (setq src (find-file-noselect org))
+          (let* ((marker (with-current-buffer src (goto-char (point-min)) (point-marker)))
+                 (id (rary-text-add-ref-node "org-id" marker :id "h" :x 0 :y 0))
+                 (node (rary-node id))
+                 (data (rary-node-data node)))
+            (should (equal id "h"))
+            (should (equal (plist-get data :ref-type) "org-id"))
+            (should (stringp (plist-get data :ref)))
+            (should (equal (expand-file-name (plist-get data :ref-file)) org))
+            ;; The ID is made in the buffer, the file is not saved.
+            (should (buffer-modified-p src))
+            (should (equal (rary-node-title node) "First heading"))
+            (should (eq (rary-node-format node) 'org))
+            (should (string-match-p "\\`:PROPERTIES:\n:ID: +.+\n:END:\nBody line.\n\\*\\* Child\nChild text.\n\\'"
+                                    (rary-node-text node)))
+            (should (string-search "<b>Child</b>" (rary-text-format node)))
+            ;; An edit of the live buffer, then a refresh.
+            (with-current-buffer src
+              (goto-char (point-min))
+              (search-forward "Body line.")
+              (insert " More.")
+              (save-buffer))
+            (rary-text-refresh)
+            (should (string-search "Body line. More." (rary-node-text (rary-node "h"))))
+            ;; From the file on disk, without a live buffer: no new buffer stays.
+            (kill-buffer src)
+            (with-temp-file org
+              (insert-file-contents org)
+              (search-forward "More.")
+              (insert " Disk."))
+            (rary-text-refresh)
+            (should (string-search "More. Disk." (rary-node-text (rary-node "h"))))
+            (should-not (find-buffer-visiting org))
+            ;; A missing file keeps the cache and marks the node.
+            (let ((cache (rary-node-text (rary-node "h"))))
+              (delete-file org)
+              (rary-text-refresh)
+              (should (equal (rary-node-text (rary-node "h")) cache))
+              (should (member "h" rary-text--missing))
+              (should (string-search "Source missing" (rary-text-format (rary-node "h")))))
+            ;; Detach: the node owns its text.
+            (rary-text-detach "h")
+            (should-not (plist-get (rary-node-data (rary-node "h")) :ref-type))
+            (should-not (member "h" rary-text--missing))
+            (should-not (string-search "Source missing" (rary-text-format (rary-node "h")))))
+          ;; File nodes.
+          (let ((node (rary-node (rary-text-add-ref-node "file" md :x 0 :y 0))))
+            (should (equal (rary-node-title node) "page.md"))
+            (should (eq (rary-node-format node) 'markdown))
+            (should (equal (rary-node-text node) "# Page\ntext"))
+            (should (equal (plist-get (rary-node-data node) :ref-type) "file")))
+          (should (eq (rary-node-format (rary-node (rary-text-add-ref-node "file" txt :x 0 :y 0)))
+                      'plain))
+          (should-error (rary-text-add-ref-node "file" (expand-file-name "none.md" dir))
+                        :type 'user-error))
+      (when (buffer-live-p src)
+        (with-current-buffer src (set-buffer-modified-p nil))
+        (kill-buffer src))
+      (delete-directory dir t))))
+
+(ert-deftest rary-text-test-live-sync ()
+  (let* ((dir (make-temp-file "rary-text-test-" t))
+         (md (expand-file-name "live.md" dir))
+         src)
+    (unwind-protect
+        (rary-text-test--with-board
+          (write-region "one" nil md)
+          (setq src (find-file-noselect md))
+          (rary-text-add-ref-node "file" md :id "f" :x 0 :y 0)
+          (rary-text--watch)
+          (should (memq src rary-text--watched))
+          (with-current-buffer src
+            (goto-char (point-max))
+            (insert " two"))
+          (accept-process-output nil 0.8)
+          (should (equal (rary-node-text (rary-node "f")) "one two"))
+          ;; No board references the buffer: the hooks go.
+          (rary-delete-node "f")
+          (rary-text--watch)
+          (should-not (memq src rary-text--watched))
+          (should-not (memq #'rary-text--source-changed
+                            (buffer-local-value 'after-change-functions src))))
+      (when (buffer-live-p src)
+        (with-current-buffer src (set-buffer-modified-p nil))
+        (kill-buffer src))
+      (delete-directory dir t))))
+
+(ert-deftest rary-text-test-edit-owned ()
+  (let ((rary-text-edit-display 'window))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text "old")
+      (let ((board (current-buffer))
+            (ed (rary-text-edit "a")))
+        (should (buffer-live-p ed))
+        (with-current-buffer ed
+          (should (derived-mode-p 'org-mode))
+          (should rary-text-edit-mode)
+          (should (equal (buffer-string) "old")))
+        ;; A second activation selects the same editor.
+        (with-current-buffer board
+          (should (eq (rary-text-edit "a") ed)))
+        (with-current-buffer ed
+          (erase-buffer)
+          (insert "new *text*")
+          (rary-text-edit-finish))
+        (should-not (buffer-live-p ed))
+        (with-current-buffer board
+          (should (equal (rary-node-text (rary-node "a")) "new *text*"))
+          ;; Cancel keeps the node text.
+          (setq ed (rary-text-edit "a"))
+          (with-current-buffer ed
+            (insert "dropped")
+            (rary-text-edit-abort))
+          (should-not (buffer-live-p ed))
+          (should (equal (rary-node-text (rary-node "a")) "new *text*"))
+          ;; A deleted node: the save reports it and the editor stays.
+          (setq ed (rary-text-edit "a"))
+          (rary-delete-node "a")
+          (with-current-buffer ed
+            (should-error (rary-text-edit-finish) :type 'user-error))
+          (should (buffer-live-p ed))
+          (with-current-buffer ed (rary-text-edit-abort))
+          ;; Other formats have no editor.
+          (rary-add-node :id "x" :format 'image)
+          (should-not (rary-text-edit "x")))))))
+
+(ert-deftest rary-text-test-edit-reference ()
+  (let* ((rary-text-edit-display 'window)
+         (dir (make-temp-file "rary-text-test-" t))
+         (org (rary-text-test--org-file dir))
+         src)
+    (unwind-protect
+        (rary-text-test--with-board
+          (setq src (find-file-noselect org))
+          (rary-text-add-ref-node "org-id" (with-current-buffer src (point-min-marker)) :id "h")
+          (let ((ed (rary-text-edit "h")))
+            (with-current-buffer ed
+              (should (eq (buffer-base-buffer) src))
+              (should (string-prefix-p "* TODO First heading" (buffer-string)))
+              (should-not (string-search "Second" (buffer-string)))
+              (goto-char (point-max))
+              (insert "Added line.\n")
+              (rary-text-edit-finish))
+            (should-not (buffer-live-p ed))
+            (should-not (buffer-modified-p src))
+            (should (string-search "Added line." (with-temp-buffer
+                                                   (insert-file-contents org)
+                                                   (buffer-string))))
+            (should (string-search "Added line." (rary-node-text (rary-node "h"))))))
+      (when (buffer-live-p src)
+        (kill-buffer src))
+      (delete-directory dir t))))
+
+(provide 'rary-text-test)
+;;; rary-text-test.el ends here

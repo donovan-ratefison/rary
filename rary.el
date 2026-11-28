@@ -71,6 +71,11 @@ OP is `add', `update' or `delete'.  TYPE is `node' or `edge'.")
 (defvar rary-node-activate-functions nil
   "Functions called with a node ID by the command `rary-activate'.")
 
+(defvar rary-inhibit-undo nil
+  "When non-nil, model changes are not recorded as undo steps.
+Bind it around a change that does not come from the user, for example
+a refresh from an external source.")
+
 (defvar rary-node-click-functions nil
   "Functions called with ID, X and Y after a plain click on node ID.
 X and Y are the world coordinates of the click.  The hook runs only
@@ -296,14 +301,16 @@ Run `rary-selection-changed-hook' when the selection changes."
 MOVED is the node ID for a move.  Record only the first move of a node
 in a step: it has the start position.  Outside `rary-undo-group', the
 change is one step.  In bulk mode, empty the stacks."
-  (if rary--bulk
-      (rary--reset-undo)
+  (cond
+   (rary--bulk (rary--reset-undo))
+   (rary-inhibit-undo)
+   (t
     (unless (and moved (gethash moved rary--moved))
       (when moved
         (puthash moved t rary--moved))
       (push entry rary--step))
     (when (zerop rary--depth)
-      (rary--end-step))))
+      (rary--end-step)))))
 
 (defun rary--end-step ()
   "Close the open step: push it on the undo stack and clear the redo stack.
@@ -843,7 +850,7 @@ See `rary-mode'.  All model changes of the drag are one undo step."
           ('move (unless moved
                    (rary-select (list id))
                    (when (and single (not double))
-                     (run-hook-with-args 'rary-node-click-functions id (car w0) (cdr w0))))))
+                     (run-hook-with-args-until-success 'rary-node-click-functions id (car w0) (cdr w0))))))
         (rary-redraw)
         ;; The loop reads the button release.  Give a double click back
         ;; to the command loop, for `rary-activate'.

@@ -1,0 +1,1259 @@
+;;; rary-text.el --- Org and Markdown nodes for rary boards  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.  See the file LICENSE.
+
+;;; Commentary:
+
+;; Org and Markdown as node content.  The notes stay in Org or
+;; Markdown, the board adds the spatial layout.
+;;
+;; - The formats `org' and `markdown' show rendered text.  One
+;;   line-based converter makes Pango markup for the two syntaxes.
+;; - Links in a node are clickable (`rary-node-click-functions') and
+;;   `rary-text-follow-link' follows them from the keyboard.
+;; - A double click or RET opens an editor over the node.
+;; - A node can reference a source: an Org heading by ID, or a file.
+;;   The source stays the source of truth.  The node text is a cache.
+;;   The board follows the changes of the source buffers.
+;;
+;; Entry points: `rary-text-demo', `rary-text-add-org-heading',
+;; `rary-text-add-file', `rary-text-send-heading-to-board'.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'color)
+(require 'rary)
+(require 'org)
+(require 'org-id)
+
+(defvar rary-node-click-functions)
+
+;;; Options
+
+(defcustom rary-text-edit-display 'child-frame
+  "How to show the editor of a node.
+`child-frame' shows it in a child frame over the node.  `window'
+shows it in a normal window.  Without a graphic display, the editor
+always uses a window."
+  :type '(choice (const child-frame) (const window))
+  :group 'rary)
+
+;;; Colors
+
+(defvar rary-text--colors nil
+  "Plist of the markup tags that carry colors, or nil before the first use.
+`rary-text--colors' computes it from the faces.")
+
+(defconst rary-text--fallback-colors
+  '(:link "#2563eb" :code "#eceff3" :todo "#dc2626" :done "#16a34a" :dim "#8a94a6")
+  "Colors when there is no graphic display or a face has no color.")
+
+(defun rary-text--face-color (face attr fallback)
+  "Return the color ATTR of FACE as #rrggbb, or FALLBACK."
+  (let* ((name (and (display-graphic-p) (face-attribute face attr nil t)))
+         (rgb (and (stringp name) (color-name-to-rgb name))))
+    (if rgb (apply #'color-rgb-to-hex (append rgb '(2))) fallback)))
+
+(defun rary-text--code-background ()
+  "Return the background of code.
+Use the `org-block' face, else a derivation of the `default' face."
+  (let ((fb (plist-get rary-text--fallback-colors :code)))
+    (or (let ((c (rary-text--face-color 'org-block :background nil)))
+          (and c (not (equal c (rary-text--face-color 'default :background nil))) c))
+        (let ((bg (rary-text--face-color 'default :background nil)))
+          (cond ((null bg) fb)
+                ((color-dark-p (color-name-to-rgb bg)) (color-lighten-name bg 12))
+                (t (color-darken-name bg 7)))))))
+
+(defun rary-text--colors ()
+  "Return the color tags, and compute them when needed."
+  (or rary-text--colors
+      (let ((fb rary-text--fallback-colors))
+        (setq rary-text--colors
+              (list :link (format "<span foreground=\"%s\" underline=\"single\">"
+                                  (rary-text--face-color 'link :foreground (plist-get fb :link)))
+                    :code (format "<span background=\"%s\"><tt>" (rary-text--code-background))
+                    :todo (format "<span foreground=\"%s\">"
+                                  (rary-text--face-color 'org-todo :foreground (plist-get fb :todo)))
+                    :done (format "<span foreground=\"%s\">"
+                                  (rary-text--face-color 'org-done :foreground (plist-get fb :done)))
+                    :dim (format "<span foreground=\"%s\" weight=\"normal\">"
+                                 (rary-text--face-color 'shadow :foreground (plist-get fb :dim))))))))
+
+;;; Converter state (bound by `rary-text--convert')
+
+(defvar rary-text--syntax nil "The syntax of the conversion: `org' or `markdown'.")
+(defvar rary-text--inline-re nil "The inline regexp of the syntax.")
+(defvar rary-text--markers nil "The emphasis markers of the syntax.")
+(defvar rary-text--out nil "The markup pieces in reverse order.")
+(defvar rary-text--pos 0 "The count of plain characters in the output.")
+(defvar rary-text--links nil "The links (START END TARGET) in reverse order.")
+(defvar rary-text--sep nil
+  "Newlines to put before the next output, or nil before the first output.")
+
+(defun rary-text--escape (s)
+  "Return S with &, < and > escaped.
+Replace the control characters that Pango markup refuses with U+FFFD."
+  (if (string-match-p "[&<>\0-\b\v\f\016-\037]" s)
+      (replace-regexp-in-string
+       "[&<>\0-\b\v\f\016-\037]"
+       (lambda (c) (pcase c ("&" "&amp;") ("<" "&lt;") (">" "&gt;") (_ "\uFFFD")))
+       s t t)
+    s))
+
+(defun rary-text--push (markup n)
+  "Push MARKUP that shows N plain characters.  Put the pending newlines first."
+  (if (not rary-text--sep)
+      (setq rary-text--sep 0)
+    (when (> rary-text--sep 0)
+      (push (make-string rary-text--sep ?\n) rary-text--out)
+      (cl-incf rary-text--pos rary-text--sep)
+      (setq rary-text--sep 0)))
+  (push markup rary-text--out)
+  (cl-incf rary-text--pos n))
+
+(defun rary-text--put (s)
+  "Put the source text S, escaped."
+  (unless (equal s "")
+    (rary-text--push (rary-text--escape s) (length s))))
+
+(defun rary-text--tag (tag)
+  "Put the markup TAG."
+  (rary-text--push tag 0))
+
+(defun rary-text--eol ()
+  "End the output line.  Do nothing before the first output."
+  (when rary-text--sep
+    (cl-incf rary-text--sep)))
+
+(defun rary-text--color (key)
+  "Return the color tag KEY of `rary-text--colors'."
+  (plist-get (rary-text--colors) key))
+
+;;; Inline syntax
+
+(defconst rary-text--pre "\\(?:^\\|[-[:space:](\"'{]\\)"
+  "Characters before an emphasis marker (the Org rule).")
+
+(defconst rary-text--body "\\(?5:[^[:space:]]\\|[^[:space:]].*?[^[:space:]]\\)\\4"
+  "Emphasis body and closing marker.")
+
+(defconst rary-text--post "\\(?:$\\|[][[:space:].,:!?;'\")}-]\\)"
+  "Characters after an emphasis marker (the Org rule).")
+
+(defconst rary-text--url
+  "\\(?3:\\(?:https?\\|mailto\\|file\\):[^][[:space:]<>\"'()]*[^][[:space:]<>\"'().,;:!?]\\)"
+  "Plain URL.  The last character is not a punctuation mark.")
+
+(defun rary-text--link (target text)
+  "Put a link to TARGET that shows TEXT, and record its position."
+  (rary-text--tag (rary-text--color :link))
+  (let ((start rary-text--pos))
+    (rary-text--put text)
+    (push (list start rary-text--pos target) rary-text--links))
+  (rary-text--tag "</span>"))
+
+(defun rary-text--inline (s)
+  "Put the line S with its inline markup.
+Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
+4 emphasis marker, 5 emphasis body, 7 code span, 8 image mark."
+  (let ((start 0))
+    (while (string-match rary-text--inline-re s start)
+      (let ((beg (match-beginning 0))
+            (end (match-end 0))
+            (target (match-string 1 s))
+            (text (match-string 2 s))
+            (url (match-string 3 s))
+            (marker (match-string 4 s))
+            (marker-beg (match-beginning 4))
+            (body (match-string 5 s))
+            (body-end (match-end 5))
+            (code (match-string 7 s)))
+        (if marker
+            (let ((m (assoc marker rary-text--markers)))
+              (rary-text--put (substring s start marker-beg))
+              (rary-text--tag (nth 1 m))
+              (if (nth 3 m) (rary-text--put body) (rary-text--inline body))
+              (rary-text--tag (nth 2 m))
+              ;; Continue at the character after the marker, so that it
+              ;; can be the boundary before the next marker.
+              (setq start (+ body-end (length marker))))
+          (rary-text--put (substring s start beg))
+          (cond (code (rary-text--tag "<tt>") (rary-text--put code) (rary-text--tag "</tt>"))
+                (url (rary-text--link url url))
+                (t (rary-text--link target (if (member text '(nil "")) target text))))
+          (setq start end))))
+    (rary-text--put (substring s start))))
+
+;;; Line handlers
+;;
+;; A handler gets the LINE (with its match data), the vector LINES
+;; and the index I.  It returns the index of the next line, or nil for
+;; I + 1.
+
+(defun rary-text--para (line &rest _)
+  "Put LINE as paragraph text."
+  (rary-text--inline line)
+  (rary-text--eol)
+  nil)
+
+(defun rary-text--italic (line)
+  "Put LINE as italic paragraph text."
+  (rary-text--tag "<i>")
+  (rary-text--inline line)
+  (rary-text--tag "</i>")
+  (rary-text--eol))
+
+(defvar rary-text--todo-cache nil "Cons (KEYWORDS . REGEXP) of `rary-text--todo-re'.")
+
+(defun rary-text--todo-re ()
+  "Return the regexp of a TODO keyword at the start of a heading."
+  (let ((kws (bound-and-true-p org-todo-keywords-1)))
+    (unless (and rary-text--todo-cache (eq (car rary-text--todo-cache) kws))
+      (setq rary-text--todo-cache
+            (cons kws (concat "\\`" (regexp-opt (delete-dups (append '("TODO" "DONE") kws)) t)
+                              "\\(?: +\\|\\'\\)"))))
+    (cdr rary-text--todo-cache)))
+
+(defun rary-text--split-heading (text)
+  "Return (TODO TITLE TAGS) of TEXT, an Org heading without its stars."
+  (let (todo tags)
+    (when (string-match "[ \t]+\\(:[[:alnum:]_@#%:]+:\\)[ \t]*\\'" text)
+      (setq tags (match-string 1 text)
+            text (substring text 0 (match-beginning 0))))
+    (let ((case-fold-search nil))
+      (when (string-match (rary-text--todo-re) text)
+        (setq todo (match-string 1 text)
+              text (substring text (match-end 0)))))
+    (list todo (string-trim-right text) tags)))
+
+(defun rary-text--heading (level text)
+  "Put a heading of LEVEL with TEXT.  Org TEXT can have a TODO keyword and tags."
+  (pcase-let ((`(,todo ,title ,tags) (if (eq rary-text--syntax 'org)
+                                         (rary-text--split-heading text)
+                                       (list nil text nil))))
+    (rary-text--tag (pcase level
+                      (1 "<span size=\"x-large\"><b>")
+                      (2 "<span size=\"large\"><b>")
+                      (_ "<span><b>")))
+    (when todo
+      (rary-text--tag (rary-text--color (if (member todo (cons "DONE" (bound-and-true-p
+                                                                       org-done-keywords)))
+                                            :done :todo)))
+      (rary-text--put todo)
+      (rary-text--tag "</span>")
+      (unless (equal title "") (rary-text--put " ")))
+    (rary-text--inline title)
+    (rary-text--tag "</b></span>")
+    (when tags
+      (rary-text--put " ")
+      (rary-text--tag (rary-text--color :dim))
+      (rary-text--put tags)
+      (rary-text--tag "</span>"))
+    (rary-text--eol)))
+
+(defun rary-text--h-heading (line &rest _)
+  "Handle a heading LINE: group 1 is the stars or hashes, group 2 the text."
+  (rary-text--heading (length (match-string 1 line)) (or (match-string 2 line) ""))
+  nil)
+
+(defun rary-text--h-title (line &rest _)
+  "Handle a #+title: LINE: show its value as a level 1 heading."
+  (rary-text--heading 1 (match-string 1 line))
+  nil)
+
+(defun rary-text--code (lines)
+  "Put LINES as a code block: monospace on a background, never interpreted.
+Pad the lines to the same width, so that the background is a rectangle."
+  (let* ((lines (mapcar (lambda (l) (string-replace "\t" "        " l)) lines))
+         (width (apply #'max 0 (mapcar #'string-width lines))))
+    (dolist (l lines)
+      (rary-text--tag (rary-text--color :code))
+      (rary-text--put (concat " " l (make-string (- width (string-width l)) ?\s) " "))
+      (rary-text--tag "</tt></span>")
+      (rary-text--eol))))
+
+(defun rary-text--collect (re lines i)
+  "Return the index of the first line from I in LINES that does not match RE."
+  (while (and (< i (length lines)) (string-match-p re (aref lines i)))
+    (cl-incf i))
+  i)
+
+(defun rary-text--find (re lines i)
+  "Return the index of the first line from I in LINES that matches RE, or nil."
+  (cl-loop for j from i below (length lines)
+           when (string-match-p re (aref lines j)) return j))
+
+(defun rary-text--h-block (line lines i)
+  "Handle an Org #+begin_ LINE at I in LINES: group 1 is the block name."
+  (let* ((name (downcase (match-string 1 line)))
+         (end (or (rary-text--find (concat "^[ \t]*#\\+end_" (regexp-quote name)
+                                           "\\(?:[ \t]\\|$\\)")
+                                   lines (1+ i))
+                  (length lines)))
+         (body (append (substring lines (1+ i) end) nil)))
+    (pcase name
+      ((or "src" "example" "export") (rary-text--code body))
+      ((or "quote" "verse") (mapc #'rary-text--italic body))
+      ("comment" nil)
+      ;; Other blocks: hide the begin and end lines, show the content.
+      (_ (setq end i)))
+    (1+ end)))
+
+(defun rary-text--h-fence (line lines i)
+  "Handle a Markdown fence LINE at I in LINES: group 1 is the fence."
+  (let* ((fence (match-string 1 line))
+         (end (or (rary-text--find (concat "^[ \t]*" (regexp-quote fence)
+                                           (regexp-quote (substring fence 0 1)) "*[ \t]*$")
+                                   lines (1+ i))
+                  (length lines))))
+    (rary-text--code (append (substring lines (1+ i) end) nil))
+    (1+ end)))
+
+(defun rary-text--h-fixed (_line lines i)
+  "Handle the Org fixed-width lines (\": \") from I in LINES."
+  (let ((end (rary-text--collect "^[ \t]*:\\(?: \\|$\\)" lines i)))
+    (rary-text--code (mapcar (lambda (l) (replace-regexp-in-string "\\`[ \t]*: ?" "" l))
+                             (substring lines i end)))
+    end))
+
+(defun rary-text--h-drawer (line lines i)
+  "Handle an Org drawer start LINE at I in LINES: hide the drawer.
+A drawer without its :END: line before the next heading is text."
+  (let ((end (cl-loop for j from (1+ i) below (length lines)
+                      for l = (aref lines j)
+                      until (string-match-p "^\\*+ " l)
+                      when (string-match-p "^[ \t]*:END:[ \t]*$" l) return j)))
+    (cond ((string-match-p "\\`[ \t]*:END:" line) nil)
+          (end (1+ end))
+          (t (rary-text--para line)))))
+
+(defun rary-text--table-cells (line)
+  "Return the trimmed cells of the Markdown table LINE."
+  (mapcar #'string-trim
+          (split-string (string-trim line "[ \t]*|?" "|?[ \t]*") "|")))
+
+(defun rary-text--h-table (_line lines i)
+  "Handle the table lines from I in LINES.
+Org tables stay as typed.  Markdown tables are aligned."
+  (let* ((end (rary-text--collect "^[ \t]*|" lines i))
+         (rows (append (substring lines i end) nil)))
+    (if (eq rary-text--syntax 'org)
+        (setq rows (mapcar #'string-trim-left rows))
+      (let* ((cells (mapcar #'rary-text--table-cells rows))
+             (sep-p (lambda (row) (cl-every (lambda (c) (string-match-p "\\`:?-+:?\\'" c)) row)))
+             (widths (make-list (apply #'max (mapcar #'length cells)) 1)))
+        (dolist (row cells)
+          (unless (funcall sep-p row)
+            (cl-loop for c in row for cell on widths
+                     do (setcar cell (max (car cell) (string-width c))))))
+        (setq rows
+              (mapcar (lambda (row)
+                        (if (funcall sep-p row)
+                            (concat "|" (mapconcat (lambda (w) (make-string (+ w 2) ?-)) widths "|")
+                                    "|")
+                          (concat "| "
+                                  (mapconcat (lambda (w)
+                                               (let ((c (or (pop row) "")))
+                                                 (concat c (make-string (- w (string-width c)) ?\s))))
+                                             widths " | ")
+                                  " |")))
+                      cells))))
+    (dolist (r rows)
+      (rary-text--tag "<tt>")
+      (rary-text--put r)
+      (rary-text--tag "</tt>")
+      (rary-text--eol))
+    end))
+
+(defun rary-text--h-rule (&rest _)
+  "Put a horizontal rule."
+  (rary-text--tag (rary-text--color :dim))
+  (rary-text--put (make-string 24 ?\u2500))
+  (rary-text--tag "</span>")
+  (rary-text--eol)
+  nil)
+
+(defun rary-text--h-quote (line &rest _)
+  "Handle a Markdown quote LINE: group 1 is the text."
+  (rary-text--italic (match-string 1 line))
+  nil)
+
+(defun rary-text--h-item (line &rest _)
+  "Handle a list item LINE.
+Groups: 1 indentation, 2 bullet, 3 checkbox state, 4 text."
+  (let ((indent (match-string 1 line))
+        (bullet (match-string 2 line))
+        (box (match-string 3 line))
+        (text (match-string 4 line)))
+    (rary-text--put (concat indent
+                            (if (string-match-p "[0-9]" bullet) bullet "\u2022")
+                            " "
+                            (pcase box
+                              ('nil "")
+                              (" " "\u2610 ")
+                              ("-" "\u2612 ")
+                              (_ "\u2611 "))))
+    (rary-text--para text)))
+
+;;; Syntaxes
+
+(defconst rary-text--item-re
+  "^\\([ \t]*\\)\\([-+*]\\|[0-9]+[.)]\\)\\(?:[ \t]+\\|$\\)\\(?:\\[\\([ xX-]\\)\\][ \t]*\\)?\\(.*\\)$"
+  "List item.  Groups: 1 indentation, 2 bullet, 3 checkbox state, 4 text.")
+
+(defconst rary-text--syntaxes
+  `((org
+     :inline ,(concat "\\[\\[\\(?1:[^][]+\\)\\]\\(?:\\[\\(?2:[^]]+\\)\\]\\)?\\]"
+                      "\\|" rary-text--url
+                      "\\|" rary-text--pre "\\(?4:[*/_+~=]\\)" rary-text--body rary-text--post)
+     :markers (("*" "<b>" "</b>") ("/" "<i>" "</i>") ("_" "<u>" "</u>") ("+" "<s>" "</s>")
+               ("~" "<tt>" "</tt>" t) ("=" "<tt>" "</tt>" t))
+     :lines (("^\\(\\*+\\) \\(.*\\)$" . rary-text--h-heading)
+             ("^[ \t]*\\(?:SCHEDULED\\|DEADLINE\\|CLOSED\\):" . ignore)
+             ("^[ \t]*:[[:alnum:]_-]+:[ \t]*$" . rary-text--h-drawer)
+             ("^[ \t]*#\\+begin_\\([[:alnum:]_-]+\\)" . rary-text--h-block)
+             ("^[ \t]*#\\+title:[ \t]*\\(.*\\)$" . rary-text--h-title)
+             ("^[ \t]*#\\+" . ignore)
+             ("^[ \t]*#\\(?: \\|$\\)" . ignore)
+             ("^[ \t]*:\\(?: \\|$\\)" . rary-text--h-fixed)
+             ("^[ \t]*|" . rary-text--h-table)
+             ("^[ \t]*-\\{5,\\}[ \t]*$" . rary-text--h-rule)
+             (,rary-text--item-re . rary-text--h-item)))
+    (markdown
+     :inline ,(concat "\\(?6:`+\\)\\(?7:.+?\\)\\6"
+                      "\\|\\(?8:!\\)?\\[\\(?2:[^]]*\\)\\](\\(?1:[^)[:space:]]+\\)"
+                      "\\(?:[ \t]+\"[^\"]*\"\\)?)"
+                      "\\|<\\(?3:[[:alpha:]][[:alnum:]+.-]*:[^>[:space:]]+\\)>"
+                      "\\|" rary-text--url
+                      "\\|" rary-text--pre "\\(?4:\\*\\*\\|__\\|~~\\|\\*\\|_\\)"
+                      rary-text--body rary-text--post)
+     :markers (("**" "<b>" "</b>") ("__" "<b>" "</b>") ("*" "<i>" "</i>") ("_" "<i>" "</i>")
+               ("~~" "<s>" "</s>"))
+     :lines (("^[ \t]*\\(```+\\|~~~+\\)" . rary-text--h-fence)
+             ("^ \\{0,3\\}\\(#\\{1,6\\}\\)[ \t]+\\(.*?\\)\\(?:[ \t]+#+\\)?[ \t]*$"
+              . rary-text--h-heading)
+             ("^[ \t]*|" . rary-text--h-table)
+             ("^ \\{0,3\\}\\([-*_]\\)\\(?:[ \t]*\\1\\)\\{2,\\}[ \t]*$" . rary-text--h-rule)
+             ("^[ \t]*>[ \t]?\\(.*\\)$" . rary-text--h-quote)
+             (,rary-text--item-re . rary-text--h-item))))
+  "Per syntax: the inline regexp, the emphasis markers and the line rules.
+A marker is (MARKER OPEN CLOSE VERBATIM).  A line rule is (REGEXP .
+HANDLER); the first rule that matches a line handles it.  A line that
+no rule matches is paragraph text.")
+
+(defun rary-text--convert (string syntax)
+  "Convert STRING in SYNTAX (`org' or `markdown') to (MARKUP . LINKS).
+LINKS is a list of (START END TARGET), positions in the plain text."
+  (let* ((rules (alist-get syntax rary-text--syntaxes))
+         (rary-text--syntax syntax)
+         (rary-text--inline-re (plist-get rules :inline))
+         (rary-text--markers (plist-get rules :markers))
+         (rary-text--out nil)
+         (rary-text--pos 0)
+         (rary-text--links nil)
+         (rary-text--sep nil)
+         (case-fold-search t)
+         (line-rules (plist-get rules :lines))
+         (lines (vconcat (split-string string "\r?\n")))
+         (i 0))
+    (while (< i (length lines))
+      (let ((line (aref lines i)))
+        (setq i (or (if (string-match-p "\\`[ \t]*\\'" line)
+                        (progn (rary-text--eol) nil)
+                      (cl-loop for (re . fn) in line-rules
+                               when (string-match re line) return (funcall fn line lines i)
+                               finally return (rary-text--para line)))
+                    (1+ i)))))
+    (cons (apply #'concat (nreverse rary-text--out)) (nreverse rary-text--links))))
+
+(defvar rary-text--cache (make-hash-table :test #'equal)
+  "Conversions by (TEXT . FORMAT).  `rary-text--colors' changes clear it.")
+
+(defun rary-text--convert-cached (string syntax)
+  "Return `rary-text--convert' of STRING and SYNTAX from a cache."
+  (let ((key (cons string syntax)))
+    (or (gethash key rary-text--cache)
+        (progn
+          ;; ponytail: the cache drops all entries at 2000, an LRU if boards get larger.
+          (when (> (hash-table-count rary-text--cache) 2000)
+            (clrhash rary-text--cache))
+          (puthash key (rary-text--convert string syntax) rary-text--cache)))))
+
+;;;###autoload
+(defun rary-text-org-to-markup (string)
+  "Return the Org text STRING as Pango markup."
+  (car (rary-text--convert string 'org)))
+
+;;;###autoload
+(defun rary-text-markdown-to-markup (string)
+  "Return the Markdown text STRING as Pango markup."
+  (car (rary-text--convert string 'markdown)))
+
+(defun rary-text-links (string format)
+  "Return the links of STRING in FORMAT (`org' or `markdown').
+Each link is (START END TARGET).  START and END are character positions
+in the plain text of the body, the index space of `rary-core-text-index-at'."
+  (and (memq format '(org markdown))
+       (cdr (rary-text--convert-cached string format))))
+
+;;; Format functions
+
+(defvar-local rary-text--missing nil
+  "IDs of the nodes of this board whose source is missing.")
+
+(defconst rary-text--missing-line "Source missing"
+  "First body line of a node whose source is missing.")
+
+(defun rary-text--render (node)
+  "Return (MARKUP . LINKS) of NODE.  Mark a node whose source is missing.
+A node in another format has no links."
+  (let ((r (if (memq (rary-node-format node) '(org markdown))
+               (rary-text--convert-cached (or (rary-node-text node) "") (rary-node-format node))
+             (list (rary-format-plain node)))))
+    (if (not (member (rary-node-id node) rary-text--missing))
+        r
+      (let ((n (1+ (length rary-text--missing-line))))
+        (cons (concat (rary-text--color :dim) "<i>" rary-text--missing-line "</i></span>\n"
+                      (car r))
+              (mapcar (lambda (l) (list (+ n (nth 0 l)) (+ n (nth 1 l)) (nth 2 l))) (cdr r)))))))
+
+(defun rary-text-format (node)
+  "Return the body of NODE, in format `org' or `markdown', as Pango markup."
+  (car (rary-text--render node)))
+
+(setf (alist-get 'org rary-format-functions) #'rary-text-format
+      (alist-get 'markdown rary-format-functions) #'rary-text-format)
+
+(defun rary-text--boards ()
+  "Return the live board buffers."
+  (cl-remove-if-not (lambda (b) (provided-mode-derived-p
+                                 (buffer-local-value 'major-mode b) 'rary-mode))
+                    (buffer-list)))
+
+(defun rary-text--theme-changed (&rest _)
+  "Compute the colors again and send the nodes of all boards again."
+  (setq rary-text--colors nil)
+  (clrhash rary-text--cache)
+  (dolist (b (rary-text--boards))
+    (with-current-buffer b
+      (when rary--board
+        (rary--sync)))))
+
+(add-hook 'enable-theme-functions #'rary-text--theme-changed)
+(add-hook 'disable-theme-functions #'rary-text--theme-changed)
+
+;;; Selection helper
+
+(defun rary-text--selected ()
+  "Return the single selected node, or signal a `user-error'."
+  (let ((ids (rary-selected-nodes)))
+    (unless (and ids (null (cdr ids)))
+      (user-error "Select one node"))
+    (rary-node (car ids))))
+
+;;; References
+
+(defun rary-text--file-format (file)
+  "Return the node format for FILE from its extension."
+  (pcase (file-name-extension file)
+    ("org" 'org)
+    ((or "md" "markdown") 'markdown)
+    (_ 'plain)))
+
+(defun rary-text--file-name (file)
+  "Return FILE relative to `default-directory' when it is in it, else absolute."
+  (if (file-in-directory-p file default-directory)
+      (file-relative-name file)
+    (abbreviate-file-name (expand-file-name file))))
+
+(defun rary-text--ref-file (node)
+  "Return the absolute source file of NODE, or nil when NODE has no reference."
+  (let ((data (rary-node-data node)))
+    (pcase (plist-get data :ref-type)
+      ("file" (expand-file-name (plist-get data :ref)))
+      ("org-id" (and (plist-get data :ref-file) (expand-file-name (plist-get data :ref-file)))))))
+
+(defun rary-text--in-file (file fn)
+  "Call FN in a buffer with the text of FILE at point min, and return its value.
+Use the live buffer of FILE (with its unsaved text) when there is one,
+else a temporary buffer.  Return nil when FILE cannot be read."
+  (if-let* ((buf (find-buffer-visiting file)))
+      (with-current-buffer buf
+        (save-excursion
+          (save-restriction
+            (widen)
+            (goto-char (point-min))
+            (funcall fn))))
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (funcall fn)))))
+
+(defun rary-text--subtree (id)
+  "Find the Org heading with ID in the current buffer from point.
+Return (TITLE TEXT START END) or nil.  TEXT is the subtree without the
+heading line.  START and END are the bounds of the subtree."
+  (let ((case-fold-search t))
+    (when (and (re-search-forward (format "^[ \t]*:ID:[ \t]+%s[ \t]*$" (regexp-quote id)) nil t)
+               (re-search-backward "^\\(\\*+\\) \\(.*\\)$" nil t))
+      (let* ((start (point))
+             (level (length (match-string 1)))
+             (title (nth 1 (rary-text--split-heading (match-string-no-properties 2))))
+             (beg (min (point-max) (1+ (line-end-position))))
+             (end (save-excursion
+                    (goto-char beg)
+                    (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t)
+                        (match-beginning 0)
+                      (point-max)))))
+        (list title (buffer-substring-no-properties beg end) start end)))))
+
+(defun rary-text--read (data)
+  "Read the source of the reference DATA.
+Return (TITLE TEXT FORMAT DATA) or nil when the source is missing.  The
+returned DATA has a new :ref-file when the Org ID moved to another file."
+  (let ((ref (plist-get data :ref)))
+    (pcase (plist-get data :ref-type)
+      ("file"
+       (let ((file (expand-file-name ref)))
+         (when-let* ((text (rary-text--in-file
+                            file (lambda () (buffer-substring-no-properties (point-min) (point-max))))))
+           (list (file-name-nondirectory file) text (rary-text--file-format file) data))))
+      ("org-id"
+       (let* ((hint (and (plist-get data :ref-file) (expand-file-name (plist-get data :ref-file))))
+              (found (and hint (rary-text--in-file hint (lambda () (rary-text--subtree ref)))))
+              (file hint))
+         (unless found
+           (setq file (org-id-find-id-file ref))
+           (setq found (and file (not (equal file hint))
+                            (rary-text--in-file file (lambda () (rary-text--subtree ref))))))
+         (when found
+           (list (nth 0 found) (nth 1 found) 'org
+                 (if (equal file hint)
+                     data
+                   (plist-put (copy-sequence data) :ref-file (rary-text--file-name file))))))))))
+
+(defun rary-text--refresh-node (node)
+  "Read the source of NODE again and update NODE.
+Return non-nil when the source exists.  A missing source keeps the text."
+  (let* ((id (rary-node-id node))
+         (src (rary-text--read (rary-node-data node)))
+         (was-missing (member id rary-text--missing))
+         ;; A refresh is not a user action.
+         (rary-inhibit-undo t))
+    (if (not src)
+        (unless was-missing
+          (push id rary-text--missing)
+          (rary-update-node id))
+      (pcase-let ((`(,title ,text ,format ,data) src))
+        (setq rary-text--missing (delete id rary-text--missing))
+        (unless (and (not was-missing)
+                     (equal title (rary-node-title node)) (equal text (rary-node-text node))
+                     (eq format (rary-node-format node)) (equal data (rary-node-data node)))
+          (rary-update-node id :title title :text text :format format :data data)))
+      t)))
+
+(defun rary-text--ref-nodes ()
+  "Return the nodes of the current board that have a reference."
+  (cl-remove-if-not (lambda (n) (plist-get (rary-node-data n) :ref-type)) (rary-nodes)))
+
+;;;###autoload
+(defun rary-text-refresh ()
+  "Read all the referenced sources of the board again."
+  (interactive)
+  (let* ((nodes (rary-text--ref-nodes))
+         (missing (cl-count-if-not #'rary-text--refresh-node nodes)))
+    (rary-text--schedule-watch)
+    (message "Read %d sources%s" (length nodes)
+             (if (> missing 0) (format ", %d missing" missing) ""))))
+
+(defun rary-text--view-center (w h)
+  "Return (X Y) to put a node of size W, H at the center of the view."
+  (let ((c (rary-pixel-to-world (/ (rary--width) 2.0) (/ (rary--height) 2.0))))
+    (list (- (car c) (/ w 2.0)) (- (cdr c) (/ h 2.0)))))
+
+(defun rary-text--marker-ref (marker)
+  "Return the reference data of the Org heading at MARKER.
+Make an ID when the heading has none, and tell the user."
+  (let (id file)
+    (with-current-buffer (marker-buffer marker)
+      (unless (buffer-file-name (buffer-base-buffer))
+        (user-error "The heading is not in a file"))
+      (save-excursion
+        (goto-char marker)
+        (org-back-to-heading t)
+        (unless (org-id-get)
+          (message "Made an ID for the heading; save %s to keep it" (buffer-name)))
+        (setq id (org-id-get-create)
+              file (buffer-file-name (buffer-base-buffer)))))
+    (list :ref-type "org-id" :ref id :ref-file (rary-text--file-name file))))
+
+(defun rary-text-add-ref-node (type ref &rest plist)
+  "Add a node that references a source and return its ID.
+TYPE is \"org-id\" or \"file\".  For \"org-id\", REF is a marker on
+an Org heading (it gets an ID when it has none) or an ID string.  For
+\"file\", REF is a file name.  PLIST passes on to `rary-add-node'.
+Defaults: size 300 x 220, at the center of the view."
+  (let* ((data (append (pcase type
+                         ("org-id" (if (markerp ref)
+                                       (rary-text--marker-ref ref)
+                                     (list :ref-type "org-id" :ref ref)))
+                         ("file" (list :ref-type "file" :ref (rary-text--file-name ref)))
+                         (_ (error "Unknown reference type: %S" type)))
+                       ;; The caller data can give a :ref-file hint.
+                       (plist-get plist :data)))
+         (src (or (rary-text--read data) (user-error "Source not found: %s" ref)))
+         (w (or (plist-get plist :w) 300))
+         (h (or (plist-get plist :h) 220))
+         (xy (if (plist-member plist :x)
+                 (list (plist-get plist :x) (or (plist-get plist :y) 0))
+               (rary-text--view-center w h))))
+    (prog1 (apply #'rary-add-node
+                  :x (car xy) :y (cadr xy) :w w :h h
+                  :title (nth 0 src) :text (nth 1 src) :format (nth 2 src) :data (nth 3 src)
+                  (org-plist-delete plist :data))
+      (rary-text--schedule-watch))))
+
+(defun rary-text--org-headings (file)
+  "Return an alist (OUTLINE-PATH . MARKER) of the headings of the Org FILE."
+  (with-current-buffer (find-file-noselect file)
+    (org-with-wide-buffer
+     (org-map-entries (lambda ()
+                        (cons (org-format-outline-path (org-get-outline-path t t) nil nil "/")
+                              (point-marker)))))))
+
+;;;###autoload
+(defun rary-text-add-org-heading (&optional x y)
+  "Add a node that references an Org heading, at X, Y.
+Ask for an Org file, then for a heading.  Without X and Y, put the
+node at the center of the view."
+  (interactive)
+  (rary--check)
+  (let* ((file (read-file-name "Org file: " nil nil t))
+         (heads (or (rary-text--org-headings file) (user-error "No heading in %s" file)))
+         (head (completing-read "Heading: " heads nil t)))
+    (apply #'rary-text-add-ref-node "org-id" (cdr (assoc head heads)) (and x (list :x x :y y)))))
+
+;;;###autoload
+(defun rary-text-add-file (file &optional x y)
+  "Add a node that references FILE, at X, Y (default: the center of the view)."
+  (interactive (progn (rary--check) (list (read-file-name "File: " nil nil t))))
+  (apply #'rary-text-add-ref-node "file" file (and x (list :x x :y y))))
+
+;;;###autoload
+(defun rary-text-send-heading-to-board ()
+  "Add a node for the Org heading at point to a live board.
+Ask for the board when there are several."
+  (interactive)
+  (unless (derived-mode-p 'org-mode)
+    (user-error "Not an Org buffer"))
+  (let* ((boards (or (rary-text--boards) (user-error "No live board")))
+         (board (if (cdr boards)
+                    (get-buffer (completing-read "Board: " (mapcar #'buffer-name boards) nil t))
+                  (car boards)))
+         (marker (save-excursion (org-back-to-heading t) (point-marker))))
+    (with-current-buffer board
+      (rary-text-add-ref-node "org-id" marker))
+    (message "Added the heading to %s" (buffer-name board))))
+
+;;;###autoload
+(defun rary-text-visit-source ()
+  "Show the source heading or file of the selected node in another window."
+  (interactive)
+  (let* ((node (rary-text--selected))
+         (data (rary-node-data node))
+         (file (or (rary-text--ref-file node) (user-error "The node has no source"))))
+    (unless (or (find-buffer-visiting file) (file-exists-p file))
+      (user-error "Source missing: %s" file))
+    (find-file-other-window file)
+    (when (equal (plist-get data :ref-type) "org-id")
+      (widen)
+      (let ((pos (save-excursion (goto-char (point-min))
+                                 (nth 2 (rary-text--subtree (plist-get data :ref))))))
+        (unless pos
+          (user-error "ID not found in %s" file))
+        (goto-char pos)
+        (org-fold-show-context)))))
+
+(defun rary-text-detach (id)
+  "Turn node ID into a node that owns its text: drop its reference."
+  (interactive (list (rary-node-id (rary-text--selected))))
+  (let ((data (rary-node-data (or (rary-node id) (error "Unknown node ID: %S" id)))))
+    (setq rary-text--missing (delete id rary-text--missing))
+    (rary-update-node id :data (cl-loop for (k v) on data by #'cddr
+                                        unless (memq k '(:ref-type :ref :ref-file))
+                                        nconc (list k v)))
+    (rary-text--schedule-watch)))
+
+;;; Live sync
+
+(defvar rary-text--timer nil "Timer of the next sync, or nil.")
+(defvar rary-text--dirty nil "Source buffers that changed since the last sync.")
+(defvar rary-text--watched nil "Source buffers with the sync hooks.")
+(defvar rary-text--watch-timer nil "Timer of the next `rary-text--watch', or nil.")
+
+(defun rary-text--source-changed (&rest _)
+  "Mark the source buffer as changed.  Sync 0.4 s after the last change."
+  (cl-pushnew (or (buffer-base-buffer) (current-buffer)) rary-text--dirty)
+  (when rary-text--timer
+    (cancel-timer rary-text--timer))
+  (setq rary-text--timer (run-with-timer 0.4 nil #'rary-text--sync)))
+
+(defun rary-text--sync ()
+  "Refresh the nodes whose source buffer changed."
+  (setq rary-text--timer nil)
+  (let ((bufs (cl-remove-if-not #'buffer-live-p rary-text--dirty)))
+    (setq rary-text--dirty nil)
+    (dolist (board (rary-text--boards))
+      (with-current-buffer board
+        (dolist (node (rary-text--ref-nodes))
+          (let ((file (rary-text--ref-file node)))
+            (when (and file (memq (find-buffer-visiting file) bufs))
+              (rary-text--refresh-node node))))))))
+
+(defun rary-text--watch ()
+  "Put the sync hooks in the source buffers of the live boards, and only there."
+  (setq rary-text--watch-timer nil)
+  (let (bufs)
+    (dolist (board (rary-text--boards))
+      (with-current-buffer board
+        (dolist (node (rary-text--ref-nodes))
+          (when-let* ((file (rary-text--ref-file node))
+                      (buf (find-buffer-visiting file)))
+            (cl-pushnew buf bufs)))))
+    (dolist (b rary-text--watched)
+      (when (and (buffer-live-p b) (not (memq b bufs)))
+        (with-current-buffer b
+          (remove-hook 'after-change-functions #'rary-text--source-changed t)
+          (remove-hook 'after-save-hook #'rary-text--source-changed t))))
+    (dolist (b bufs)
+      (with-current-buffer b
+        (add-hook 'after-change-functions #'rary-text--source-changed nil t)
+        (add-hook 'after-save-hook #'rary-text--source-changed nil t)))
+    (setq rary-text--watched bufs)))
+
+(defun rary-text--schedule-watch (&rest _)
+  "Run `rary-text--watch' once, soon."
+  (unless rary-text--watch-timer
+    (setq rary-text--watch-timer (run-with-timer 0 nil #'rary-text--watch))))
+
+(defun rary-text--model-changed (op type _id)
+  "Update the watched buffers when a node is added or deleted (OP and TYPE)."
+  (when (and (eq type 'node) (memq op '(add delete)))
+    (rary-text--schedule-watch)))
+
+(defun rary-text--board-setup ()
+  "Update the watched buffers when the board in the current buffer dies."
+  (add-hook 'kill-buffer-hook #'rary-text--schedule-watch nil t))
+
+(add-hook 'rary-change-functions #'rary-text--model-changed)
+(add-hook 'rary-mode-hook #'rary-text--board-setup)
+(add-hook 'find-file-hook #'rary-text--schedule-watch)
+
+;;; Links
+
+(defun rary-text--search-in (file target)
+  "Show FILE in another window and search the internal link TARGET in it."
+  (find-file-other-window file)
+  (widen)
+  (if (derived-mode-p 'org-mode)
+      (org-link-search target)
+    (goto-char (point-min))
+    (unless (re-search-forward
+             (concat "^#+[ \t]+" (replace-regexp-in-string
+                                  "-" "[- ]" (regexp-quote (string-remove-prefix "#" target))))
+             nil t)
+      (user-error "No heading for %s" target))
+    (beginning-of-line)))
+
+(defun rary-text-follow (target &optional node)
+  "Follow the link TARGET of NODE.
+Web and mail links use `browse-url'.  File links and paths open the
+file (relative to the source file of NODE when it has one).  Org id:
+links go to the heading.  Internal links search the source of NODE.
+Signal a `user-error' for any other link type: it never runs."
+  (let* ((src (and node (rary-text--ref-file node)))
+         (dir (if src (file-name-directory src) default-directory))
+         (format (and node (rary-node-format node)))
+         (scheme "\\`[[:alpha:]][[:alnum:]+.-]*:"))
+    (cond
+     ((string-match-p "\\`\\(?:https?\\|mailto\\):" target)
+      (browse-url target))
+     ((string-match "\\`id:\\(.+\\)" target)
+      (let* ((id (match-string 1 target))
+             (m (or (and src (file-exists-p src) (org-id-find-id-in-file id src t))
+                    (org-id-find id t)
+                    (user-error "ID not found: %s" id))))
+        (pop-to-buffer (marker-buffer m))
+        (widen)
+        (goto-char m)
+        (org-fold-show-context)))
+     ((string-match "\\`file:\\(.*?\\)\\(?:::\\(.+\\)\\)?\\'" target)
+      (let ((search (match-string 2 target)))
+        (find-file-other-window (expand-file-name (match-string 1 target) dir))
+        (when (and search (derived-mode-p 'org-mode))
+          (org-link-search search))))
+     ((or (string-match-p "\\`\\(?:/\\|\\./\\|\\.\\./\\|~\\)" target)
+          (and (eq format 'markdown) (not (string-match-p scheme target))
+               (not (string-prefix-p "#" target))))
+      (find-file-other-window (expand-file-name (replace-regexp-in-string "#.*" "" target) dir)))
+     ((or (string-match-p "\\`[*#]" target)
+          (and (eq format 'org) (not (string-match-p scheme target))))
+      (unless src
+        (user-error "Internal link in a node without a source: %s" target))
+      (rary-text--search-in src target))
+     (t (user-error "Link type not allowed: %s" target)))))
+
+(defun rary-text--click (id x y)
+  "Follow the link under the world point X, Y of node ID.
+Return non-nil when there was a link."
+  (when-let* ((node (rary-node id))
+              ((memq (rary-node-format node) '(org markdown)))
+              (i (rary-core-text-index-at rary--board id x y))
+              (link (cl-find-if (lambda (l) (and (<= (nth 0 l) i) (< i (nth 1 l))))
+                                (cdr (rary-text--render node)))))
+    ;; The caller (`rary-mouse-down') goes on in the board buffer.
+    (save-current-buffer
+      (rary-text-follow (nth 2 link) node))
+    t))
+
+(add-hook 'rary-node-click-functions #'rary-text--click)
+
+(defun rary-text-follow-link ()
+  "Follow a link of the selected node.  Ask which one when there are several."
+  (interactive)
+  (let* ((node (rary-text--selected))
+         (targets (or (delete-dups (mapcar (lambda (l) (nth 2 l)) (cdr (rary-text--render node))))
+                      (user-error "No link in this node"))))
+    (rary-text-follow (if (cdr targets) (completing-read "Link: " targets nil t) (car targets))
+                      node)))
+
+;;; Editing
+
+(defvar-local rary-text--edit-board nil "Board buffer of the node of this editor.")
+(defvar-local rary-text--edit-id nil "ID of the node of this editor.")
+(defvar-local rary-text--edit-ref nil "Non-nil when this editor shows the source of the node.")
+(defvar-local rary-text--edit-frame nil "Child frame of this editor, or nil.")
+
+(defvar-keymap rary-text-edit-mode-map
+  "C-c C-c" #'rary-text-edit-finish
+  "C-c C-k" #'rary-text-edit-abort
+  "C-x C-s" #'rary-text-edit-save)
+
+(define-minor-mode rary-text-edit-mode
+  "Minor mode of the editor of a rary node.
+\\{rary-text-edit-mode-map}"
+  :lighter nil
+  (when rary-text-edit-mode
+    (setq-local header-line-format
+                (substitute-command-keys
+                 " \\<rary-text-edit-mode-map>\\[rary-text-edit-finish] save and close   \
+\\[rary-text-edit-abort] close   \\[rary-text-edit-save] save"))))
+
+(defun rary-text--editor (board id)
+  "Return the live editor of node ID of BOARD, or nil."
+  (cl-find-if (lambda (b) (and (eq (buffer-local-value 'rary-text--edit-board b) board)
+                               (equal (buffer-local-value 'rary-text--edit-id b) id)))
+              (buffer-list)))
+
+(defun rary-text--edit-buffer (node)
+  "Make the editor buffer of NODE in the current board and return it."
+  (let* ((data (rary-node-data node))
+         (type (plist-get data :ref-type))
+         (name (format "*rary-edit: %s*" (or (rary-node-title node) (rary-node-id node))))
+         buf)
+    (if (not type)
+        (progn
+          (setq buf (generate-new-buffer name))
+          (with-current-buffer buf
+            (insert (or (rary-node-text node) ""))
+            (pcase (rary-node-format node)
+              ('org (org-mode))
+              ('markdown (if (fboundp 'markdown-mode) (markdown-mode) (text-mode)))
+              (_ (text-mode)))
+            (set-buffer-modified-p nil)
+            (goto-char (point-min))))
+      (let* ((file (rary-text--ref-file node))
+             (base (find-file-noselect file))
+             (bounds (and (equal type "org-id")
+                          (or (with-current-buffer base
+                                (save-excursion
+                                  (save-restriction
+                                    (widen)
+                                    (goto-char (point-min))
+                                    (rary-text--subtree (plist-get data :ref)))))
+                              (user-error "ID not found in %s" file)))))
+        ;; An indirect buffer: one editor per node, the source buffer
+        ;; keeps its own window state, and closing kills only the view.
+        (setq buf (make-indirect-buffer base (generate-new-buffer-name name) t))
+        (with-current-buffer buf
+          (when bounds
+            (narrow-to-region (nth 2 bounds) (nth 3 bounds))
+            (goto-char (nth 2 bounds)))
+          (setq rary-text--edit-ref t)
+          (add-hook 'after-change-functions #'rary-text--source-changed nil t))
+        (rary-text--schedule-watch)))
+    (with-current-buffer buf
+      (rary-text-edit-mode 1)
+      (add-hook 'kill-buffer-hook #'rary-text--delete-frame nil t))
+    buf))
+
+(defun rary-text--child-frame (buf node)
+  "Show BUF in a child frame over NODE of the current board, and return the frame."
+  (let* ((win (or (get-buffer-window nil) (error "The board has no window")))
+         (parent (window-frame win))
+         (view (rary-view))
+         (s (* (nth 2 view) rary--scale))
+         (edges (window-inside-pixel-edges win))
+         (w (max 320 (round (* (rary-node-w node) s))))
+         (h (max 160 (round (* (rary-node-h node) s))))
+         (x (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s))))
+         (y (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s))))
+         (frame (make-frame
+                 `((parent-frame . ,parent)
+                   (minibuffer . ,(minibuffer-window parent))
+                   (left . ,(max 0 (min x (- (frame-pixel-width parent) w 8))))
+                   (top . ,(max 0 (min y (- (frame-pixel-height parent) h 8))))
+                   (width . (text-pixels . ,w))
+                   (height . (text-pixels . ,h))
+                   (child-frame-border-width . 2)
+                   (undecorated . t)
+                   (no-other-frame . t)
+                   (unsplittable . t)
+                   (menu-bar-lines . 0)
+                   (tool-bar-lines . 0)
+                   (tab-bar-lines . 0)
+                   (vertical-scroll-bars . nil)
+                   (horizontal-scroll-bars . nil)
+                   (desktop-dont-save . t))))
+         (fwin (frame-root-window frame)))
+    (set-face-background 'child-frame-border
+                         (rary-text--face-color 'shadow :foreground "#8a94a6") frame)
+    (set-window-buffer fwin buf)
+    (set-window-dedicated-p fwin t)
+    (set-window-parameter fwin 'mode-line-format 'none)
+    (select-frame-set-input-focus frame)
+    frame))
+
+(defun rary-text--show (buf)
+  "Show the editor BUF and give it the focus."
+  (if (frame-live-p (buffer-local-value 'rary-text--edit-frame buf))
+      (select-frame-set-input-focus (buffer-local-value 'rary-text--edit-frame buf))
+    (pop-to-buffer buf)))
+
+(defun rary-text-edit (id)
+  "Open the editor of node ID, in format `org', `markdown' or `plain'.
+Select the editor when it is already open.  Do nothing for other formats."
+  (interactive (list (rary-node-id (rary-text--selected))))
+  (let ((node (or (rary-node id) (error "Unknown node ID: %S" id)))
+        (board (current-buffer)))
+    (when (memq (rary-node-format node) '(org markdown plain))
+      (let ((buf (rary-text--editor board id)))
+        ;; The caller keeps its current buffer; the editor gets the focus.
+        (save-current-buffer
+          (if buf
+              (rary-text--show buf)
+            (setq buf (rary-text--edit-buffer node))
+            (with-current-buffer buf
+              (setq rary-text--edit-board board
+                    rary-text--edit-id id))
+            (if (and (eq rary-text-edit-display 'child-frame) (display-graphic-p))
+                (condition-case err
+                    (let ((frame (rary-text--child-frame buf node)))
+                      (with-current-buffer buf
+                        (setq rary-text--edit-frame frame)))
+                  (error
+                   (message "No child frame (%s); use a window" (error-message-string err))
+                   (pop-to-buffer buf)))
+              (pop-to-buffer buf))))
+        buf))))
+
+(add-hook 'rary-node-activate-functions #'rary-text-edit)
+
+(defun rary-text--edit-check ()
+  "Signal a `user-error' when the current buffer is not a node editor."
+  (unless rary-text-edit-mode
+    (user-error "Not a rary node editor")))
+
+(defun rary-text-edit-save ()
+  "Save the editor: update the node text, or save the source file."
+  (interactive)
+  (rary-text--edit-check)
+  (let ((board rary-text--edit-board)
+        (id rary-text--edit-id)
+        (text (buffer-substring-no-properties (point-min) (point-max))))
+    (when rary-text--edit-ref
+      (with-current-buffer (buffer-base-buffer)
+        (save-buffer)))
+    (unless (and (buffer-live-p board) (with-current-buffer board (rary-node id)))
+      (user-error "Node %s is not on the board any more%s" id
+                  (if rary-text--edit-ref " (the source file is saved)" "")))
+    (with-current-buffer board
+      (if rary-text--edit-ref
+          (rary-text--refresh-node (rary-node id))
+        (rary-update-node id :text text)))
+    (unless rary-text--edit-ref
+      (set-buffer-modified-p nil))))
+
+(defun rary-text--delete-frame ()
+  "Delete the child frame of the editor in the current buffer."
+  (when (frame-live-p rary-text--edit-frame)
+    (let ((frame rary-text--edit-frame))
+      (setq rary-text--edit-frame nil)
+      (delete-frame frame))))
+
+(defun rary-text--close ()
+  "Close the editor in the current buffer and give the focus to the board."
+  (let ((buf (current-buffer))
+        (win (and (buffer-live-p rary-text--edit-board)
+                  (get-buffer-window rary-text--edit-board t))))
+    (rary-text--delete-frame)
+    (when-let* ((w (get-buffer-window buf)))
+      (quit-window nil w))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        ;; Killing an indirect buffer keeps the edits in the source buffer.
+        (set-buffer-modified-p nil)
+        (kill-buffer buf)))
+    (when (window-live-p win)
+      (when (display-graphic-p (window-frame win))
+        (select-frame-set-input-focus (window-frame win)))
+      (select-window win))))
+
+(defun rary-text-edit-finish ()
+  "Save the editor and close it."
+  (interactive)
+  (rary-text-edit-save)
+  (rary-text--close))
+
+(defun rary-text-edit-abort ()
+  "Close the editor without a save.
+Owned text: drop the changes.  A source buffer keeps its changes."
+  (interactive)
+  (rary-text--edit-check)
+  (rary-text--close))
+
+(defun rary-text-fit ()
+  "Set the height of the selected nodes to the height that their text needs."
+  (interactive)
+  (mapc #'rary-node-fit-height (rary-selected-nodes)))
+
+(keymap-set rary-mode-map "C-c C-o" #'rary-text-follow-link)
+(keymap-set rary-mode-map "C-c C-f" #'rary-text-fit)
+(keymap-set rary-mode-map "C-c C-j" #'rary-text-visit-source)
+(keymap-set rary-mode-map "g" #'rary-text-refresh)
+
+;;; Demo
+
+(defconst rary-text--demo-org
+  "#+title: Org node
+#+options: toc:nil
+# A comment line: hidden.
+* TODO Plan the board :work:demo:
+SCHEDULED: <2026-12-01 Tue>
+:PROPERTIES:
+:CUSTOM_ID: plan
+:END:
+Text with *bold*, /italic/, _underline_, +strike+, ~code~ and =verbatim=.
+Not emphasis: a*b*c, 2 * 3 * 4, x/usr/bin/y.
+Escaped: a < b & c > d.
+** DONE Lists
+- first item
+  + nested item
+1. numbered
+- [ ] open box
+- [X] done box
+- [-] partial box
+** Links
+[[https://orgmode.org][Org site]], [[file:/etc/hostname]], https://gnu.org
+#+begin_src emacs-lisp
+(message \"<not run>\" *no* /emphasis/)
+#+end_src
+: fixed width line
+#+begin_quote
+A quote in italic.
+#+end_quote
+| Name | Qty |
+|------+-----|
+| foo  |  12 |
+-----
+Last line."
+  "Org text of the demo: every supported construct.")
+
+(defconst rary-text--demo-md
+  "# Markdown node
+Text with **bold**, __bold__, *italic*, _italic_, ~~strike~~ and `code`.
+Not emphasis: snake_case_name, 2 * 3 * 4.
+## Lists
+- first item
+  * nested item
+1. numbered
+- [ ] open box
+- [x] done box
+## Links
+[Markdown](https://commonmark.org), <https://gnu.org>, ![logo](logo.png)
+```python
+print(\"<not run>\", **kwargs)
+```
+> A quote in italic.
+
+| Name | Qty |
+|---|---|
+| foo | 12 |
+| longer name | 3 |
+***
+Last line."
+  "Markdown text of the demo: every supported construct.")
+
+;;;###autoload
+(defun rary-text-demo ()
+  "Show a board with Org and Markdown nodes in the buffer *rary-text-demo*.
+Two nodes own their text.  Two nodes reference temporary files."
+  (interactive)
+  (when-let* ((old (get-buffer "*rary-text-demo*")))
+    (kill-buffer old))
+  (let* ((org-file (make-temp-file "rary-demo-" nil ".org"
+                                   "* Source notes
+:PROPERTIES:
+:ID: rary-demo-heading
+:END:
+This node shows an Org heading of a file.
+- Edit the file: the node follows.
+- See [[file:/etc/hostname][a file link]].
+** Child heading
+Child text with ~code~.
+* Other heading
+Not in the node.
+"))
+         (md-file (make-temp-file "rary-demo-" nil ".md"
+                                  "# Markdown file
+This node shows a whole `.md` file.
+
+- one
+- two
+"))
+         (buf (rary-board-create "*rary-text-demo*")))
+    (switch-to-buffer buf)
+    (rary--fit (selected-window))
+    (rary-add-node :id "org" :x 0 :y 0 :w 420 :title "Owned Org" :format 'org
+                   :text rary-text--demo-org)
+    (rary-add-node :id "md" :x 460 :y 0 :w 420 :title "Owned Markdown" :format 'markdown
+                   :text rary-text--demo-md)
+    (rary-text-add-ref-node "org-id" "rary-demo-heading" :id "ref-org" :x 920 :y 0 :w 400
+                            :data (list :ref-file org-file))
+    (rary-text-add-ref-node "file" md-file :id "ref-md" :x 920 :y 420 :w 400)
+    (dolist (id '("org" "md" "ref-org" "ref-md"))
+      (rary-node-fit-height id))
+    (rary-add-edge "org" "ref-org")
+    (rary-add-edge "md" "ref-md")
+    (rary-fit-view)
+    buf))
+
+(provide 'rary-text)
+;;; rary-text.el ends here
