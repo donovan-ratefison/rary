@@ -71,6 +71,22 @@ OP is `add', `update' or `delete'.  TYPE is `node' or `edge'.")
 (defvar rary-node-activate-functions nil
   "Functions called with a node ID by the command `rary-activate'.")
 
+(defvar rary-node-click-functions nil
+  "Functions called with ID, X and Y after a plain click on node ID.
+X and Y are the world coordinates of the click.  The hook runs only
+when node ID was already the single selected node before the click,
+so the first click selects the node and the second click acts.")
+
+(defcustom rary-undo-limit 200
+  "Maximum number of undo steps of a board."
+  :type 'natnum)
+
+(defcustom rary-new-node-function #'rary-new-node-default
+  "Function that adds a new node and returns its ID.
+`rary-new-node' calls it with the world point X, Y for the node.
+Change it to change what a new node is."
+  :type 'function)
+
 (defvar rary-bench-output "bench-emacs.txt"
   "File for the results of `rary-bench'.
 A relative name is relative to `default-directory' when the bench starts.")
@@ -95,10 +111,21 @@ A relative name is relative to `default-directory' when the bench starts.")
 (defvar-local rary--counter 0 "Counter for generated IDs.")
 (defvar-local rary--timer nil "Pending redraw timer, or nil.")
 (defvar-local rary--dirty nil "Non-nil when the board needs a redraw.")
+(defvar-local rary--undo nil
+  "Undo steps, the newest first.
+A step is a list of entries, the newest first.  An entry is a list
+\(FUNCTION . ARGS): `apply' on it reverts one change.")
+(defvar-local rary--redo nil "Redo steps, the newest first.  Same format as `rary--undo'.")
+(defvar-local rary--step nil "Functions of the step that is open.")
+(defvar-local rary--depth 0 "Depth of the open `rary-undo-group' forms.")
+(defvar-local rary--moved nil "Hash table of the node IDs moved in the open step.")
 
 (defvar rary--bulk nil
-  "When non-nil, mutations do not update the module.
+  "When non-nil, mutations do not update the module and do not record undo.
 Bind it around many mutations, then call `rary--sync'.")
+
+(defvar rary--replaying nil
+  "Non-nil while undo or redo runs a step.")
 
 (defconst rary--default-theme
   [#xf6f7f9 #xffffff #xc5cbd6 #x1f2937 #x4b5563 #x8a94a6 #x2563eb "Sans 10"]
@@ -137,15 +164,27 @@ Bind it around many mutations, then call `rary--sync'.")
   '((:label . string-or-null-p) (:kind . symbolp) (:data . listp))
   "Keys of `rary-update-edge' with their predicates.")
 
+(defun rary--slot (key)
+  "Return the slot name for KEY, a keyword."
+  (intern (substring (symbol-name key) 1)))
+
 (defun rary--set (type obj keys plist)
   "Set the slots of OBJ, a struct of TYPE, from PLIST.
-KEYS is an alist (KEY . PREDICATE).  Check all values before the first change."
+KEYS is an alist (KEY . PREDICATE).  Check all values before the first change.
+Return the old values as a plist."
   (cl-loop for (key val) on plist by #'cddr
            for pred = (or (alist-get key keys) (error "Unknown key: %S" key))
            unless (funcall pred val) do (signal 'wrong-type-argument (list pred val key)))
   (cl-loop for (key val) on plist by #'cddr
-           do (setf (cl-struct-slot-value type (intern (substring (symbol-name key) 1)) obj)
-                    val)))
+           for slot = (rary--slot key)
+           nconc (list key (cl-struct-slot-value type slot obj))
+           do (setf (cl-struct-slot-value type slot obj) val)))
+
+(defun rary--plist (type obj keys)
+  "Return the slots of OBJ, a struct of TYPE, as a plist.
+KEYS is an alist (KEY . PREDICATE)."
+  (cl-loop for (key) in keys
+           nconc (list key (cl-struct-slot-value type (rary--slot key) obj))))
 
 (defun rary--new-id (prefix table)
   "Return a new ID with PREFIX that is not a key of TABLE."
@@ -246,6 +285,75 @@ Run `rary-selection-changed-hook' when the selection changes."
         (plist-put plist :data-height h)
         (rary-redraw)))))
 
+;;; Undo
+
+(defun rary--reset-undo ()
+  "Empty the undo and redo stacks."
+  (setq rary--undo nil rary--redo nil rary--step nil))
+
+(defun rary--record (entry &optional moved)
+  "Record ENTRY, a list (FUNCTION . ARGS) that reverts the last change.
+MOVED is the node ID for a move.  Record only the first move of a node
+in a step: it has the start position.  Outside `rary-undo-group', the
+change is one step.  In bulk mode, empty the stacks."
+  (if rary--bulk
+      (rary--reset-undo)
+    (unless (and moved (gethash moved rary--moved))
+      (when moved
+        (puthash moved t rary--moved))
+      (push entry rary--step))
+    (when (zerop rary--depth)
+      (rary--end-step))))
+
+(defun rary--end-step ()
+  "Close the open step: push it on the undo stack and clear the redo stack.
+During undo and redo, keep the step in `rary--step' for `rary--replay'."
+  (clrhash rary--moved)
+  (when (and rary--step (not rary--replaying))
+    (setq rary--undo (ntake rary-undo-limit (cons rary--step rary--undo))
+          rary--redo nil
+          rary--step nil)))
+
+(defun rary--grouped (fn)
+  "Call FN and record all its changes as one step.  Return its value."
+  (rary--check)
+  (let ((buf (current-buffer)))
+    (cl-incf rary--depth)
+    (unwind-protect (funcall fn)
+      (with-current-buffer buf
+        (when (zerop (cl-decf rary--depth))
+          (rary--end-step))))))
+
+(defmacro rary-undo-group (&rest body)
+  "Run BODY and record all its model changes as one undo step.
+A group in a group joins the outer group.  Return the value of BODY."
+  (declare (indent 0) (debug t))
+  `(rary--grouped (lambda () ,@body)))
+
+(defun rary--replay (step)
+  "Apply the entries of STEP.  Return the step that reverts them."
+  (let ((rary--replaying t))
+    (rary-undo-group (mapc #'apply step)))
+  (prog1 rary--step
+    (setq rary--step nil)))
+
+(defun rary-undo ()
+  "Undo the last step of changes to the board.
+Selection and view changes are not undo steps."
+  (interactive)
+  (rary--check)
+  (unless rary--undo
+    (user-error "No more undo steps"))
+  (push (rary--replay (pop rary--undo)) rary--redo))
+
+(defun rary-redo ()
+  "Redo the last step that `rary-undo' reverted."
+  (interactive)
+  (rary--check)
+  (unless rary--redo
+    (user-error "No more redo steps"))
+  (push (rary--replay (pop rary--redo)) rary--undo))
+
 ;;; Theme
 
 (defun rary--rgb (name)
@@ -318,15 +426,17 @@ Without :id, make a new ID.  A duplicate ID signals an error."
     (puthash id node rary--nodes)
     (push node rary--order)
     (rary--send #'rary-core-put-node (rary--node-vector node))
+    (rary--record (list #'rary-delete-node id))
     (rary--changed 'add 'node id)
     id))
 
 (defun rary-update-node (id &rest plist)
   "Change node ID from PLIST.  Keys are those of `rary-add-node' except :id."
   (rary--check)
-  (let ((node (rary--get-node id)))
-    (rary--set 'rary-node node rary--node-keys plist)
+  (let* ((node (rary--get-node id))
+         (old (rary--set 'rary-node node rary--node-keys plist)))
     (rary--send #'rary-core-put-node (rary--node-vector node))
+    (rary--record (cl-list* #'rary-update-node id old))
     (rary--changed 'update 'node id)))
 
 (defun rary-move-node (id x y)
@@ -334,31 +444,58 @@ Without :id, make a new ID.  A duplicate ID signals an error."
   (rary--check)
   (cl-check-type x number)
   (cl-check-type y number)
-  (let ((node (rary--get-node id)))
+  (let* ((node (rary--get-node id))
+         (ox (rary-node-x node))
+         (oy (rary-node-y node)))
     (setf (rary-node-x node) x
           (rary-node-y node) y)
     (rary--send #'rary-core-move-node id x y)
+    (rary--record (list #'rary-move-node id ox oy) id)
+    (rary--changed 'update 'node id)))
+
+(defun rary--move-z (id index)
+  "Put node ID at INDEX in the z-order and record the change.
+INDEX 0 is the top."
+  (let* ((node (rary--get-node id))
+         (old (cl-position node rary--order)))
+    (setq rary--order (delq node rary--order))
+    (if (zerop index)
+        (progn (push node rary--order)
+               (rary--send #'rary-core-raise-node id))
+      (push node (cdr (nthcdr (1- (min index (length rary--order))) rary--order)))
+      ;; The module has no call to put a node at an index.
+      (rary--send #'rary-core-set-nodes
+                  (vconcat (mapcar #'rary--node-vector (reverse rary--order)))))
+    (rary--record (list #'rary--move-z id old))
     (rary--changed 'update 'node id)))
 
 (defun rary-raise-node (id)
   "Move node ID to the top of the z-order."
   (rary--check)
-  (let ((node (rary--get-node id)))
-    (setq rary--order (cons node (delq node rary--order)))
-    (rary--send #'rary-core-raise-node id)
-    (rary--changed 'update 'node id)))
+  (rary--move-z id 0))
+
+(defun rary--restore-node (id index &rest plist)
+  "Add node ID from PLIST at INDEX in the z-order.  Undo of a delete."
+  (apply #'rary-add-node :id id plist)
+  (unless (zerop index)
+    (rary--move-z id index)))
 
 (defun rary-delete-node (id)
-  "Delete node ID and its edges."
+  "Delete node ID and its edges.
+Undo puts the node back at its place in the z-order, with its edges."
   (rary--check)
   (let ((node (rary--get-node id)))
-    (dolist (edge (rary-node-edges id))
-      (rary-delete-edge (rary-edge-id edge)))
-    (remhash id rary--nodes)
-    (setq rary--order (delq node rary--order))
-    (rary--send #'rary-core-remove-node id)
-    (rary--set-selection (remove id rary--selected-nodes) rary--selected-edges)
-    (rary--changed 'delete 'node id)))
+    (rary-undo-group
+      (dolist (edge (rary-node-edges id))
+        (rary-delete-edge (rary-edge-id edge)))
+      (let ((plist (rary--plist 'rary-node node rary--node-keys))
+            (index (cl-position node rary--order)))
+        (remhash id rary--nodes)
+        (setq rary--order (delq node rary--order))
+        (rary--send #'rary-core-remove-node id)
+        (rary--set-selection (remove id rary--selected-nodes) rary--selected-edges)
+        (rary--record (cl-list* #'rary--restore-node id index plist))
+        (rary--changed 'delete 'node id)))))
 
 (defun rary-node (id)
   "Return node ID, or nil."
@@ -387,25 +524,36 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
     (setf (rary-edge-id edge) id)
     (puthash id edge rary--edges)
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
+    (rary--record (list #'rary-delete-edge id))
     (rary--changed 'add 'edge id)
     id))
 
 (defun rary-update-edge (id &rest plist)
   "Change edge ID from PLIST.  Keys: :label :kind :data."
   (rary--check)
-  (let ((edge (rary--get-edge id)))
-    (rary--set 'rary-edge edge rary--edge-keys plist)
+  (let* ((edge (rary--get-edge id))
+         (old (rary--set 'rary-edge edge rary--edge-keys plist)))
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
+    (rary--record (cl-list* #'rary-update-edge id old))
     (rary--changed 'update 'edge id)))
 
 (defun rary-delete-edge (id)
   "Delete edge ID."
   (rary--check)
-  (rary--get-edge id)
-  (remhash id rary--edges)
-  (rary--send #'rary-core-remove-edge id)
-  (rary--set-selection rary--selected-nodes (remove id rary--selected-edges))
-  (rary--changed 'delete 'edge id))
+  (let* ((edge (rary--get-edge id))
+         (from (rary-edge-from edge))
+         (to (rary-edge-to edge))
+         (plist (rary--plist 'rary-edge edge rary--edge-keys)))
+    (remhash id rary--edges)
+    (rary--send #'rary-core-remove-edge id)
+    (rary--set-selection rary--selected-nodes (remove id rary--selected-edges))
+    (rary--record (cl-list* #'rary-add-edge from to :id id plist))
+    (rary--changed 'delete 'edge id)))
+
+(defun rary--edge-between (from to)
+  "Return an edge from node FROM to node TO, or nil."
+  (cl-loop for e being the hash-values of rary--edges
+           thereis (and (equal (rary-edge-from e) from) (equal (rary-edge-to e) to) e)))
 
 (defun rary-edge (id)
   "Return edge ID, or nil."
@@ -426,13 +574,14 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
            collect e))
 
 (defun rary-clear ()
-  "Remove all nodes and edges."
+  "Remove all nodes and edges.  Empty the undo and redo stacks."
   (rary--check)
   (let ((edges (rary-edges))
         (nodes (rary-nodes)))
     (clrhash rary--edges)
     (clrhash rary--nodes)
     (setq rary--order nil)
+    (rary--reset-undo)
     (rary--set-selection nil nil)
     (unless rary--bulk
       (rary--sync))
@@ -453,9 +602,46 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
                        (delete-dups (copy-sequence edge-ids))))
 
 (defun rary-selected-nodes ()
-  "Return the list of selected node IDs."
+  "Return the list of selected node IDs, in selection order."
   (rary--check)
   rary--selected-nodes)
+
+(defun rary--toggle (id ids)
+  "Return the list IDS without ID when ID is in it, else with ID at the end."
+  (if (member id ids) (remove id ids) (append ids (list id))))
+
+(defun rary--nodes-in-rect (nodes x0 y0 x1 y1)
+  "Return the IDs of the NODES that intersect a world rectangle.
+X0, Y0 and X1, Y1 are two opposite corners in any order.  Keep the
+order of NODES."
+  (let ((l (min x0 x1)) (r (max x0 x1)) (top (min y0 y1)) (bottom (max y0 y1)))
+    (cl-loop for n in nodes
+             when (and (< (rary-node-x n) r) (> (+ (rary-node-x n) (rary-node-w n)) l)
+                       (< (rary-node-y n) bottom) (> (+ (rary-node-y n) (rary-node-h n)) top))
+             collect (rary-node-id n))))
+
+(defconst rary--directions '((left -1 . 0) (right 1 . 0) (up 0 . -1) (down 0 . 1))
+  "Alist (DIRECTION UX . UY) of unit vectors in world coordinates.")
+
+(defun rary--nearest (from nodes dir)
+  "Return the node of NODES nearest to node FROM in direction DIR, or nil.
+DIR is `left', `right', `up' or `down'.  Distances go from center to
+center.  A node is a candidate only when its center is in the 90
+degree cone of DIR from the center of FROM."
+  (let* ((u (alist-get dir rary--directions))
+         (cx (+ (rary-node-x from) (/ (rary-node-w from) 2.0)))
+         (cy (+ (rary-node-y from) (/ (rary-node-h from) 2.0)))
+         best best-d)
+    (dolist (n nodes)
+      (let* ((dx (- (+ (rary-node-x n) (/ (rary-node-w n) 2.0)) cx))
+             (dy (- (+ (rary-node-y n) (/ (rary-node-h n) 2.0)) cy))
+             (along (+ (* dx (car u)) (* dy (cdr u))))
+             (d (+ (* dx dx) (* dy dy))))
+        (when (and (not (eq n from)) (> along 0)
+                   (<= (abs (- (* dx (cdr u)) (* dy (car u)))) along)
+                   (or (null best) (< d best-d)))
+          (setq best n best-d d))))
+    best))
 
 (defun rary-selected-edges ()
   "Return the list of selected edge IDs."
@@ -499,6 +685,21 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
                                 (- (/ (+ y0 y1) 2.0) (/ h 2.0 s))
                                 zoom))))))
 
+(defun rary-reveal-node (id)
+  "Pan the view the minimum amount to show node ID with a margin of 20 pixels.
+Keep the zoom.  When the node is larger than the view, show its top left."
+  (rary--check)
+  (let* ((n (rary--get-node id))
+         (s (* rary--zoom rary--scale))
+         (m (/ 20.0 s)))
+    (cl-flet ((start (v x w size)
+                (cond ((< (- x m) v) (- x m))
+                      ((> (+ x w m) (+ v size)) (min (- x m) (- (+ x w m) size)))
+                      (t v))))
+      (rary-set-view (start rary--view-x (rary-node-x n) (rary-node-w n) (/ (rary--width) s))
+                     (start rary--view-y (rary-node-y n) (rary-node-h n) (/ (rary--height) s))
+                     rary--zoom))))
+
 (defun rary-pixel-to-world (px py)
   "Return the world point (X . Y) at canvas pixel PX, PY."
   (rary--check)
@@ -541,59 +742,242 @@ window shows the board."
 ;;; Commands
 
 (defun rary--event-xy (event)
-  "Return the pixel position (X . Y) of EVENT in the canvas."
-  (let ((posn (event-start event)))
+  "Return the pixel position (X . Y) of EVENT in the canvas.
+For a drag event, use the end position."
+  (let ((posn (event-end event)))
     ;; Outside the image (during a drag), use the window position.
     ;; The image is at the top left of the text area.
     (if (posn-image posn) (posn-object-x-y posn) (posn-x-y posn))))
 
 (defun rary-mouse-down (event)
-  "Select and drag the node under EVENT, or pan the view when there is no node."
+  "Handle the mouse press EVENT and the drag that follows it.
+The element under the pointer and the Shift key choose the action.
+See `rary-mode'.  All model changes of the drag are one undo step."
   (interactive "e")
   (select-window (posn-window (event-start event)))
-  (let* ((start (rary--event-xy event))
-         (hit (rary-hit (car start) (cdr start)))
-         (id (and (eq (car hit) 'node) (cadr hit)))
-         (node (and id (rary-node id)))
-         (nx (and node (rary-node-x node)))
-         (ny (and node (rary-node-y node)))
-         (vx rary--view-x)
-         (vy rary--view-y)
-         (s (* rary--zoom rary--scale))
-         ;; Without this, Emacs sends no movement events while the
-         ;; pointer stays on the same glyph (the whole canvas).
-         (mouse-fine-grained-tracking t)
-         ev)
-    (rary-select (and id (list id)))
-    (rary-redraw)
-    (track-mouse
-      (while (mouse-movement-p (setq ev (read-event)))
-        (let* ((xy (rary--event-xy ev))
-               (dx (/ (- (car xy) (car start)) s))
-               (dy (/ (- (cdr xy) (cdr start)) s)))
-          (if node
-              (rary-move-node id (+ nx dx) (+ ny dy))
-            (rary-set-view (- vx dx) (- vy dy) rary--zoom))
-          (rary-redraw)
-          (redisplay))))
-    ;; The loop reads the button release.  Give a double click back to
-    ;; the command loop, for `rary-activate'.
-    (when (memq 'double (event-modifiers ev))
-      (push ev unread-command-events))))
+  (rary-undo-group
+    (let* ((start (rary--event-xy event))
+           (w0 (rary-pixel-to-world (car start) (cdr start)))
+           (hit (rary-hit (car start) (cdr start)))
+           (id (and (eq (car hit) 'node) (cadr hit)))
+           (node (and id (rary-node id)))
+           (shift (memq 'shift (event-modifiers event)))
+           (single (and id (equal rary--selected-nodes (list id))))
+           (mode (cond ((eq (event-basic-type event) 'mouse-2) 'pan)
+                       ((eq (car hit) 'edge) 'edge)
+                       ((null hit) (if shift 'frame 'pan))
+                       ((eq (nth 2 hit) 'port) 'link)
+                       ((eq (nth 2 hit) 'resize) 'resize)
+                       (shift 'toggle)
+                       (t 'move)))
+           (vx rary--view-x)
+           (vy rary--view-y)
+           (s (* rary--zoom rary--scale))
+           ;; Without this, Emacs sends no movement events while the
+           ;; pointer stays on the same glyph (the whole canvas).
+           (mouse-fine-grained-tracking t)
+           (xy start)
+           starts moved ev)
+      (pcase mode
+        ('edge (let ((edge (cadr hit)))
+                 (if shift
+                     (rary-select rary--selected-nodes (rary--toggle edge rary--selected-edges))
+                   (rary-select nil (list edge)))))
+        ('toggle (rary-select (rary--toggle id rary--selected-nodes) rary--selected-edges))
+        ('resize (setq starts (cons (rary-node-w node) (rary-node-h node))))
+        ('move (unless (member id rary--selected-nodes)
+                 (rary-select (list id)))
+               (unless (eq (car rary--order) node)
+                 (rary-raise-node id))
+               ;; The start positions: (ID X . Y) for each selected node.
+               (setq starts (mapcar (lambda (sid)
+                                      (let ((n (rary-node sid)))
+                                        (cons sid (cons (rary-node-x n) (rary-node-y n)))))
+                                    rary--selected-nodes))))
+      (rary-redraw)
+      (unwind-protect
+          (track-mouse
+            (while (mouse-movement-p (setq ev (read-event)))
+              (setq xy (rary--event-xy ev))
+              (when (or moved
+                        (> (max (abs (- (car xy) (car start))) (abs (- (cdr xy) (cdr start))))
+                           double-click-fuzz))
+                (setq moved t)
+                (let ((dx (/ (- (car xy) (car start)) s))
+                      (dy (/ (- (cdr xy) (cdr start)) s)))
+                  (pcase mode
+                    ('pan (rary-set-view (- vx dx) (- vy dy) rary--zoom))
+                    ('move (dolist (st starts)
+                             (rary-move-node (car st) (+ (cadr st) dx) (+ (cddr st) dy))))
+                    ('resize (rary-update-node id :w (max 40 (+ (car starts) dx))
+                                               :h (max 30 (+ (cdr starts) dy))))
+                    ('frame (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+                              (rary-core-set-overlay
+                               rary--board
+                               (vector (min (car w0) (car w)) (min (cdr w0) (cdr w))
+                                       (abs (- (car w) (car w0))) (abs (- (cdr w) (cdr w0))))
+                               nil)))
+                    ('link (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+                             (rary-core-set-overlay
+                              rary--board nil (vector (car w0) (cdr w0) (car w) (cdr w))))))
+                  (rary-redraw)
+                  (redisplay)))))
+        (rary-core-set-overlay rary--board nil nil))
+      (when (mouse-event-p ev)
+        (setq xy (rary--event-xy ev)))
+      (let ((double (memq 'double (event-modifiers ev)))
+            (w (rary-pixel-to-world (car xy) (cdr xy))))
+        (pcase mode
+          ('frame (when moved
+                    (rary-select (delete-dups
+                                  (append rary--selected-nodes
+                                          (rary--nodes-in-rect (rary-nodes) (car w0) (cdr w0)
+                                                               (car w) (cdr w))))
+                                 rary--selected-edges)))
+          ('link (let ((to (rary-hit (car xy) (cdr xy))))
+                   (when (and (eq (car to) 'node) (not (equal (cadr to) id))
+                              (not (rary--edge-between id (cadr to))))
+                     (rary-add-edge id (cadr to)))))
+          ('pan (unless (or moved (eq (event-basic-type event) 'mouse-2))
+                  (rary-select nil)))
+          ('move (unless moved
+                   (rary-select (list id))
+                   (when (and single (not double))
+                     (run-hook-with-args 'rary-node-click-functions id (car w0) (cdr w0))))))
+        (rary-redraw)
+        ;; The loop reads the button release.  Give a double click back
+        ;; to the command loop, for `rary-activate'.
+        (when double
+          (push ev unread-command-events))))))
 
 (defun rary-activate (&optional event)
-  "Run `rary-node-activate-functions' with a node ID.
-For a mouse EVENT, use the node under the pointer.  Else use the
-selected node when exactly one node is selected."
+  "Activate the element under the pointer, or the selected element.
+For a mouse EVENT: on a node, run `rary-node-activate-functions' with
+its ID; on the background, add a node there with `rary-new-node'.
+Else: with exactly one selected node, run the hook with its ID; with
+one selected edge and no selected node, run `rary-edit-edge-label'."
   (interactive (list last-nonmenu-event))
   (rary--check)
-  (let ((id (if (mouse-event-p event)
-                (let* ((xy (rary--event-xy event))
-                       (hit (rary-hit (car xy) (cdr xy))))
-                  (and (eq (car hit) 'node) (cadr hit)))
-              (and (null (cdr rary--selected-nodes)) (car rary--selected-nodes)))))
-    (when id
-      (run-hook-with-args 'rary-node-activate-functions id))))
+  (if (mouse-event-p event)
+      (let* ((xy (rary--event-xy event))
+             (hit (rary-hit (car xy) (cdr xy))))
+        (pcase hit
+          (`(node ,id ,_) (run-hook-with-args 'rary-node-activate-functions id))
+          ('nil (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+                  (rary-new-node (car w) (cdr w))))))
+    (pcase (list rary--selected-nodes rary--selected-edges)
+      (`((,id) ,_) (run-hook-with-args 'rary-node-activate-functions id))
+      (`(nil (,_)) (rary-edit-edge-label)))))
+
+(defun rary-new-node-default (x y)
+  "Add a node with the title \"New node\" centered on world X, Y.
+Return its ID.  This is the default of `rary-new-node-function'."
+  (let* ((id (rary-add-node :title "New node"))
+         (n (rary-node id)))
+    (rary-move-node id (- x (/ (rary-node-w n) 2.0)) (- y (/ (rary-node-h n) 2.0)))
+    id))
+
+(defun rary-new-node (&optional x y)
+  "Add a node at world X, Y with `rary-new-node-function' and select it.
+Without X and Y, use the center of the view.  Return the node ID."
+  (interactive)
+  (rary--check)
+  (let* ((c (rary-pixel-to-world (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
+         (id (rary-undo-group
+               (funcall rary-new-node-function (or x (car c)) (or y (cdr c))))))
+    (rary-select (list id))
+    id))
+
+(defun rary-delete-selection ()
+  "Delete the selected nodes and edges as one undo step."
+  (interactive)
+  (rary--check)
+  (rary-undo-group
+    (dolist (id rary--selected-edges)
+      (rary-delete-edge id))
+    (dolist (id rary--selected-nodes)
+      (rary-delete-node id))))
+
+(defun rary-link ()
+  "Add an edge from the first selected node to the second selected node.
+Exactly two nodes must be selected.  Do not add a second edge with the
+same direction between them.  Return the new edge ID, or nil."
+  (interactive)
+  (rary--check)
+  (pcase rary--selected-nodes
+    (`(,from ,to) (if (rary--edge-between from to)
+                      (progn (message "The edge exists already") nil)
+                    (rary-add-edge from to)))
+    (_ (message "Select exactly two nodes") nil)))
+
+(defun rary-edit-edge-label ()
+  "Read a new label for the single selected edge."
+  (interactive)
+  (rary--check)
+  (pcase rary--selected-edges
+    (`(,id) (rary-update-edge id :label (read-string "Edge label: "
+                                                     (rary-edge-label (rary-edge id)))))
+    (_ (message "Select one edge"))))
+
+(defun rary-select-all ()
+  "Select all nodes."
+  (interactive)
+  (rary--check)
+  (rary-select (mapcar #'rary-node-id (rary-nodes))))
+
+(defun rary-select-none ()
+  "Clear the selection."
+  (interactive)
+  (rary--check)
+  (rary-select nil))
+
+(defun rary--focus (node)
+  "Select only NODE and reveal it."
+  (rary-select (list (rary-node-id node)))
+  (rary-reveal-node (rary-node-id node)))
+
+(defun rary-select-next (&optional n)
+  "Select the node N places after the last selected node in the z-order.
+N defaults to 1; a negative N goes back.  Wrap at the ends.  Reveal the
+node with `rary-reveal-node'."
+  (interactive "p")
+  (rary--check)
+  (let* ((n (or n 1))
+         (nodes (rary-nodes))
+         (pos (cl-position (car (last rary--selected-nodes)) nodes
+                           :key #'rary-node-id :test #'equal)))
+    (when nodes
+      (rary--focus (nth (mod (if pos (+ pos n) (if (> n 0) 0 -1)) (length nodes)) nodes)))))
+
+(defun rary-select-previous (&optional n)
+  "Select the node N places before the last selected node in the z-order.
+See `rary-select-next'."
+  (interactive "p")
+  (rary-select-next (- (or n 1))))
+
+(defun rary-select-toward (dir)
+  "Select the nearest node in direction DIR from the single selected node.
+DIR is `left', `right', `up' or `down'; interactively, the arrow key.
+See `rary--nearest'.  Reveal the node."
+  (interactive (list (event-basic-type last-command-event)))
+  (rary--check)
+  (let ((from (and (= (length rary--selected-nodes) 1) (rary-node (car rary--selected-nodes)))))
+    (if (not from)
+        (message "Select one node")
+      (when-let* ((to (rary--nearest from (rary-nodes) dir)))
+        (rary--focus to)))))
+
+(defun rary-nudge (dir)
+  "Move the selected nodes by 10 world units in direction DIR.
+DIR is `left', `right', `up' or `down'; interactively, the arrow key."
+  (interactive (list (event-basic-type last-command-event)))
+  (rary--check)
+  (let ((u (alist-get dir rary--directions)))
+    (rary-undo-group
+      (dolist (id rary--selected-nodes)
+        (let ((n (rary-node id)))
+          (rary-move-node id (+ (rary-node-x n) (* 10 (car u)))
+                          (+ (rary-node-y n) (* 10 (cdr u)))))))))
 
 (defun rary--zoom-at (factor px py)
   "Multiply the zoom by FACTOR.
@@ -642,6 +1026,8 @@ The world point at pixel PX, PY stays at that pixel."
 
 (defvar-keymap rary-mode-map
   "<down-mouse-1>" #'rary-mouse-down
+  "S-<down-mouse-1>" #'rary-mouse-down
+  "<down-mouse-2>" #'rary-mouse-down
   "<double-mouse-1>" #'rary-activate
   "RET" #'rary-activate
   "<wheel-up>" #'rary-zoom-in-at-mouse
@@ -652,6 +1038,32 @@ The world point at pixel PX, PY stays at that pixel."
   "<right>" #'rary-pan-right
   "<up>" #'rary-pan-up
   "<down>" #'rary-pan-down
+  "M-<left>" #'rary-select-toward
+  "M-<right>" #'rary-select-toward
+  "M-<up>" #'rary-select-toward
+  "M-<down>" #'rary-select-toward
+  "S-<left>" #'rary-nudge
+  "S-<right>" #'rary-nudge
+  "S-<up>" #'rary-nudge
+  "S-<down>" #'rary-nudge
+  "TAB" #'rary-select-next
+  "<backtab>" #'rary-select-previous
+  "DEL" #'rary-delete-selection
+  "<delete>" #'rary-delete-selection
+  "<deletechar>" #'rary-delete-selection
+  "C-g" #'rary-select-none
+  "<escape>" #'rary-select-none
+  "<remap> <mark-whole-buffer>" #'rary-select-all
+  "C-/" #'rary-undo
+  "C-_" #'rary-undo
+  "<remap> <undo>" #'rary-undo
+  "C-?" #'rary-redo
+  "C-M-_" #'rary-redo
+  "<remap> <undo-redo>" #'rary-redo
+  "n" #'rary-new-node
+  "l" #'rary-link
+  "e" #'rary-edit-edge-label
+  "f" #'rary-fit-view
   "+" #'rary-zoom-in
   "=" #'rary-zoom-in
   "-" #'rary-zoom-out
@@ -661,7 +1073,22 @@ The world point at pixel PX, PY stays at that pixel."
 (define-derived-mode rary-mode special-mode "Rary"
   "Major mode for a rary board.
 The mode makes a new empty board in the module and a canvas image
-for it.  Killing the buffer frees the board."
+for it.  Killing the buffer frees the board.
+
+Mouse:
+- Click a node or an edge to select only it.  Shift+click adds it to
+  the selection or removes it.  Click the background to clear the
+  selection.
+- Drag a node to move the selected nodes.  Drag the port (right side
+  of a selected node) to another node to add an edge.  Drag the handle
+  (bottom right corner of a selected node) to resize it.
+- Drag the background, or drag with the middle button, to pan.
+  Shift+drag the background to select the nodes in a frame.
+- Double click a node to activate it, or the background to add a node.
+- Click a selected node again to run `rary-node-click-functions'.
+- The wheel zooms at the pointer.
+
+\\{rary-mode-map}"
   (setq-local cursor-type nil
               truncate-lines t
               left-fringe-width 0
@@ -671,7 +1098,9 @@ for it.  Killing the buffer frees the board."
                            :id (intern (format "rary-%d" rary--board))
                            :data-width 1 :data-height 1)
         rary--nodes (make-hash-table :test #'equal)
-        rary--edges (make-hash-table :test #'equal))
+        rary--edges (make-hash-table :test #'equal)
+        rary--moved (make-hash-table :test #'equal)
+        rary--depth 0)
   (add-hook 'kill-buffer-hook #'rary--free nil t)
   (add-hook 'change-major-mode-hook #'rary--free nil t)
   (add-hook 'window-size-change-functions #'rary--fit nil t)
