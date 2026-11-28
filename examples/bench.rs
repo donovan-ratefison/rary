@@ -1,0 +1,99 @@
+//! Renderer benchmark without Emacs: `make bench-render`.
+//! The demo scene follows the same rules as `canvas-graph--demo-scene` in canvas-graph.el.
+
+use std::time::Instant;
+
+use canvas_graph_core::render::{Node, Scene, View};
+
+const WORDS: [&str; 24] = [
+    "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
+    "text", "card", "board", "zoom", "pan", "drag", "scene", "buffer", "cairo", "pango", "list",
+    "vector", "window", "point",
+];
+const COLORS: [u32; 6] = [0xdbeafe, 0xdcfce7, 0xfef3c7, 0xfce7f3, 0xede9fe, 0xffedd5];
+const W: i32 = 1920;
+const H: i32 = 1080;
+const FRAMES: usize = 200;
+// Middle of the grid: nodes cover x 0..6460, y 0..2960.
+const CX: f64 = 3230.0;
+const CY: f64 = 1480.0;
+
+fn demo_scene() -> Scene {
+    let nodes = (0..500)
+        .map(|n| Node {
+            x: (n % 25) as f64 * 260.0,
+            y: (n / 25) as f64 * 150.0,
+            w: 220.0,
+            h: 110.0,
+            title: format!("Card {n}"),
+            body: (0..15 + (n * 7) % 26).map(|i| WORDS[(n * 13 + i * 7) % WORDS.len()]).collect::<Vec<_>>().join(" "),
+            color: COLORS[n % 6],
+            selected: false,
+        })
+        .collect();
+    let mut scene = Scene::default();
+    scene.set_nodes(nodes);
+    scene.edges = (0..499).map(|n| (n, n + 1)).chain((0..475).step_by(3).map(|n| (n, n + 25))).collect();
+    scene
+}
+
+/// Zoom at frame I of N: smooth ramp 0.15 to 2.0 and back (same formula in canvas-graph.el).
+fn ramp(i: usize, n: usize) -> f64 {
+    let s = 2.0 * i as f64 / (n - 1) as f64;
+    let u = if s <= 1.0 { s } else { 2.0 - s };
+    let smooth = (1.0 - (std::f64::consts::PI * u).cos()) / 2.0;
+    0.15 * (2.0f64 / 0.15).powf(smooth)
+}
+
+fn centered(zoom: f64) -> View {
+    View { x: CX - W as f64 / 2.0 / zoom, y: CY - H as f64 / 2.0 / zoom, zoom }
+}
+
+fn stats(ms: &mut [f64]) -> (f64, f64) {
+    ms.sort_by(f64::total_cmp);
+    (ms[ms.len() / 2], ms[(ms.len() * 95).div_ceil(100) - 1])
+}
+
+fn main() {
+    let mut scene = demo_scene();
+    let mut px = vec![0u32; (W * H) as usize];
+    let mut frame = |scene: &mut Scene, view: View| {
+        let t = Instant::now();
+        unsafe { scene.render(px.as_mut_ptr(), W, H, view) }.expect("render");
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    let origin = View { x: 0.0, y: 0.0, zoom: 1.0 };
+    let cases = [
+        ("a static zoom 1.0", (|_| View { x: 0.0, y: 0.0, zoom: 1.0 }) as fn(usize) -> View),
+        ("b pan zoom 1.0", |i| View { x: 8.0 * i as f64, y: 0.0, zoom: 1.0 }),
+        ("c zoom ramp 0.15-2.0", |i| centered(ramp(i, FRAMES))),
+        ("d static zoom 0.15", |_| centered(0.15)),
+        ("e static zoom 0.5", |_| centered(0.5)),
+    ];
+    println!("{W}x{H}, {FRAMES} frames per case, times in ms");
+    println!("{:<22} {:>8} {:>8} {:>6}", "case", "median", "p95", "drawn");
+    for (name, view) in &cases {
+        frame(&mut scene, view(0)); // warm-up
+        let mut ms: Vec<f64> = (0..FRAMES).map(|i| frame(&mut scene, view(i))).collect();
+        let halves = (stats(&mut ms[..FRAMES / 2].to_vec()).0, stats(&mut ms[FRAMES / 2..].to_vec()).0);
+        let (med, p95) = stats(&mut ms);
+        print!("{name:<22} {med:>8.2} {p95:>8.2} {:>6}", scene.drawn);
+        if name.starts_with('c') {
+            print!("   median zoom in {:.2}, zoom out {:.2}", halves.0, halves.1);
+        }
+        println!();
+    }
+
+    std::fs::create_dir_all("out").expect("out dir");
+    for (zoom, view) in [(1.0, origin), (0.5, centered(0.5)), (0.15, centered(0.15))] {
+        // The PNG writer needs a surface that Cairo owns: draw into its buffer (stride is W * 4).
+        let mut img = cairo::ImageSurface::create(cairo::Format::ARgb32, W, H).expect("surface");
+        {
+            let mut data = img.data().expect("surface data");
+            unsafe { scene.render(data.as_mut_ptr().cast(), W, H, view) }.expect("render");
+        }
+        let path = format!("out/zoom-{zoom}.png");
+        img.write_to_png(&mut std::fs::File::create(&path).expect("png file")).expect("png");
+        println!("wrote {path}");
+    }
+}

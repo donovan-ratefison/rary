@@ -1,0 +1,17 @@
+[package]
+name = "canvas-graph-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# emacs-32-experimental: canvas_data support and a load-time check for Emacs 32.
+emacs = { version = "0.23", features = ["emacs-32-experimental"] }
+cairo-rs = { version = "0.22", features = ["png"] }
+pango = { version = "0.22", features = ["v1_44"] }
+pangocairo = "0.22"
+
+[profile.release]
+opt-level = 3
