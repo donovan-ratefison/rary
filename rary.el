@@ -1,9 +1,11 @@
 ;;; rary.el --- Node canvas boards drawn by a Rust module  -*- lexical-binding: t; -*-
 
-;; SPDX-License-Identifier: GPL-3.0-or-later
-
+;; Author: Donovan Ratefison
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "32"))
+;; Keywords: outlines, hypermedia
+;; URL: https://github.com/donovan-ratefison/rary
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;; This program is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
@@ -26,7 +28,80 @@
 
 (require 'cl-lib)
 (require 'color)
-(require 'rary-core)
+
+;;; Module
+
+(defconst rary--directory
+  (file-name-directory (or load-file-name buffer-file-name default-directory))
+  "Directory of the rary package.  `rary-build-module' builds the module there.")
+
+(defvar rary--module-error
+  (condition-case err
+      (progn (require 'rary-core) nil)
+    (file-missing "it is not built")
+    (error (error-message-string err)))
+  "Nil when the module `rary-core' is loaded, else the reason why not.")
+
+(declare-function rary-core-board-create "rary-core" ())
+(declare-function rary-core-board-free "rary-core" (board))
+(declare-function rary-core-set-nodes "rary-core" (board nodes))
+(declare-function rary-core-set-edges "rary-core" (board edges))
+(declare-function rary-core-put-node "rary-core" (board node))
+(declare-function rary-core-remove-node "rary-core" (board id))
+(declare-function rary-core-move-node "rary-core" (board id x y))
+(declare-function rary-core-raise-node "rary-core" (board id))
+(declare-function rary-core-put-edge "rary-core" (board edge))
+(declare-function rary-core-remove-edge "rary-core" (board id))
+(declare-function rary-core-set-selection "rary-core" (board node-ids edge-ids))
+(declare-function rary-core-set-overlay "rary-core" (board rect line))
+(declare-function rary-core-set-theme "rary-core" (board theme))
+(declare-function rary-core-render "rary-core" (board canvas width height view-x view-y zoom))
+(declare-function rary-core-hit "rary-core" (board x y tolerance))
+(declare-function rary-core-text-height "rary-core" (board id))
+(declare-function rary-core-text-index-at "rary-core" (board id x y))
+(declare-function rary-core-set-pixel-scale "rary-core" (board scale))
+
+(defun rary--require-module ()
+  "Signal a `user-error' when Emacs or the module cannot draw a board."
+  (unless (and (fboundp 'canvas-refresh) (image-type-available-p 'canvas))
+    (user-error "rary needs Emacs 32 built with canvas support"))
+  (when rary--module-error
+    (user-error "Cannot load the rary-core module: %s.  Run M-x rary-build-module"
+                rary--module-error)))
+
+;;;###autoload
+(defun rary-build-module ()
+  "Build the module `rary-core' with cargo, then load it.
+Run \"cargo build --release\" in the package directory and show the
+output in a compilation buffer.  When the build succeeds, copy the
+library to rary-core in the package directory and load it."
+  (interactive)
+  (unless (executable-find "cargo")
+    (user-error "No cargo in the path.  Install Rust from https://rustup.rs and the \
+system packages (Debian: libcairo2-dev libpango1.0-dev pkg-config)"))
+  (let ((default-directory rary--directory))
+    ;; `compile' would change `compile-command' and ask to save buffers.
+    (with-current-buffer (compilation-start "cargo build --release")
+      (add-hook 'compilation-finish-functions #'rary--build-finished nil t))))
+
+(defun rary--build-finished (_buffer status)
+  "Install and load the module when the build STATUS is a success."
+  (if (not (string-prefix-p "finished" status))
+      (message "The rary-core build failed; see the compilation buffer")
+    (let* ((default-directory rary--directory)
+           (lib (expand-file-name
+                 (concat "release/library_core" (if (eq system-type 'darwin) ".dylib" ".so"))
+                 (or (getenv "CARGO_TARGET_DIR") "target")))
+           (dest (expand-file-name (concat "rary-core" module-file-suffix)))
+           (tmp (concat dest ".tmp")))
+      (copy-file lib tmp t)
+      (rename-file tmp dest t)
+      (if (featurep 'rary-core)
+          ;; A loaded module cannot be loaded again.
+          (message "Built %s; restart Emacs to use the new module" dest)
+        (load dest nil t)
+        (setq rary--module-error nil)
+        (message "Built and loaded %s" dest)))))
 
 ;;; Data
 
@@ -278,16 +353,24 @@ Run `rary-selection-changed-hook' when the selection changes."
     (setq rary--board nil)))
 
 (defun rary--fit (window)
-  "Resize the canvas to the body of WINDOW and draw when the size changed."
+  "Resize the canvas to the body of WINDOW and draw when the size changed.
+The canvas has one pixel for each screen pixel: its size is the body
+size times the scale factor of the frame, and its :scale shows it at
+the body size."
   (with-current-buffer (window-buffer window)
-    (let ((w (window-body-width window t))
-          (h (window-body-height window t))
-          (plist (cdr rary--canvas)))
+    (let* ((scale (frame-scale-factor (window-frame window)))
+           (w (round (* scale (window-body-width window t))))
+           (h (round (* scale (window-body-height window t))))
+           (plist (cdr rary--canvas)))
       (when (and (> w 0) (> h 0)
-                 (not (and (eql w (rary--width)) (eql h (rary--height)))))
+                 (not (and (eql w (rary--width)) (eql h (rary--height))
+                           (= scale rary--scale))))
+        (setq rary--scale scale)
+        (rary-core-set-pixel-scale rary--board scale)
         ;; The keys exist, so `plist-put' changes the spec in place.
         (plist-put plist :data-width w)
         (plist-put plist :data-height h)
+        (plist-put plist :scale (/ 1.0 scale))
         (rary-redraw)))))
 
 ;;; Undo
@@ -413,6 +496,7 @@ graphic display, return the default theme of the module."
   "Make a new empty board buffer and return it.
 The buffer name comes from NAME (default \"*rary*\") and is unique.
 This function does not display the buffer."
+  (rary--require-module)
   (let ((buf (generate-new-buffer (or name "*rary*"))))
     (with-current-buffer buf
       (rary-mode))
@@ -720,7 +804,7 @@ The result is (node ID PART) with PART `body', `port' or `resize', or
   (rary--check)
   (let* ((w (rary-pixel-to-world px py))
          (hit (rary-core-hit rary--board (car w) (cdr w)
-                             (/ 6.0 (* rary--zoom rary--scale)))))
+                             (/ 6.0 rary--zoom))))
     (cond ((null hit) nil)
           ((equal (aref hit 0) "edge") (list 'edge (aref hit 1)))
           (t (list 'node (aref hit 1) (intern (aref hit 2)))))))
@@ -751,10 +835,12 @@ window shows the board."
 (defun rary--event-xy (event)
   "Return the pixel position (X . Y) of EVENT in the canvas.
 For a drag event, use the end position."
-  (let ((posn (event-end event)))
-    ;; Outside the image (during a drag), use the window position.
-    ;; The image is at the top left of the text area.
-    (if (posn-image posn) (posn-object-x-y posn) (posn-x-y posn))))
+  (let* ((posn (event-end event))
+         ;; Outside the image (during a drag), use the window position.
+         ;; The image is at the top left of the text area.
+         (xy (if (posn-image posn) (posn-object-x-y posn) (posn-x-y posn))))
+    ;; Events are in logical pixels, the canvas is in screen pixels.
+    (cons (* rary--scale (car xy)) (* rary--scale (cdr xy)))))
 
 (defun rary-mouse-down (event)
   "Handle the mouse press EVENT and the drag that follows it.
@@ -1017,9 +1103,9 @@ The world point at pixel PX, PY stays at that pixel."
   (rary--zoom-at (/ 1 1.1) (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
 
 (defun rary--pan (dx dy)
-  "Move the view by DX, DY pixels."
-  (let ((s (* rary--zoom rary--scale)))
-    (rary-set-view (+ rary--view-x (/ dx s)) (+ rary--view-y (/ dy s)) rary--zoom)))
+  "Move the view by DX, DY logical pixels."
+  (rary-set-view (+ rary--view-x (/ dx rary--zoom)) (+ rary--view-y (/ dy rary--zoom))
+                 rary--zoom))
 
 (defun rary-pan-left () "Pan the view left." (interactive) (rary--pan -60.0 0))
 (defun rary-pan-right () "Pan the view right." (interactive) (rary--pan 60.0 0))
@@ -1077,6 +1163,11 @@ The world point at pixel PX, PY stays at that pixel."
   "0" #'rary-reset-view
   "q" #'bury-buffer)
 
+(defun rary--refuse-write ()
+  "Signal an error: the text of a board buffer is not its content.
+`rary-file-mode' saves a board; its function runs before this one."
+  (user-error "This board does not visit a .rary file; use `rary-file-write'"))
+
 (define-derived-mode rary-mode special-mode "Rary"
   "Major mode for a rary board.
 The mode makes a new empty board in the module and a canvas image
@@ -1096,6 +1187,7 @@ Mouse:
 - The wheel zooms at the pointer.
 
 \\{rary-mode-map}"
+  (rary--require-module)
   (setq-local cursor-type nil
               truncate-lines t
               left-fringe-width 0
@@ -1103,7 +1195,7 @@ Mouse:
   (setq rary--board (rary-core-board-create)
         rary--canvas (list 'image :type 'canvas
                            :id (intern (format "rary-%d" rary--board))
-                           :data-width 1 :data-height 1)
+                           :data-width 1 :data-height 1 :scale 1.0)
         rary--nodes (make-hash-table :test #'equal)
         rary--edges (make-hash-table :test #'equal)
         rary--moved (make-hash-table :test #'equal)
@@ -1111,6 +1203,8 @@ Mouse:
   (add-hook 'kill-buffer-hook #'rary--free nil t)
   (add-hook 'change-major-mode-hook #'rary--free nil t)
   (add-hook 'window-size-change-functions #'rary--fit nil t)
+  ;; The buffer text is the canvas glyph: never write it to a file.
+  (add-hook 'write-contents-functions #'rary--refuse-write nil t)
   (add-hook 'enable-theme-functions #'rary--theme-changed)
   (add-hook 'disable-theme-functions #'rary--theme-changed)
   (let ((inhibit-read-only t))

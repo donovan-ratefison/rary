@@ -1,0 +1,265 @@
+# rary
+
+rary is a node canvas framework for Emacs 32. A board shows nodes and
+edges that you can move, link, resize and zoom. The scene, the
+interactions and the undo are in Emacs Lisp. A Rust module draws the
+board with Cairo and Pango into the canvas image of Emacs 32. Org and
+Markdown are first-class node content: a node can own its text or show
+an Org heading or a file, and it follows the changes of its source.
+
+Status: experimental. rary works only with development builds of
+Emacs 32.
+
+![A board with 500 cards](docs/demo.png)
+
+![Org and Markdown nodes](docs/text-demo.png)
+
+## Requirements
+
+- Emacs 32 with canvas support: the image type `canvas` and the
+  function `canvas-refresh`. Emacs master after commit `c9f0656d47`
+  (2026-11-21) shows a black canvas on Cairo builds. Commit `0f36c10`
+  works.
+- A Rust toolchain with cargo, Rust 1.92 or later
+  (<https://rustup.rs>).
+- A C linker, pkg-config and the development files of Cairo, Pango and
+  GLib. On Debian: `build-essential pkg-config libcairo2-dev
+  libpango1.0-dev`. The build does not need libclang.
+
+## Install
+
+With `package-vc-install`:
+
+```elisp
+(package-vc-install "https://github.com/donovan-ratefison/rary")
+```
+
+Then build the module with `M-x rary-build-module`. The command runs
+`cargo build --release` in the package directory, shows the output in
+a compilation buffer, then copies the library to `rary-core.so` and
+loads it. Before the module is built, rary loads, but a board signals
+an error that tells you to run `M-x rary-build-module`.
+
+The manual way:
+
+```sh
+git clone https://github.com/donovan-ratefison/rary
+cd rary
+make build
+```
+
+```elisp
+(add-to-list 'load-path "/path/to/rary")
+(require 'rary-text)   ; Org and Markdown nodes
+(require 'rary-file)   ; .rary board files
+```
+
+Only GNU/Linux was tested. On macOS, `rary-build-module` copies the
+`.dylib` library to the name that `module-file-suffix` gives.
+
+## Quick start
+
+- `M-x rary-demo`: a board with 500 cards and their edges.
+- `M-x rary-text-demo`: Org and Markdown nodes, two of them show
+  temporary source files.
+- `C-x C-f notes.rary`: open a board file, or make a new empty board.
+  Add a node with `n`, save with `C-x C-s`.
+
+## Keys and mouse
+
+On a board:
+
+| Key or mouse | Action |
+|---|---|
+| Click | Select the node or edge under the pointer. On the background, clear the selection. |
+| Shift+click | Add the node or edge to the selection, or remove it. |
+| Click a selected node | Run `rary-node-click-functions` (follow a link in an Org or Markdown node). |
+| Drag a node | Move the selected nodes. |
+| Drag the port (right side of a selected node) to a node | Add an edge. |
+| Drag the handle (bottom right corner of a selected node) | Resize the node. |
+| Drag the background, or drag with the middle button | Pan. |
+| Shift+drag the background | Select the nodes in a frame. |
+| Double click | On a node, activate it. On the background, add a node. |
+| Wheel | Zoom at the pointer. |
+| `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
+| `n` | Add a node at the center of the view. |
+| `l` | Add an edge from the first to the second selected node. |
+| `e` | Edit the label of the selected edge. |
+| `DEL`, `<delete>` | Delete the selected nodes and edges. |
+| `TAB`, `S-TAB` | Select the next or the previous node. |
+| `M-<arrow>` | Select the nearest node in that direction. |
+| `S-<arrow>` | Move the selected nodes by 10 units. |
+| `<arrow>` | Pan. |
+| `+`, `=`, `-` | Zoom in, zoom out. |
+| `f` | Show all nodes. |
+| `0` | Show the origin at zoom 1. |
+| `C-x h` | Select all nodes. |
+| `C-g`, `<escape>` | Clear the selection. |
+| `C-/`, `C-_`, `C-x u` | Undo. |
+| `C-?`, `C-M-_` | Redo. |
+| `C-c C-o` | Follow a link of the selected node. |
+| `C-c C-f` | Fit the height of the selected nodes to their text. |
+| `C-c C-j` | Show the source of the selected node. |
+| `g` | Read all the sources of the board again. |
+| `q` | Bury the board buffer. |
+| `C-x C-s`, `C-x C-w`, `M-x revert-buffer` | Save, save as, read again (board files). |
+
+The keys `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`.
+
+In the editor of a node:
+
+| Key | Action |
+|---|---|
+| `C-c C-c` | Save the text and close the editor. |
+| `C-c C-k` | Close the editor without a save. |
+| `C-x C-s` | Save the text. The editor stays open. |
+
+## Org and Markdown
+
+Load `rary-text` to get the node formats `org` and `markdown`.
+
+- A node can own its text. `RET` or a double click opens the text in
+  an editor over the node, in Org mode, or in Markdown mode when it is
+  installed.
+- A node can show an Org heading (`M-x rary-text-add-org-heading`, or
+  `M-x rary-text-send-heading-to-board` in an Org buffer) or a whole
+  file (`M-x rary-text-add-file`). The source stays the source of
+  truth. The node text is a cache. The heading gets an ID when it has
+  none.
+- Live sync: 0.4 seconds after a change in a live source buffer, the
+  node shows the new text. `g` reads all the sources again. A node
+  whose source is missing keeps its text and shows "Source missing".
+  `M-x rary-text-detach` makes the node own its text.
+- The editor of a referenced node is the source buffer, narrowed to
+  the heading. A save writes the source file.
+- Links are clickable: web and mail links open in the browser, file
+  links and paths open the file, Org `id:` links go to the heading,
+  internal links search the source of the node. Other link types are
+  refused, they never run.
+- Shown: headings with TODO keywords and tags, bold, italic,
+  underline, strike, code and verbatim, lists with check boxes, links,
+  source and example blocks, fixed-width lines, quotes, tables,
+  horizontal rules. Hidden: comments, keywords, drawers, planning
+  lines.
+
+Not supported: inline images (an image link shows as a link), LaTeX,
+footnotes, Markdown reference links, setext headings and raw HTML
+(shown as text), emphasis across two lines. The line breaks of the
+source stay: a paragraph is not filled again.
+
+## Use as a framework
+
+This example makes a board with the public API, adds two nodes and
+an edge, reacts to the changes and to the activation of a node, and
+registers a custom format:
+
+```elisp
+;;; my-board.el --- A small rary client  -*- lexical-binding: t; -*-
+(require 'rary)
+
+(defun my-board-bold (node)
+  "Return the text of NODE in bold, as Pango markup."
+  (concat "<b>" (rary-format-plain node) "</b>"))
+
+(add-to-list 'rary-format-functions '(bold . my-board-bold))
+
+(defun my-board ()
+  "Show a board with two nodes and one edge, and return its buffer."
+  (interactive)
+  (let ((buf (rary-board-create "*my board*")))
+    (with-current-buffer buf
+      (let ((a (rary-add-node :x 40 :y 40 :title "Plain" :text "A <plain> body."))
+            (b (rary-add-node :x 360 :y 100 :title "Bold" :text "A bold body."
+                              :format 'bold :color #xfef3c7)))
+        (rary-add-edge a b :label "next"))
+      (add-hook 'rary-change-functions
+                (lambda (op type id) (message "%s %s %s" op type id))
+                nil t)
+      (add-hook 'rary-node-activate-functions
+                (lambda (id) (message "Open %s" (rary-node-title (rary-node id))))
+                nil t))
+    (pop-to-buffer-same-window buf)
+    buf))
+```
+
+The functions work on the board in the current buffer. A node is a
+`rary-node` struct with the slots `id x y w h title text format kind
+color data`, an edge is a `rary-edge` struct with the slots `id from to
+label kind data`. The `data` slot is a free plist for your
+application.
+
+| Group | Functions and variables |
+|---|---|
+| Board | `(rary-board-create &optional NAME)`, `(rary-clear)`, `(rary-redraw)`, `rary-mode` |
+| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)` |
+| Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
+| Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
+| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)` |
+| Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
+| Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
+| Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID)`, `(rary-text-refresh)` |
+
+## File format
+
+A board file has the extension `.rary`. It is JSON with one node or
+one edge on each line, so that a diff shows the changed nodes:
+
+```json
+{"rary": 1,
+ "view": {"x":0.0,"y":0.0,"zoom":1.0},
+ "nodes": [
+  {"id":"n1","x":300,"y":260,"w":220,"h":110,"title":"New node"},
+  {"id":"api","x":40,"y":40,"w":240,"h":120,"title":"From the API","text":"Added with *rary-add-node*.","format":"org","color":14482663}],
+ "edges": [
+  {"id":"e2","from":"n1","to":"api"}]}
+```
+
+- `rary` is the format version. rary refuses a file with a higher
+  version and does not change it.
+- The nodes are in z-order: the top node is the last.
+- A key with its default value is not written: `format` `plain`,
+  `kind` `card` or `arrow`, no `color`, an empty `label`, empty `data`.
+- `data` is the plist of the node or edge as a JSON object. Its values
+  can be strings, numbers, `t`, plists with keyword keys, and lists or
+  vectors of these. A list whose first element is a keyword is a
+  plist. A key with the value nil is not written. An array comes back
+  as a list. Another value stops the save with an error that names the
+  node and the key.
+- `C-x C-s` writes a temporary file and renames it, so a file is never
+  partly written. The first save makes a backup file as for a normal
+  file. Auto-save is off for board buffers: the buffer text is only the
+  canvas.
+- When a file cannot be read as a board, `find-file` shows it as JSON
+  text with the error message.
+
+## Development
+
+- `make build`: build the module and copy it to `rary-core.so`.
+- `make test`: build, then run the Rust tests and the ERT tests.
+- `make demo`: build, then start Emacs with `rary-demo`.
+- `make bench`: build, then measure pan, zoom and drag in Emacs.
+- `make bench-render`: measure the drawing without Emacs.
+
+The Makefile uses `EMACS`, set it to your Emacs 32 binary. The
+contract between Emacs Lisp and the module is in
+[docs/module-api.md](docs/module-api.md).
+
+## Known limits
+
+- The zoom range is 0.1 to 4.0 for all boards.
+- No copy and paste of nodes.
+- No scroll in a node: the text that does not fit is cut. `C-c C-f`
+  fits the height of a node to its text.
+- No inline images in nodes.
+- The selection is not saved in the board file. A relative source
+  file name stays relative to the board directory: `C-x C-w` to another
+  directory does not change it.
+- The Org and Markdown conversion cache drops all its entries at 2000.
+- The module finds an edge by a linear search when it adds or removes
+  one. Boards with very many edges get slower edits.
+- Only GNU/Linux was tested.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

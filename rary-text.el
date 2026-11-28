@@ -33,6 +33,7 @@
 (require 'org-id)
 
 (defvar rary-node-click-functions)
+(declare-function rary-core-text-index-at "rary-core" (board id x y))
 
 ;;; Options
 
@@ -1009,7 +1010,8 @@ Return non-nil when there was a link."
   (let* ((win (or (get-buffer-window nil) (error "The board has no window")))
          (parent (window-frame win))
          (view (rary-view))
-         (s (* (nth 2 view) rary--scale))
+         ;; Frame positions are in logical pixels.
+         (s (nth 2 view))
          (edges (window-inside-pixel-edges win))
          (w (max 320 (round (* (rary-node-w node) s))))
          (h (max 160 (round (* (rary-node-h node) s))))
@@ -1254,6 +1256,9 @@ This node shows a whole `.md` file.
     (rary-add-edge "md" "ref-md")
     (rary-fit-view)
     buf))
+
+;; A board read from a file shows the current text of its sources.
+(add-hook 'rary-file-after-load-hook #'rary-text-refresh)
 
 (provide 'rary-text)
 ;;; rary-text.el ends here
