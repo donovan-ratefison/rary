@@ -5,7 +5,8 @@ CARGO = CARGO_BUILD_JOBS=4 nice -n 10 cargo
 
 build:
 	$(CARGO) build --release
-	cp target/release/library_core.so rary-core.so
+	cp target/release/library_core.so rary-core.so.tmp
+	mv -f rary-core.so.tmp rary-core.so
 
 test: build
 	$(CARGO) test --release
@@ -13,6 +14,7 @@ test: build
 
 bench-render:
 	$(CARGO) run --release --example bench
+	$(CARGO) run --release --example gallery
 
 demo: build
 	$(EMACS) -Q -L . -l rary.el -f rary-demo

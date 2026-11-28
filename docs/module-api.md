@@ -53,6 +53,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-selection BOARD NODE-IDS EDGE-IDS)` | Replace the selection. Each argument is a vector of ID strings. Unknown IDs are ignored. |
 | `(rary-core-set-overlay BOARD RECT LINE)` | Temporary drawing above the scene. RECT is `[X Y W H]` or nil (selection frame). LINE is `[X0 Y0 X1 Y1]` or nil (edge in creation). |
 | `(rary-core-set-theme BOARD THEME)` | Set the colors and the font. See below. |
+| `(rary-core-set-pixel-scale BOARD SCALE)` | Set the screen pixels per logical pixel (the scale factor of the frame, 0.5 to 8, default 1). The pixel sizes of the look (lines, port, resize handle, arrow heads, text thresholds) are logical pixels. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
 
@@ -72,12 +73,35 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
   by the scale factor of the screen.
 - Return the draw time in milliseconds (float).
 
+Look:
+
+- `"card"`: rounded fill, 1 pixel border, bold title, body below. A COLOR is
+  the fill. When the theme title color has a poor contrast on the fill
+  (WCAG ratio under 4.5), the text is dark or light, chosen by the luminance
+  of the fill.
+- `"frame"`: thin rounded border, very light fill of COLOR or of the theme
+  border color, title above the top left corner.
+- A selected node has a 2 pixel border in the selection color, a port (disc
+  at the middle of the right side) and a resize handle (square centered on
+  the bottom right corner). They have a constant size in pixels.
+- An edge goes between the facing sides of its nodes, on the axis with the
+  larger gap (right to left, bottom to top, and the reverse), as a Bezier
+  curve. `"arrow"` and `"dashed"` have an arrow head at the target. The label
+  is at the middle of the curve, on the background color.
+- The body wraps at word boundaries in the width of the node. Pango breaks a
+  line that is wider than the node at a character, also in a `<tt>` table
+  line or an `allow_breaks="false"` span (tested with Pango 1.56): make the
+  node wide enough for a table.
+- Text smaller than 7 logical pixels shows as placeholder bars. The text
+  draws at a zoom of sqrt(1.1)^k, the largest step that is not larger than
+  ZOOM (at most 4.9 % smaller). The zoom steps of x 1.1 are exact.
+
 ## Geometry questions
 
 | Function | Result |
 |---|---|
 | `(rary-core-hit BOARD X Y TOLERANCE)` | The top element at the world point X, Y, or nil. See below. |
-| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. |
+| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. |
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. |
 
 Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
@@ -89,6 +113,8 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge. |
 
-A port and a resize handle exist only on a selected node. A node wins over an
-edge. A node of kind `"frame"` is hit only on its border and its title, so
+A port and a resize handle exist only on a selected node. Their size is in
+pixels at the zoom and pixel scale of the last `rary-core-render` (zoom 1
+before the first one), plus TOLERANCE. A node wins over an edge. The edge
+test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so
 that a click in a frame reaches the nodes and the background in it.

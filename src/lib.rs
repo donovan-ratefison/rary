@@ -210,6 +210,19 @@ fn set_theme(board: i64, theme: Vector<'_>) -> Result<()> {
     with_board(board, |s| Ok(s.set_theme(t)))
 }
 
+/// Set the screen pixels per logical pixel of BOARD: the scale factor of the frame.
+#[defun]
+fn set_pixel_scale(board: i64, scale: Value<'_>) -> Result<()> {
+    let scale = num(scale)?;
+    if !(scale.is_finite() && (0.5..=8.0).contains(&scale)) {
+        return Err(Error::msg(format!("Bad pixel scale {scale}")));
+    }
+    with_board(board, |s| {
+        s.pixel_scale = scale;
+        Ok(())
+    })
+}
+
 /// Draw BOARD into CANVAS. Return the draw time in milliseconds.
 #[defun]
 fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>) -> Result<f64> {
