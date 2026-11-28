@@ -1,9 +1,9 @@
 //! Renderer benchmark without Emacs: `make bench-render`.
-//! The demo scene follows the same rules as `canvas-graph--demo-scene` in canvas-graph.el.
+//! The demo scene follows the same rules as `rary-demo` in rary.el.
 
 use std::time::Instant;
 
-use canvas_graph_core::render::{Node, Scene, View};
+use rary_core::render::{Edge, EdgeKind, Node, NodeKind, Scene, View};
 
 const WORDS: [&str; 24] = [
     "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
@@ -21,23 +21,31 @@ const CY: f64 = 1480.0;
 fn demo_scene() -> Scene {
     let nodes = (0..500)
         .map(|n| Node {
+            id: format!("n{n}"),
             x: (n % 25) as f64 * 260.0,
             y: (n / 25) as f64 * 150.0,
             w: 220.0,
             h: 110.0,
             title: format!("Card {n}"),
-            body: (0..15 + (n * 7) % 26).map(|i| WORDS[(n * 13 + i * 7) % WORDS.len()]).collect::<Vec<_>>().join(" "),
-            color: COLORS[n % 6],
-            selected: false,
+            markup: (0..15 + (n * 7) % 26).map(|i| WORDS[(n * 13 + i * 7) % WORDS.len()]).collect::<Vec<_>>().join(" "),
+            kind: NodeKind::Card,
+            color: Some(COLORS[n % 6]),
         })
         .collect();
+    let edge = |(a, b): (usize, usize)| Edge {
+        id: format!("e{a}-{b}"),
+        from: format!("n{a}"),
+        to: format!("n{b}"),
+        label: String::new(),
+        kind: EdgeKind::Arrow,
+    };
     let mut scene = Scene::default();
-    scene.set_nodes(nodes);
-    scene.edges = (0..499).map(|n| (n, n + 1)).chain((0..475).step_by(3).map(|n| (n, n + 25))).collect();
+    scene.set_nodes(nodes).expect("unique IDs");
+    scene.set_edges((0..499).map(|n| (n, n + 1)).chain((0..475).step_by(3).map(|n| (n, n + 25))).map(edge).collect());
     scene
 }
 
-/// Zoom at frame I of N: smooth ramp 0.15 to 2.0 and back (same formula in canvas-graph.el).
+/// Zoom at frame I of N: smooth ramp 0.15 to 2.0 and back (same formula in rary.el).
 fn ramp(i: usize, n: usize) -> f64 {
     let s = 2.0 * i as f64 / (n - 1) as f64;
     let u = if s <= 1.0 { s } else { 2.0 - s };

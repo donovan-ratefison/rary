@@ -1,30 +1,39 @@
-//! Emacs glue: Lisp functions that fill the scene and draw it into a canvas image.
+//! Emacs glue for `rary-core`: the functions of docs/module-api.md.
 
 pub mod render;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use emacs::{defun, Env, Error, Result, Value, Vector};
-use render::{Node, Scene, View};
+use render::{Edge, EdgeKind, Node, NodeKind, Scene, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
 
 // The `emacs-32-experimental` feature makes the init fail with a Lisp error when
 // the env of the running Emacs is smaller than `struct emacs_env_32`.
-#[emacs::module(name = "canvas-graph-core")]
+#[emacs::module(name = "rary-core")]
 fn init(_: &Env) -> Result<()> {
     Ok(())
 }
 
-// ponytail: one global scene, key scenes by canvas id when several boards are needed
-// Pango objects are not `Send`, so the scene is thread-local. Emacs calls modules on its main thread.
+// Pango objects are not `Send`, so the scenes are thread-local. Emacs calls modules on its main thread.
 thread_local! {
-    static SCENE: RefCell<Scene> = RefCell::new(Scene::default());
+    static BOARDS: RefCell<HashMap<i64, Scene>> = RefCell::new(HashMap::new());
+    static NEXT: Cell<i64> = const { Cell::new(1) };
 }
 
-fn with_scene<T>(f: impl FnOnce(&mut Scene) -> Result<T>) -> Result<T> {
-    SCENE.with(|s| f(&mut s.borrow_mut()))
+/// Call F with the scene of BOARD. F must not call Lisp.
+fn with_board<T>(board: i64, f: impl FnOnce(&mut Scene) -> Result<T>) -> Result<T> {
+    BOARDS.with(|b| match b.borrow_mut().get_mut(&board) {
+        Some(s) => f(s),
+        None => Err(Error::msg(format!("Unknown board {board}"))),
+    })
+}
+
+fn unknown(what: &str, id: &str) -> Error {
+    Error::msg(format!("Unknown {what} ID: {id}"))
 }
 
 /// Integer or float to f64.
@@ -32,81 +41,178 @@ fn num(v: Value<'_>) -> Result<f64> {
     v.into_rust::<f64>().or_else(|_| v.into_rust::<i64>().map(|i| i as f64))
 }
 
-fn index(scene: &Scene, i: i64) -> Result<usize> {
-    usize::try_from(i)
-        .ok()
-        .filter(|&i| i < scene.nodes.len())
-        .ok_or_else(|| Error::msg(format!("Node index {i} out of range (count {})", scene.nodes.len())))
+fn sized<'e>(v: Vector<'e>, len: usize, what: &str) -> Result<Vector<'e>> {
+    if v.len() == len {
+        Ok(v)
+    } else {
+        Err(Error::msg(format!("{what} vector has length {}, not {len}", v.len())))
+    }
 }
 
-/// Replace all nodes. Each element of NODES is [X Y W H TITLE BODY COLOR SELECTED].
-#[defun]
-fn set_nodes(nodes: Vector<'_>) -> Result<usize> {
-    let mut out = Vec::with_capacity(nodes.len());
-    for i in 0..nodes.len() {
-        let v: Vector = nodes.get(i)?;
-        out.push(Node {
-            x: num(v.get(0)?)?,
-            y: num(v.get(1)?)?,
-            w: num(v.get(2)?)?,
-            h: num(v.get(3)?)?,
-            title: v.get(4)?,
-            body: v.get(5)?,
-            color: v.get::<i64>(6)? as u32 & 0xffffff,
-            selected: v.get::<Value>(7)?.is_not_nil(),
-        });
+fn id(v: Value<'_>) -> Result<String> {
+    let s: String = v.into_rust()?;
+    if s.is_empty() {
+        return Err(Error::msg("Empty ID"));
     }
-    let count = out.len();
-    with_scene(|s| {
-        s.set_nodes(out);
-        Ok(count)
+    Ok(s)
+}
+
+fn color(v: Value<'_>) -> Result<u32> {
+    Ok(v.into_rust::<i64>()? as u32 & 0xffffff)
+}
+
+/// [ID X Y W H TITLE MARKUP KIND COLOR]
+fn node(v: Vector<'_>) -> Result<Node> {
+    let v = sized(v, 9, "Node")?;
+    Ok(Node {
+        id: id(v.get(0)?)?,
+        x: num(v.get(1)?)?,
+        y: num(v.get(2)?)?,
+        w: num(v.get(3)?)?,
+        h: num(v.get(4)?)?,
+        title: v.get(5)?,
+        markup: v.get(6)?,
+        kind: NodeKind::parse(&v.get::<String>(7)?),
+        color: v.get::<Option<Value>>(8)?.map(color).transpose()?,
     })
 }
 
-/// Replace all edges. Each element of EDGES is [FROM TO].
-#[defun]
-fn set_edges(edges: Vector<'_>) -> Result<usize> {
-    let mut out = Vec::with_capacity(edges.len());
-    for i in 0..edges.len() {
-        let v: Vector = edges.get(i)?;
-        let (a, b) = (v.get::<i64>(0)?, v.get::<i64>(1)?);
-        // A negative index becomes out of range; the renderer ignores it.
-        out.push((usize::try_from(a).unwrap_or(usize::MAX), usize::try_from(b).unwrap_or(usize::MAX)));
-    }
-    let count = out.len();
-    with_scene(|s| {
-        s.edges = out;
-        Ok(count)
+/// [ID FROM-ID TO-ID LABEL KIND]
+fn edge(v: Vector<'_>) -> Result<Edge> {
+    let v = sized(v, 5, "Edge")?;
+    Ok(Edge {
+        id: id(v.get(0)?)?,
+        from: v.get(1)?,
+        to: v.get(2)?,
+        label: v.get(3)?,
+        kind: EdgeKind::parse(&v.get::<String>(4)?),
     })
 }
 
-/// Set the position of node INDEX to X, Y.
+fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
+    (0..v.len()).map(|i| v.get::<String>(i)).collect()
+}
+
+fn rect(v: Option<Vector<'_>>) -> Result<Option<[f64; 4]>> {
+    v.map(|v| {
+        let v = sized(v, 4, "Overlay")?;
+        Ok([num(v.get(0)?)?, num(v.get(1)?)?, num(v.get(2)?)?, num(v.get(3)?)?])
+    })
+    .transpose()
+}
+
+/// Return a new board handle.
 #[defun]
-fn move_node(index: i64, x: Value<'_>, y: Value<'_>) -> Result<()> {
+fn board_create() -> Result<i64> {
+    let board = NEXT.with(|n| n.replace(n.get() + 1));
+    BOARDS.with(|b| b.borrow_mut().insert(board, Scene::default()));
+    Ok(board)
+}
+
+/// Free the scene of BOARD.
+#[defun]
+fn board_free(board: i64) -> Result<()> {
+    match BOARDS.with(|b| b.borrow_mut().remove(&board)) {
+        Some(_) => Ok(()),
+        None => Err(Error::msg(format!("Unknown board {board}"))),
+    }
+}
+
+/// Replace all nodes of BOARD with NODES, in z-order. Return the count.
+#[defun]
+fn set_nodes(board: i64, nodes: Vector<'_>) -> Result<usize> {
+    let out = (0..nodes.len()).map(|i| node(nodes.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| s.set_nodes(out).map_err(|id| Error::msg(format!("Duplicate node ID: {id}"))))?;
+    Ok(count)
+}
+
+/// Replace all edges of BOARD with EDGES. Return the count.
+#[defun]
+fn set_edges(board: i64, edges: Vector<'_>) -> Result<usize> {
+    let out = (0..edges.len()).map(|i| edge(edges.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| Ok(s.set_edges(out)))?;
+    Ok(count)
+}
+
+/// Add NODE on top, or replace the node with the same ID in its place.
+#[defun]
+fn put_node(board: i64, node: Vector<'_>) -> Result<()> {
+    let n = self::node(node)?;
+    with_board(board, |s| Ok(s.put_node(n)))
+}
+
+/// Remove node ID. Its edges stay.
+#[defun]
+fn remove_node(board: i64, id: String) -> Result<()> {
+    with_board(board, |s| if s.remove_node(&id) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
+/// Set the position of node ID to X, Y.
+#[defun]
+fn move_node(board: i64, id: String, x: Value<'_>, y: Value<'_>) -> Result<()> {
     let (x, y) = (num(x)?, num(y)?);
-    with_scene(|s| {
-        let i = self::index(s, index)?;
-        s.nodes[i].x = x;
-        s.nodes[i].y = y;
+    with_board(board, |s| if s.move_node(&id, x, y) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
+/// Move node ID to the top of the z-order.
+#[defun]
+fn raise_node(board: i64, id: String) -> Result<()> {
+    with_board(board, |s| if s.raise_node(&id) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
+/// Add EDGE, or replace the edge with the same ID.
+#[defun]
+fn put_edge(board: i64, edge: Vector<'_>) -> Result<()> {
+    let e = self::edge(edge)?;
+    with_board(board, |s| Ok(s.put_edge(e)))
+}
+
+/// Remove edge ID.
+#[defun]
+fn remove_edge(board: i64, id: String) -> Result<()> {
+    with_board(board, |s| if s.remove_edge(&id) { Ok(()) } else { Err(unknown("edge", &id)) })
+}
+
+/// Replace the selection with the vectors of IDs NODE-IDS and EDGE-IDS.
+#[defun]
+fn set_selection(board: i64, node_ids: Vector<'_>, edge_ids: Vector<'_>) -> Result<()> {
+    let (n, e) = (ids(node_ids)?, ids(edge_ids)?);
+    with_board(board, |s| Ok(s.set_selection(n, e)))
+}
+
+/// Set the overlay: RECT [X Y W H] or nil, LINE [X0 Y0 X1 Y1] or nil.
+#[defun]
+fn set_overlay(board: i64, rect: Option<Vector<'_>>, line: Option<Vector<'_>>) -> Result<()> {
+    let (r, l) = (self::rect(rect)?, self::rect(line)?);
+    with_board(board, |s| {
+        s.overlay_rect = r;
+        s.overlay_line = l;
         Ok(())
     })
 }
 
-/// Select only node INDEX-OR-NIL. Nil clears the selection.
+/// Set THEME [BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT].
 #[defun]
-fn select(index: Option<i64>) -> Result<()> {
-    with_scene(|s| {
-        let sel = index.map(|i| self::index(s, i)).transpose()?;
-        for (i, n) in s.nodes.iter_mut().enumerate() {
-            n.selected = Some(i) == sel;
-        }
-        Ok(())
-    })
+fn set_theme(board: i64, theme: Vector<'_>) -> Result<()> {
+    let v = sized(theme, 8, "Theme")?;
+    let t = Theme {
+        background: color(v.get(0)?)?,
+        fill: color(v.get(1)?)?,
+        border: color(v.get(2)?)?,
+        title: color(v.get(3)?)?,
+        text: color(v.get(4)?)?,
+        edge: color(v.get(5)?)?,
+        selection: color(v.get(6)?)?,
+        font: v.get(7)?,
+    };
+    with_board(board, |s| Ok(s.set_theme(t)))
 }
 
-/// Draw the scene into CANVAS. Return the draw time in milliseconds.
+/// Draw BOARD into CANVAS. Return the draw time in milliseconds.
 #[defun]
-fn render(canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>) -> Result<f64> {
+fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>) -> Result<f64> {
     if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
         return Err(Error::msg(format!("Bad canvas size {width}x{height}")));
     }
@@ -114,6 +220,7 @@ fn render(canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y:
     if !(view.zoom.is_finite() && view.zoom > 0.0) {
         return Err(Error::msg(format!("Bad zoom {}", view.zoom)));
     }
+    with_board(board, |_| Ok(()))?;
     // Get the pointer each call: a resize of the canvas frees the old buffer.
     // A signal from `canvas_data` (NULL pointer) comes back as Err here.
     let (ptr, w, h) = canvas.with_canvas_data(|d| (d.buffer.as_mut_ptr(), d.width, d.height))?;
@@ -123,6 +230,27 @@ fn render(canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y:
     let start = Instant::now();
     // SAFETY: the buffer has w * h pixels. No Lisp code runs until this call returns,
     // so Emacs does not resize or free the buffer.
-    with_scene(|s| unsafe { s.render(ptr, w as i32, h as i32, view) }.map_err(Error::from))?;
+    with_board(board, |s| unsafe { s.render(ptr, w as i32, h as i32, view) }.map_err(Error::from))?;
     Ok(start.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// Return [TYPE ID PART] for the top element at world X, Y, or nil.
+#[defun]
+fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
+    let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
+    let found = with_board(board, |s| Ok(s.hit(x, y, tol)))?;
+    found.map(|(t, id, part)| env.vector((t, id, part))).transpose()
+}
+
+/// Return the height in world units that node ID needs for all its text.
+#[defun]
+fn text_height(board: i64, id: String) -> Result<f64> {
+    with_board(board, |s| s.text_height(&id).ok_or_else(|| unknown("node", &id)))
+}
+
+/// Return the character index in the body of node ID at world X, Y, or nil.
+#[defun]
+fn text_index_at(board: i64, id: String, x: Value<'_>, y: Value<'_>) -> Result<Option<usize>> {
+    let (x, y) = (num(x)?, num(y)?);
+    with_board(board, |s| s.text_index_at(&id, x, y).ok_or_else(|| unknown("node", &id)))
 }

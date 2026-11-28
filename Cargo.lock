@@ -38,16 +38,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-graph-core"
-version = "0.1.0"
-dependencies = [
- "cairo-rs",
- "emacs",
- "pango",
- "pangocairo",
-]
-
-[[package]]
 name = "cfg-expr"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -428,6 +418,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "rary-core"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "emacs",
+ "pango",
+ "pangocairo",
 ]
 
 [[package]]
