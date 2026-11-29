@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The key changes with the Emacs commit and the configure options.
+      - name: Emacs cache key
+        id: emacs
+        run: echo "key=emacs-canvas-${ImageOS}-$(scripts/install-emacs-canvas.sh --print-config | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/opt/emacs-canvas
+          key: ${{ steps.emacs.outputs.key }}
+
+      # Installs the packages, builds Emacs on a cache miss, builds the
+      # module and runs the self test.
+      - name: Install
+        run: scripts/install.sh --deps
+
+      # Rust tests, ERT tests, byte-compilation with warnings as errors,
+      # em dash check.  The ERT tests run in batch: they need no display.
+      - name: Check
+        run: make check EMACS="$HOME/.local/opt/emacs-canvas/bin/emacs"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rary-core-x86_64-linux-gnu
+          path: rary-core.so
