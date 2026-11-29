@@ -302,7 +302,7 @@ TYPE is `node' or `edge'.  The element is still in the model and in
 the module.  `rary-delete-node' deletes the edges of a node before the
 node.  The functions run in the board buffer.")
 
-(defvar rary-motion-functions nil
+(defvar rary-pointer-move-functions nil
   "Functions called with PX and PY at each pointer move on the canvas.
 PX and PY are the canvas pixel of the pointer.  The functions run in
 the board buffer, only while `rary-hover-functions' is not empty and
@@ -1933,7 +1933,7 @@ text."
         (when rary-hover-functions
           (rary--hover-update (car xy) (cdr xy))
           (when xy
-            (run-hook-with-args 'rary-motion-functions (car xy) (cdr xy)))))))
+            (run-hook-with-args 'rary-pointer-move-functions (car xy) (cdr xy)))))))
   nil)
 
 ;;; Motion: glide, snap and guides

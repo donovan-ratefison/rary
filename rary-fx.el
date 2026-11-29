@@ -398,7 +398,7 @@ This is in `rary-hover-functions'."
 
 (defun rary-fx--motion (px py)
   "Highlight the link of the hovered node at canvas pixel PX, PY.
-This is in `rary-motion-functions'."
+This is in `rary-pointer-move-functions'."
   (when (and rary-fx rary--board rary-fx--hover-node (fboundp 'rary-text--render))
     (let ((node (gethash rary-fx--hover-node rary--nodes)))
       (when (and node (memq (rary-node-format node) '(org markdown)))
@@ -581,7 +581,7 @@ This is in `enable-theme-functions' and `disable-theme-functions'."
           (rary-fx-tween '(board . crossfade) 0.0 (rary-fx--duration 'crossfade) 'in-out 1.0))))))
 
 (add-hook 'rary-hover-functions #'rary-fx--hover)
-(add-hook 'rary-motion-functions #'rary-fx--motion)
+(add-hook 'rary-pointer-move-functions #'rary-fx--motion)
 (add-hook 'rary-selection-changed-hook #'rary-fx--selection-changed)
 (add-hook 'rary-node-enter-functions #'rary-fx--enter)
 (add-hook 'rary-delete-functions #'rary-fx--deleting)
