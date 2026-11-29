@@ -169,7 +169,10 @@ Look (all colors come from the theme, so light and dark themes both work):
   curve. `"arrow"`, `"dashed"` and `"flow"` have an arrow
   head at the target. A selected edge, and an edge of a selected node, draws
   in the selection color. The label is at the middle of the curve, in a
-  rounded box on the background color.
+  rounded box on the background color. The label text is centered and wraps
+  at word boundaries in at most 260 world units, on at most 4 lines. A longer
+  label ends with an ellipsis. The box of a one-line label is a pill, the box
+  of a label with more lines has corners with a radius of 8 world units.
 - Minimap (when it is on): a rounded panel of 200 x 140 logical pixels,
   12 logical pixels from the bottom right corner, on the node fill color
   with a slight transparency, a border and a shadow. It shows the box of all

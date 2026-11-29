@@ -53,7 +53,7 @@ fn scene() -> Scene {
     s.set_edges(vec![
         edge("ab", "a", "b", "arrow", EdgeKind::Arrow),
         edge("ac", "a", "c", "dashed", EdgeKind::Dashed),
-        edge("cd", "c", "d", "line", EdgeKind::Line),
+        edge("cd", "c", "d", "a line edge with a long label: the label wraps at word boundaries, the box grows with the text, and the lines stay centered", EdgeKind::Line),
         edge("bd", "b", "d", "selected", EdgeKind::Arrow),
         edge("ps", "plain", "blue", "", EdgeKind::Arrow),
         edge("nv", "navy", "plain", "up", EdgeKind::Arrow),

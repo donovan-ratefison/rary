@@ -236,7 +236,11 @@ const GAP: f64 = 4.0;
 /// Fill opacity of a frame.
 const FRAME_ALPHA: f64 = 0.07;
 /// Maximum width of an edge label, in world units.
-const LABEL_W: f64 = 200.0;
+const LABEL_W: f64 = 260.0;
+/// Maximum line count of an edge label. A longer label ends with an ellipsis.
+const LABEL_LINES: i32 = 4;
+/// Corner radius of the box of an edge label with two lines or more, in world units.
+const LABEL_RADIUS: f64 = 8.0;
 /// Smallest maximum width of the label of an image node, in world units.
 const IMAGE_LABEL_W: f64 = 160.0;
 // Pixel sizes: they stay the same on screen at all zooms.
@@ -1418,21 +1422,27 @@ impl Scene {
             for v in visible.iter().filter(|v| !v.e.label.is_empty()) {
                 let l = self.labels.entry(v.e.label.clone()).or_insert_with(|| {
                     let l = new_layout(&self.pango, &self.font, LABEL_W);
+                    l.set_wrap(pango::WrapMode::WordChar);
+                    l.set_height(-LABEL_LINES);
                     l.set_ellipsize(pango::EllipsizeMode::End);
+                    l.set_alignment(pango::Alignment::Center);
                     l.set_single_paragraph_mode(true);
                     l.set_text(&v.e.label);
                     l
                 });
-                let (lw, lh) = (units(l.size().0), units(l.size().1));
+                // Centered lines start at the logical x, not at 0.
+                let r = l.extents().1;
+                let (lx, lw, lh) = (units(r.x()), units(r.width()), units(r.height()));
                 let (mx, my) = bezier(&v.p, 0.5);
-                rounded(cr, mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, lw + 12.0, lh + 4.0, (lh + 4.0) / 2.0);
+                let radius = if l.line_count() > 1 { LABEL_RADIUS } else { (lh + 4.0) / 2.0 };
+                rounded(cr, mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, lw + 12.0, lh + 4.0, radius);
                 rgba(cr, t.background, v.alpha);
                 cr.fill_preserve()?;
                 rgba(cr, if v.sel { t.selection } else { t.border }, v.alpha);
                 cr.set_line_width(px);
                 cr.stroke()?;
                 rgba(cr, if v.sel { t.selection } else { t.text }, v.alpha);
-                text_at(mx - lw / 2.0, my - lh / 2.0);
+                text_at(mx - lw / 2.0 - lx, my - lh / 2.0);
                 pangocairo::functions::show_layout(cr, l);
                 cr.set_matrix(world);
             }
@@ -1845,6 +1855,28 @@ mod tests {
         s.set_edges(Vec::new());
         render(&mut s, 400, 100, view);
         assert!(s.labels.is_empty());
+    }
+
+    #[test]
+    fn long_label_wraps() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.put_node(node("b", 600.0, 0.0));
+        let long = "this label has many words and it is much too long for one line of the label box";
+        let longer = long.repeat(4);
+        s.set_edges(vec![
+            Edge { label: "short".into(), ..edge("e1", "a", "b") },
+            Edge { label: long.into(), ..edge("e2", "b", "a") },
+            Edge { label: longer.clone(), ..edge("e3", "a", "b") },
+        ]);
+        render(&mut s, 900, 200, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        let (short, long, longer) = (&s.labels["short"], &s.labels[long], &s.labels[&longer]);
+        assert_eq!(short.line_count(), 1);
+        assert!(long.line_count() > 1 && !long.is_ellipsized());
+        assert!(long.size().1 > short.size().1);
+        assert!(units(long.extents().1.width()) <= LABEL_W);
+        assert_eq!(longer.line_count(), LABEL_LINES);
+        assert!(longer.is_ellipsized());
     }
 
     #[test]

@@ -1621,12 +1621,14 @@ same direction between them.  Return the new edge ID, or nil."
     (_ (message "Select exactly two nodes") nil)))
 
 (defun rary-edit-edge-label ()
-  "Read a new label for the single selected edge."
+  "Read a new label for the single selected edge.
+An empty or blank answer removes the label."
   (interactive)
   (rary--check)
   (pcase rary--selected-edges
-    (`(,id) (rary-update-edge id :label (read-string "Edge label: "
-                                                     (rary-edge-label (rary-edge id)))))
+    (`(,id) (let ((label (string-trim (read-string "Edge label: "
+                                                   (rary-edge-label (rary-edge id))))))
+              (rary-update-edge id :label (and (not (string-empty-p label)) label))))
     (_ (message "Select one edge"))))
 
 (defun rary-rename (id title)

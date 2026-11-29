@@ -1020,6 +1020,19 @@ EVENTS is a list of (X . Y).  The last position is the release."
       (rary-stop-animation (cons 'my "key"))
       (should (eq state 'stopped))
       (should-not (assoc (cons 'my "key") rary--anims)))))
+(ert-deftest rary-test-edit-edge-label ()
+  (rary-test--with-board
+    (rary-add-node :id "a")
+    (rary-add-node :id "b")
+    (rary-add-edge "a" "b" :id "ab" :label "old")
+    (rary-select nil '("ab"))
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) " new label ")))
+      (rary-edit-edge-label))
+    (should (equal (rary-edge-label (rary-edge "ab")) "new label"))
+    (dolist (answer '("" "   "))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) answer)))
+        (rary-edit-edge-label))
+      (should-not (rary-edge-label (rary-edge "ab"))))))
 
 (provide 'rary-test)
 ;;; rary-test.el ends here

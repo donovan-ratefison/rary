@@ -42,3 +42,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-hover-functions` and `rary-hovered`: the element under the pointer, with one call for each change; a mouse movement does not stop the animations.
 - `rary-drop-functions`: the moved node IDs at the end of a node drag, in the undo step of the drag.
 - `rary-run-animation` and `rary-stop-animation`: animations of client packages on the clock of the board.
+
+### Changed
+
+- A long edge label wraps at word boundaries on at most 4 lines of at most 260 world units, centered, in a box with rounded corners; only a longer label ends with an ellipsis. An empty or blank answer to `rary-edit-edge-label` removes the label.
