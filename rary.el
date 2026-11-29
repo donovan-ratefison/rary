@@ -82,6 +82,10 @@
 (declare-function rary-core-edge-ends "rary-core" (board from to side))
 (declare-function rary-core-set-link "rary-core" (board link))
 (declare-function rary-core-set-flow-style "rary-core" (board style))
+(declare-function rary-core-put-nodes "rary-core" (board nodes))
+(declare-function rary-core-remove-nodes "rary-core" (board ids))
+(declare-function rary-core-set-toolbar "rary-core" (board toolbar))
+(declare-function rary-core-set-toolbar-hover "rary-core" (board key))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -296,7 +300,17 @@ A node with an unknown format uses `plain'.")
 
 (defvar rary-change-functions nil
   "Functions called after each model change, with OP, TYPE and ID.
-OP is `add', `update' or `delete'.  TYPE is `node' or `edge'.")
+OP is `add', `update' or `delete'.  TYPE is `node' or `edge'.  For
+`rary-add-nodes' and `rary-delete-nodes', OP is `add-many' or
+`delete-many' and ID is the list of IDs.  See also
+`rary-inhibit-change-hooks'.")
+
+(defvar rary-inhibit-change-hooks nil
+  "When non-nil, model changes do not run `rary-change-functions'.
+Bind it around changes that no other package must see, for example a
+game that moves a player node at each frame.  It applies to the node
+and edge functions (add, update, move, raise and delete, one or many)
+and to `rary-clear'.  The changes still draw and still record undo.")
 
 (defvar rary-selection-changed-hook nil
   "Normal hook run after the selection changes.")
@@ -331,12 +345,12 @@ a `user-error' to refuse the rename.")
 (defvar rary-hover-functions nil
   "Functions called with HIT, PX and PY when the element under the pointer changes.
 HIT is the new element as `rary-hit' returns it: (node ID PART),
-\(edge ID) or (popover ID KEY).  HIT is nil for the background, the minimap and when the
+\(edge ID), (popover ID KEY) or (toolbar KEY).  HIT is nil for the background, the minimap and when the
 pointer is not on the canvas.  A new PART of the same node is a
 change.  PX and PY are the canvas pixel of the pointer, or nil when
 the pointer is not on the canvas.  The functions run in the board
 buffer.  The board tracks the pointer only when this hook is not
-empty.  See `rary-hovered'.")
+empty or the board has a toolbar.  See `rary-hovered'.")
 
 (defvar rary-popover-functions nil
   "Functions called with ID and KEY after a click on a popover button.
@@ -344,6 +358,13 @@ ID is the node ID of the popover and KEY the symbol of the button.
 The click is a press and a release without a drag.  The functions
 run in the board buffer, in the undo step of the click.  See
 `rary-show-popover'.")
+
+(defvar rary-toolbar-functions nil
+  "Functions called with KEY after a click on a toolbar button.
+KEY is the symbol of the button.  A button in the state `off' does
+not run them.  The click is a press and a release without a drag.  The
+functions run in the board buffer, in the undo step of the click.  See
+`rary-set-toolbar'.")
 
 (defvar rary-node-enter-functions nil
   "Functions called with the list of node IDs that a user action added.
@@ -504,6 +525,8 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--text-min-px nil "Value of `rary-set-text-min-px', or nil.")
 (defvar-local rary--decor nil "Items of `rary-set-decor'.")
 (defvar-local rary--popover nil "Node ID of the popover, or nil.")
+(defvar-local rary--toolbar nil "List (PLACE BUTTONS) of `rary-set-toolbar', or nil.")
+(defvar-local rary--toolbar-hover nil "Key of the hovered toolbar button, or nil.")
 (defvar-local rary--hovered nil "Element under the pointer.  See `rary-hovered'.")
 (defvar-local rary--hover-timer nil
   "Timer that checks the pointer while an element is hovered, or nil.")
@@ -666,7 +689,8 @@ Do nothing when `rary--bulk' is non-nil."
 (defun rary--changed (op type id)
   "Schedule a redraw and run `rary-change-functions' with OP, TYPE and ID."
   (rary--schedule)
-  (run-hook-with-args 'rary-change-functions op type id))
+  (unless rary-inhibit-change-hooks
+    (run-hook-with-args 'rary-change-functions op type id)))
 
 (defun rary--set-selection (nodes edges)
   "Set the selection to the ID lists NODES and EDGES.
@@ -950,6 +974,113 @@ Undo puts the node back at its place in the z-order, with its edges."
         (rary--record (cl-list* #'rary--restore-node id index plist))
         (rary--changed 'delete 'node id)))))
 
+(defun rary-add-nodes (plists)
+  "Add a node from each plist of PLISTS and return the list of their IDs.
+Each plist has the keys of `rary-add-node'.  The nodes go on top in the
+order of PLISTS.  A bad plist or a duplicate ID signals an error, and
+no node is added then.  This is one call to the module and one undo
+step.  `rary-change-functions' runs once, with the OP `add-many' and
+the list of IDs.  Use it to add many nodes fast."
+  (rary--check)
+  (cl-check-type plists list)
+  (let* ((keys (cons '(:id . rary--id-p) rary--node-keys))
+         (new (make-hash-table :test #'equal :size (length plists)))
+         (nodes (mapcar (lambda (plist)
+                          (let ((id (or (plist-get plist :id) (rary--new-id "n" rary--nodes)))
+                                (node (make-rary-node :x 0 :y 0 :w 220 :h 110
+                                                      :format 'plain :kind 'card)))
+                            (when (or (gethash id rary--nodes) (gethash id new))
+                              (error "Duplicate node ID: %S" id))
+                            (puthash id t new)
+                            (rary--set 'rary-node node keys plist)
+                            (setf (rary-node-id node) id)
+                            node))
+                        plists))
+         (ids (mapcar #'rary-node-id nodes)))
+    (dolist (node nodes)
+      (puthash (rary-node-id node) node rary--nodes)
+      (push node rary--order))
+    (rary--send #'rary-core-put-nodes (vconcat (mapcar #'rary--node-vector nodes)))
+    (dolist (node nodes)
+      (when (rary-node-image node)
+        (rary--send-image node)))
+    (rary--record (list #'rary-delete-nodes ids))
+    (rary--changed 'add-many 'node ids)
+    ids))
+
+(defun rary-delete-nodes (ids)
+  "Delete the nodes IDS and their edges.
+An unknown ID signals an error, and nothing is deleted then.  This is
+one call to the module for the nodes and one undo step: undo puts the
+nodes back at their places in the z-order, with their edges.
+`rary-delete-functions' runs for each element.  `rary-change-functions'
+runs once with the OP `delete-many', the TYPE `edge' and the list of
+edge IDs when edges go, then once with `delete-many', `node' and the
+list of node IDs."
+  (rary--check)
+  (cl-check-type ids list)
+  (let ((set (make-hash-table :test #'equal :size (length ids))))
+    (dolist (id ids)
+      (rary--get-node id)
+      (puthash id t set))
+    (let* ((ids (delete-dups (copy-sequence ids)))
+           (edges (cl-loop for e being the hash-values of rary--edges
+                           when (or (gethash (rary-edge-from e) set) (gethash (rary-edge-to e) set))
+                           collect e))
+           (edge-ids (mapcar #'rary-edge-id edges))
+           (gone (make-hash-table :test #'equal :size (length edges)))
+           items)
+      (dolist (e edges)
+        (run-hook-with-args 'rary-delete-functions 'edge (rary-edge-id e))
+        (puthash (rary-edge-id e) t gone))
+      (dolist (id ids)
+        (run-hook-with-args 'rary-delete-functions 'node id))
+      ;; ITEMS: (INDEX ID . PLIST) of each node, the top node first.
+      (cl-loop for node in rary--order for i from 0
+               when (gethash (rary-node-id node) set)
+               do (push (cl-list* i (rary-node-id node) (rary--plist 'rary-node node rary--node-keys))
+                        items))
+      (dolist (id ids)
+        (remhash id rary--nodes))
+      (dolist (id edge-ids)
+        (remhash id rary--edges)
+        (rary--send #'rary-core-remove-edge id))
+      (setq rary--order (cl-delete-if (lambda (n) (gethash (rary-node-id n) set)) rary--order))
+      (rary--send #'rary-core-remove-nodes (vconcat ids))
+      (rary--set-selection (cl-remove-if (lambda (id) (gethash id set)) rary--selected-nodes)
+                           (cl-remove-if (lambda (id) (gethash id gone)) rary--selected-edges))
+      (rary--record (list #'rary--restore-nodes (nreverse items)
+                          (mapcar (lambda (e) (cl-list* (rary-edge-from e) (rary-edge-to e)
+                                                        :id (rary-edge-id e)
+                                                        (rary--plist 'rary-edge e rary--edge-keys)))
+                                  edges)))
+      (when edges
+        (rary--changed 'delete-many 'edge edge-ids))
+      (rary--changed 'delete-many 'node ids))))
+
+(defun rary--restore-nodes (items edges)
+  "Add the nodes ITEMS at their places in the z-order, then the EDGES.
+Undo of `rary-delete-nodes'.  ITEMS is a list of (INDEX ID . PLIST),
+the top node first, with INDEX 0 for the top.  EDGES is a list of
+\(FROM TO . PLIST) for `rary-add-edge'."
+  (rary-undo-group
+    ;; The last added node is on top.
+    (let ((ids (rary-add-nodes (mapcar (lambda (it) (cl-list* :id (cadr it) (cddr it)))
+                                       (reverse items)))))
+      (unless (cl-loop for it in items for i from 0 always (= (car it) i))
+        ;; ponytail: one full send of the nodes, only when the nodes were not the top ones.
+        (let ((back (mapcar (lambda (it) (cons (car it) (gethash (cadr it) rary--nodes))) items)))
+          (setq rary--order (nthcdr (length items) rary--order))
+          (pcase-dolist (`(,index . ,node) back)
+            (if (zerop index)
+                (push node rary--order)
+              (push node (cdr (nthcdr (1- (min index (length rary--order))) rary--order)))))
+          (rary--send #'rary-core-set-nodes
+                      (vconcat (mapcar #'rary--node-vector (reverse rary--order))))))
+      (dolist (e edges)
+        (apply #'rary-add-edge e))
+      (rary--fade-in ids))))
+
 (defun rary-node (id)
   "Return node ID, or nil."
   (rary--check)
@@ -1047,10 +1178,11 @@ Keep the backdrop, the decor, the HUD and the popover: they are not nodes."
     (unless rary--bulk
       (rary--sync))
     (rary--schedule)
-    (dolist (e edges)
-      (run-hook-with-args 'rary-change-functions 'delete 'edge (rary-edge-id e)))
-    (dolist (n nodes)
-      (run-hook-with-args 'rary-change-functions 'delete 'node (rary-node-id n)))))
+    (unless rary-inhibit-change-hooks
+      (dolist (e edges)
+        (run-hook-with-args 'rary-change-functions 'delete 'edge (rary-edge-id e)))
+      (dolist (n nodes)
+        (run-hook-with-args 'rary-change-functions 'delete 'node (rary-node-id n))))))
 
 ;;; Public API: backdrop and HUD
 
@@ -1253,6 +1385,105 @@ Return nil when an icon file cannot be read, else t."
   (rary--check)
   rary--popover)
 
+;;; Public API: toolbar
+
+(defconst rary--toolbar-places
+  '(top-left top-right bottom-left bottom-right top bottom left right)
+  "Places of `rary-set-toolbar'.")
+
+(defconst rary--toolbar-keys '(:key :icon :tip :state :badge :progress)
+  "Keys of a toolbar button plist.")
+
+(defun rary--toolbar-button (b)
+  "Return the module vector of the toolbar button plist B, or signal an error."
+  (let ((key (plist-get b :key))
+        (icon (plist-get b :icon))
+        (tip (plist-get b :tip))
+        (state (or (plist-get b :state) 'normal))
+        (badge (plist-get b :badge))
+        (progress (plist-get b :progress)))
+    (unless (and (proper-list-p b) (cl-evenp (length b))
+                 (cl-loop for k in b by #'cddr always (memq k rary--toolbar-keys))
+                 (symbolp key) (string-or-null-p icon) (string-or-null-p tip)
+                 (memq state '(normal on off)) (string-or-null-p badge)
+                 (or (null progress) (and (numberp progress) (<= 0 progress 1))))
+      (error "Bad toolbar button, need (:key SYM :icon FILE :tip STR :state normal|on|off \
+:badge STR :progress NUM): %S" b))
+    (vector (if key (symbol-name key) "") icon (or tip "") (symbol-name state)
+            (or badge "") progress)))
+
+(defun rary--send-toolbar (place buttons)
+  "Check PLACE and BUTTONS, send them to the module and keep them.
+Return nil when an icon file cannot be read, else t."
+  (unless (and (memq place rary--toolbar-places) (proper-list-p buttons))
+    (error "Bad toolbar, need PLACE in %S and a list of buttons: %S"
+           rary--toolbar-places (list place buttons)))
+  (prog1 (rary-core-set-toolbar rary--board
+                                (vector (symbol-name place)
+                                        (vconcat (mapcar #'rary--toolbar-button buttons))))
+    (setq rary--toolbar (list place (copy-sequence buttons)))
+    (rary--schedule)))
+
+(defun rary-set-toolbar (place buttons)
+  "Show a bar of buttons BUTTONS at the place PLACE of the canvas.
+PLACE is `top-left', `top-right', `bottom-left', `bottom-right', `top'
+or `bottom' (centered) for a row of buttons, or `left' or `right'
+\(centered) for a column.  Nil PLACE removes the toolbar.
+
+BUTTONS is a list of plists with the keys:
+- :key, a symbol.  A plist without :key (for example nil) is a
+  separator, a thin line.
+- :icon, the absolute name of an SVG or PNG file, drawn in the text
+  color of the theme, or nil.
+- :tip, the text that shows next to the button under the pointer, for
+  example \"Calendar (j)\", or nil.
+- :state, `normal' (default), `on' (a pressed button with a light
+  fill in the selection color) or `off' (gray, no click).
+- :badge, a short string in a pill at the top right of the button,
+  or nil.
+- :progress, nil or a number from 0 to 1: a ring around the icon.
+
+The toolbar has a constant size on the screen and is above all other
+elements.  A click on a button runs `rary-toolbar-functions' with its
+key, and changes neither the selection nor the view.  `rary-hit' and
+`rary-hover-functions' give (toolbar KEY) on the toolbar, with KEY nil
+outside the active buttons.  `rary-update-toolbar-button' changes one
+button.  The toolbar is not an undo step and is not saved.
+`rary-clear' keeps it.
+
+Return nil when an icon file cannot be read, else t."
+  (rary--check)
+  (if (null place)
+      (progn (rary-core-set-toolbar rary--board nil)
+             (rary-core-set-toolbar-hover rary--board nil)
+             (setq rary--toolbar nil rary--toolbar-hover nil)
+             (rary--schedule)
+             t)
+    (rary--send-toolbar place buttons)))
+
+(defun rary-update-toolbar-button (key &rest plist)
+  "Change the toolbar button KEY with the keys and values of PLIST.
+The keys are those of `rary-set-toolbar', except :key.  For example
+\(rary-update-toolbar-button \='mail :badge \"4\").  An unknown KEY
+signals an error.  Return nil when an icon file cannot be read, else t."
+  (rary--check)
+  (when (plist-member plist :key)
+    (error "The key of a toolbar button does not change: %S" plist))
+  (let ((old (cl-find key (cadr rary--toolbar) :key (lambda (b) (plist-get b :key)))))
+    (unless (and key old)
+      (error "No toolbar button %S" key))
+    (let ((new (copy-sequence old)))
+      (cl-loop for (k v) on plist by #'cddr
+               do (setq new (plist-put new k v)))
+      (rary--send-toolbar (car rary--toolbar)
+                          (mapcar (lambda (b) (if (eq b old) new b)) (cadr rary--toolbar))))))
+
+(defun rary-toolbar ()
+  "Return the toolbar as a list (PLACE BUTTONS), or nil.
+See `rary-set-toolbar'."
+  (rary--check)
+  rary--toolbar)
+
 ;;; Public API: selection
 
 (defun rary-select (node-ids &optional edge-ids)
@@ -1414,8 +1645,10 @@ left.  The view moves with a short animation."
 (defun rary-hit (px py)
   "Return the top element at canvas pixel PX, PY, or nil.
 The result is (node ID PART) with PART `body', `port' or `resize',
-\(edge ID), or (popover ID KEY) with KEY the symbol of the button, or
-nil outside the buttons.  The popover is on top of all.  A node of
+\(edge ID), (popover ID KEY) with KEY the symbol of the button, or
+nil outside the buttons, or (toolbar KEY) with KEY the symbol of an
+active button, or nil on the rest of the toolbar.  The toolbar is on
+top of all, then the popover.  A node of
 kind `image' has no port and no resize handle.  A node of kind
 `caption' is never hit.  The tolerance for
 edges is 6 pixels."
@@ -1425,6 +1658,8 @@ edges is 6 pixels."
                              (/ 6.0 rary--zoom))))
     (cond ((null hit) nil)
           ((equal (aref hit 0) "edge") (list 'edge (aref hit 1)))
+          ((equal (aref hit 0) "toolbar")
+           (list 'toolbar (and (> (length (aref hit 1)) 0) (intern (aref hit 1)))))
           ((equal (aref hit 0) "popover")
            (list 'popover (aref hit 1) (and (> (length (aref hit 2)) 0) (intern (aref hit 2)))))
           (t (list 'node (aref hit 1) (intern (aref hit 2)))))))
@@ -1969,7 +2204,8 @@ map of the press: the box of the minimap changes with the view."
 
 (defun rary-hovered ()
   "Return the element under the pointer as `rary-hit' returns it, or nil.
-The value changes only when `rary-hover-functions' is not empty."
+The value changes only when `rary-hover-functions' is not empty or the
+board has a toolbar."
   (rary--check)
   rary--hovered)
 
@@ -1987,9 +2223,17 @@ buffer."
 (defun rary--hover-update (px py)
   "Set the hovered element to the element at canvas pixel PX, PY.
 PX nil means that the pointer is not on the canvas.  When the element
-changes, run `rary-hover-functions'.  While an element is hovered, a
-timer checks the pointer."
-  (let ((hit (and px (not (rary--minimap-map px py)) (rary-hit px py))))
+changes, run `rary-hover-functions'.  When the hovered toolbar button
+changes, send it to the module and redraw.  While an element is
+hovered, a timer checks the pointer."
+  (let* ((at (and px (rary-hit px py)))
+         ;; The toolbar is above the minimap.
+         (hit (and (or (eq (car at) 'toolbar) (not (rary--minimap-map px py))) at))
+         (key (and (eq (car hit) 'toolbar) (cadr hit))))
+    (unless (eq key rary--toolbar-hover)
+      (setq rary--toolbar-hover key)
+      (rary-core-set-toolbar-hover rary--board (and key (symbol-name key)))
+      (rary--schedule))
     (unless (equal hit rary--hovered)
       (setq rary--hovered hit)
       (run-hook-with-args 'rary-hover-functions hit px py))
@@ -2006,24 +2250,24 @@ timer checks the pointer."
   "Update the hovered element of the board in BUFFER from the pointer."
   (when (and (buffer-live-p buffer) (not track-mouse))
     (with-current-buffer buffer
-      (let ((xy (and rary-hover-functions (rary--pointer-xy))))
+      (let ((xy (and (or rary-hover-functions rary--toolbar) (rary--pointer-xy))))
         (rary--hover-update (car xy) (cdr xy))))))
 
 (defun rary--hover-echo (window _object _pos)
   "Update the pointer shape and the hovered element of the board in WINDOW.
 This is the `help-echo' function of the canvas.  It sets the shape of
 `rary--pointer-at' and runs `rary--hover-update' when
-`rary-hover-functions' is not empty.  Return nil: Emacs shows no help
-text."
+`rary-hover-functions' is not empty or the board has a toolbar.
+Return nil: Emacs shows no help text."
   (with-current-buffer (window-buffer window)
     (unless track-mouse
       (let ((xy (rary--pointer-xy)))
         (when xy
           (rary--set-pointer (rary--pointer-at (car xy) (cdr xy))))
-        (when rary-hover-functions
-          (rary--hover-update (car xy) (cdr xy))
-          (when xy
-            (run-hook-with-args 'rary-pointer-move-functions (car xy) (cdr xy)))))))
+        (when (or rary-hover-functions rary--toolbar)
+          (rary--hover-update (car xy) (cdr xy)))
+        (when (and xy rary-hover-functions)
+          (run-hook-with-args 'rary-pointer-move-functions (car xy) (cdr xy))))))
   nil)
 
 ;;; Motion: glide, snap and guides
@@ -2242,12 +2486,14 @@ For a drag event, use the end position."
 (defun rary--pointer-at (px py)
   "Return the mouse pointer shape for canvas pixel PX, PY.
 The resize handle gives `hdrag' (a left-right arrow), the minimap, a
-node (body, port, frame border, link), an edge and a popover button
-give `hand', and the background and the rest of the popover give
-`arrow'.  Emacs has no diagonal or crosshair
-shape for the `pointer' property, so the port shows a hand too."
+node (body, port, frame border, link), an edge, a popover button and
+an active toolbar button give `hand', and the background, the rest of
+the popover and the rest of the toolbar give `arrow'.  Emacs has no
+diagonal or crosshair shape for the `pointer' property, so the port
+shows a hand too."
   (let ((hit (rary-hit px py)))
-    (cond ((rary--minimap-map px py) 'hand)
+    (cond ((eq (car hit) 'toolbar) (if (cadr hit) 'hand 'arrow))
+          ((rary--minimap-map px py) 'hand)
           ((eq (nth 2 hit) 'resize) 'hdrag)
           ((equal hit (list 'popover (cadr hit) nil)) 'arrow)
           (hit 'hand)
@@ -2494,7 +2740,8 @@ except with Alt (Meta) at the press."
            (shift (memq 'shift (event-modifiers event)))
            (single (and id (equal rary--selected-nodes (list id))))
            (map (rary--minimap-map (car start) (cdr start)))
-           (mode (cond (map 'minimap)
+           (mode (cond ((eq (car hit) 'toolbar) 'toolbar)
+                       (map 'minimap)
                        ((eq (car hit) 'popover) 'popover)
                        ((eq (event-basic-type event) 'mouse-2) 'pan)
                        ((eq (car hit) 'edge) 'edge)
@@ -2642,6 +2889,8 @@ except with Alt (Meta) at the press."
                                        (memq 'control (event-modifiers ev)))))
           ('popover (when (and (nth 2 hit) (not (or moved double)))
                       (run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
+          ('toolbar (when (and (cadr hit) (not (or moved double)))
+                      (run-hook-with-args 'rary-toolbar-functions (cadr hit))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))
                        (when-let* ((v (rary-motion-velocity
                                        (cons (list (/ (or (posn-timestamp (event-end ev)) 0) 1000.0)
@@ -2997,7 +3246,8 @@ A node or an edge that is not selected becomes the only selected
 element.  A click on a selected node keeps the selection: the items act
 on all selected nodes.  Without a mouse EVENT, show the menu of the
 selected node (or edge) at its position, or the background menu at the
-center of the view.  See `rary-context-menu'."
+center of the view.  A click on the toolbar shows no menu.  See
+`rary-context-menu'."
   (interactive (list last-nonmenu-event))
   (rary--check)
   (let (hit xy)
@@ -3017,14 +3267,16 @@ center of the view.  See `rary-context-menu'."
                     (setq xy (cons (* s (- (+ (rary-node-x n) 16) rary--view-x))
                                    (* s (- (+ (rary-node-y n) 16) rary--view-y))))))
               (rary--selected-edges (setq hit (list 'edge (car rary--selected-edges)))))))
-    (rary-redraw)
-    (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
-      (popup-menu (rary-context-menu hit (car w) (cdr w))
-                  (if (mouse-event-p event)
-                      event
-                    ;; A menu position is in logical pixels in the window.
-                    (list (list (round (/ (car xy) rary--scale)) (round (/ (cdr xy) rary--scale)))
-                          (selected-window)))))))
+    ;; The toolbar has no menu.
+    (unless (eq (car hit) 'toolbar)
+      (rary-redraw)
+      (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+        (popup-menu (rary-context-menu hit (car w) (cdr w))
+                    (if (mouse-event-p event)
+                        event
+                      ;; A menu position is in logical pixels in the window.
+                      (list (list (round (/ (car xy) rary--scale)) (round (/ (cdr xy) rary--scale)))
+                            (selected-window))))))))
 
 (defun rary-select-all ()
   "Select all nodes, except the nodes of kind `caption'."
@@ -3299,7 +3551,8 @@ Mouse:
   snaps to a grid in place.
 - Double click a node to activate it, or the background to add a node.
 - Click a selected node again to run `rary-node-click-functions'.
-- Click a button of the popover to run `rary-popover-functions'.
+- Click a button of the popover to run `rary-popover-functions', and
+  a button of the toolbar to run `rary-toolbar-functions'.
 - The right button opens the context menu of the node, the edge or the
   background under the pointer (`rary-context-menu').  On a node that
   is not selected, it selects only that node first.  The menu key and

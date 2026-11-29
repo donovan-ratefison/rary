@@ -1004,7 +1004,13 @@ under which text shows as bars (7 logical pixels by default).
 `rary-refresh-theme` sends the theme of `rary-theme-function` again,
 for example after a mode sets a buffer-local theme function. `rary-show-popover`
 shows a card with a title, a subtitle and icon buttons above a node;
-a click on a button runs `rary-popover-functions`. A selected node of
+a click on a button runs `rary-popover-functions`. `rary-set-toolbar`
+shows a bar of icon buttons at a fixed place on the canvas, with tips,
+badges and progress rings; a click on a button runs
+`rary-toolbar-functions`, and `rary-update-toolbar-button` changes one
+button. `rary-add-nodes` and `rary-delete-nodes` add and delete many
+nodes in one step, and `rary-inhibit-change-hooks` keeps the changes
+out of `rary-change-functions`. A selected node of
 kind `image` has a halo on the ground in place of the border and the
 handles. `rary-hover-functions` gets the
 element under the pointer each time it changes, and
@@ -1021,7 +1027,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Group | Functions and variables |
 |---|---|
 | Board | `(rary-board-create &optional NAME)`, `(rary-clear)`, `(rary-redraw)`, `rary-mode` |
-| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)` |
+| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)`, `(rary-add-nodes PLISTS)`, `(rary-delete-nodes IDS)` |
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
@@ -1029,10 +1035,11 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
+| Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
-| Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
+| Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |

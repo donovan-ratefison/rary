@@ -52,6 +52,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-edges BOARD EDGES)` | Replace all edges. EDGES is a vector of edge vectors. Return the count. |
 | `(rary-core-put-node BOARD NODE)` | Add the node on top, or replace the node with the same ID and keep its z-order. |
 | `(rary-core-remove-node BOARD ID)` | Remove the node. Edges are not removed (the Elisp side removes them). |
+| `(rary-core-put-nodes BOARD NODES)` | `put-node` for each node vector of the vector NODES, in order. Return the count. A bad node vector is an error, and no node changes then. |
+| `(rary-core-remove-nodes BOARD IDS)` | Remove the nodes of the vector of IDs IDS in one pass (the cost does not grow with each ID). Edges are not removed. An unknown ID is an error, and no node is removed then. Return the count. |
 | `(rary-core-move-node BOARD ID X Y)` | Set the position of a node. This is the fast path for a drag. |
 | `(rary-core-raise-node BOARD ID)` | Move the node to the top of the z-order. |
 | `(rary-core-put-edge BOARD EDGE)` | Add the edge, or replace the edge with the same ID. |
@@ -68,6 +70,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 | `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
 | `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
 | `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
@@ -223,7 +227,7 @@ no group and no extra surface.
 - `COLOR`: a color, or nil for the theme title color.
 - The text has an outline of 3 logical pixels in the background color, so it
   stays readable on the scene. The HUD draws above all, but below the
-  minimap.
+  minimap and the toolbar.
 
 `(rary-core-set-hud-style BOARD OUTLINE WIDTH)`
 
@@ -309,6 +313,50 @@ no group and no extra surface.
 - The popover draws above the nodes, the front decor and the overlay, below
   the HUD and the minimap. No popover draws when NODE-ID is not a node, or
   when the node is not in the view.
+
+## Toolbar
+
+`(rary-core-set-toolbar BOARD TOOLBAR)`
+
+- TOOLBAR: nil (remove the toolbar) or `[PLACE BUTTONS]`.
+- `PLACE`: `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`,
+  `"top"` or `"bottom"` (centered in x) for a row of buttons, `"left"` or
+  `"right"` (centered in y) for a column. Another PLACE is an error.
+- `BUTTONS`: a vector of `[KEY ICON-FILE TIP STATE BADGE PROGRESS]`, in
+  order along the bar.
+
+  | Element | Value |
+  |---|---|
+  | `KEY` | A string. `""` is a separator: a thin line, and the other elements are not used. |
+  | `ICON-FILE` | The absolute name of an SVG or PNG file, or nil for no icon. It draws in the text color of the theme (the cache of node images keeps it). A file that cannot be read gives a button without an icon, and the function returns nil. |
+  | `TIP` | The text of the tip, for example `"Calendar (j)"`. `""` shows no tip. |
+  | `STATE` | `"normal"`, `"on"` (a pressed button: a light fill of the selection color) or `"off"` (the icon in a gray, no hover look, not a button for the hit test). Another STATE is an error. |
+  | `BADGE` | A short string in a pill of the selection color at the top right of the button, or `""` for no badge. |
+  | `PROGRESS` | nil, or a number from 0 to 1: a ring around the icon. The track is a light gray, the part from the top, clockwise, is in the selection color. Another number is an error. |
+
+- An error (bad length, bad PLACE, STATE or PROGRESS) does not change the
+  toolbar.
+- The toolbar has a constant size on the canvas (logical pixels times the
+  pixel scale). It is a pill in the node fill color of the theme, with a
+  soft shadow and a thin border (the look of the popover), 8 logical pixels
+  from the sides of the canvas. A button is a disc of 36 logical pixels with
+  an icon of 20 (16 in a progress ring), with 4 logical pixels between the
+  buttons and the side of the bar and 2 between two buttons. A separator
+  takes 9 logical pixels.
+- The toolbar draws above all (the popover, the HUD and the minimap
+  included), below the crossfade copy.
+
+`(rary-core-set-toolbar-hover BOARD KEY)`
+
+- The button KEY that is not `"off"` gets a fill (the node fill mixed 10 %
+  toward the title color, 26 % toward the selection color for a button
+  `"on"`) and its TIP. The tip is a rounded card in the look of the popover,
+  with the TIP on one line in the theme font (an ellipsis after 320 logical
+  pixels). It is 8 logical pixels below a bar at the top, above a bar at the
+  bottom, and at the side of a bar at the left or the right, centered on the
+  button, and it stays in the canvas.
+- A KEY that is not a button, or nil, shows no hover look. The key stays
+  when `set-toolbar` changes the buttons.
 
 ## Drawing
 
@@ -415,7 +463,8 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-edge-ends BOARD FROM TO SIDE)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with the source side SIDE (a side name, or nil for the facing sides). The draw uses the same anchors. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
-Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
+Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
+`["toolbar" KEY]` on the toolbar.
 
 | TYPE | PART | Meaning |
 |---|---|---|
@@ -424,8 +473,9 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
+| `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The popover wins over all other elements. A port and a resize handle exist
+The toolbar wins over all other elements, then the popover. A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in

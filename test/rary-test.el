@@ -19,6 +19,10 @@
 (declare-function rary-core-key-tracking-start "rary-core" ())
 (declare-function rary-core-key-tracking-stop "rary-core" ())
 (declare-function rary-core-keys-down "rary-core" ())
+(declare-function rary-core-render "rary-core" (board canvas width height view-x view-y zoom))
+(declare-function rary-core-set-toolbar "rary-core" (board toolbar))
+(declare-function rary-core-put-nodes "rary-core" (board nodes))
+(declare-function rary-core-remove-nodes "rary-core" (board ids))
 
 (defmacro rary-test--with-board (&rest body)
   "Run BODY in a new board buffer, then kill the buffer."
@@ -1129,6 +1133,284 @@ EVENTS is a list of (X . Y).  The last position is the release."
         (should (equal hovers '((popover "a" open))))
         (should (equal (rary-hovered) '(popover "a" open)))
         (rary--hover-update nil nil)))))
+
+(ert-deftest rary-test-toolbar ()
+  (rary-test--with-board
+    (let ((real (symbol-function 'rary-core-set-toolbar))
+          (icon (expand-file-name "examples/assets/check.svg" rary--directory))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-toolbar)
+                 (lambda (board v) (prog1 (funcall real board v) (push v sent)))))
+        (should-not (rary-toolbar))
+        (should (eq (rary-set-toolbar 'top `((:key cal :icon ,icon :tip "Calendar (j)" :state on)
+                                             nil
+                                             (:key mail :badge "3" :progress 0.6)
+                                             (:key off :state off)))
+                    t))
+        (should (equal (car sent)
+                       `["top" [["cal" ,icon "Calendar (j)" "on" "" nil]
+                                ["" nil "" "normal" "" nil]
+                                ["mail" nil "" "normal" "3" 0.6]
+                                ["off" nil "" "off" "" nil]]]))
+        (should (eq (car (rary-toolbar)) 'top))
+        ;; One button changes, the others stay.
+        (should (eq (rary-update-toolbar-button 'mail :badge "4" :progress nil) t))
+        (should (equal (car sent)
+                       `["top" [["cal" ,icon "Calendar (j)" "on" "" nil]
+                                ["" nil "" "normal" "" nil]
+                                ["mail" nil "" "normal" "4" nil]
+                                ["off" nil "" "off" "" nil]]]))
+        (should (equal (nth 2 (cadr (rary-toolbar))) '(:key mail :badge "4" :progress nil)))
+        ;; A file that cannot be read gives nil, and the toolbar shows.
+        (should-not (rary-update-toolbar-button 'cal :icon "/no/icon.svg"))
+        (should (equal (aref (aref (aref (car sent) 1) 0) 1) "/no/icon.svg"))
+        ;; A bad value sends nothing and changes nothing.
+        (setq sent nil)
+        (let ((tb (rary-toolbar)))
+          (dolist (bad '((middle ((:key a)))
+                         (top [(:key a)])
+                         (top ((:key "a")))
+                         (top ((:key a :state pressed)))
+                         (top ((:key a :progress 1.5)))
+                         (top ((:key a :progress "half")))
+                         (top ((:key a :badge 3)))
+                         (top ((:key a :icon icon)))
+                         (top ((:key a :color 1)))
+                         (top ((:key a :tip)))))
+            (should-error (apply #'rary-set-toolbar bad)))
+          (should-error (rary-update-toolbar-button 'nope :badge "1"))
+          (should-error (rary-update-toolbar-button nil :badge "1"))
+          (should-error (rary-update-toolbar-button 'mail :key 'other))
+          (should-error (rary-update-toolbar-button 'mail :state 'pressed))
+          (should-not sent)
+          (should (equal (rary-toolbar) tb)))
+        ;; `rary-clear' keeps it, nil removes it.
+        (rary-clear)
+        (should (rary-toolbar))
+        (should (eq (rary-set-toolbar nil nil) t))
+        (should (equal sent '(nil)))
+        (should-not (rary-toolbar))
+        (should-error (rary-update-toolbar-button 'mail :badge "1"))))
+    ;; The module answers ["toolbar" KEY]: KEY is a symbol, or nil on the rest of the bar.
+    (let ((answer ["toolbar" "cal"]))
+      (cl-letf (((symbol-function 'rary-core-hit) (lambda (&rest _) answer)))
+        (should (equal (rary-hit 10 10) '(toolbar cal)))
+        (should (eq (rary--pointer-at 10 10) 'hand))
+        (setq answer ["toolbar" ""])
+        (should (equal (rary-hit 10 10) '(toolbar nil)))
+        (should (eq (rary--pointer-at 10 10) 'arrow))))))
+
+(ert-deftest rary-test-toolbar-module-hit ()
+  ;; The module hit: nothing before the first frame, then the bar and its buttons.
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-test--with-board
+    (rary-set-toolbar 'top-left '((:key a) (:key b :state off)))
+    (should-not (rary-hit 30 30))
+    (let ((canvas (list 'image :type 'canvas :id 'rary-test-toolbar :data-width 300 :data-height 200)))
+      (rary-core-render rary--board canvas 300 200 0 0 1)
+      ;; The bar is at 8, 8; button a from 12 to 48, button b from 50 to 86.
+      (should (equal (rary-hit 30 30) '(toolbar a)))
+      (should (equal (rary-hit 68 30) '(toolbar nil)))
+      (should-not (rary-hit 150 150))
+      ;; The module checks the vectors, and a bad one changes nothing.
+      (dolist (bad '(["middle" []] ["top"] ["top" [["a" nil "" "pressed" "" nil]]]
+                     ["top" [["a" nil "" "on" "" 2]]] ["top" [["a" nil "" "on" ""]]]
+                     ["top" [[a nil "" "on" "" nil]]]))
+        (should-error (rary-core-set-toolbar rary--board bad)))
+      (rary-core-render rary--board canvas 300 200 0 0 1)
+      (should (equal (rary-hit 30 30) '(toolbar a)))
+      ;; The bulk node functions: an unknown ID or a bad vector changes nothing.
+      (should (= (rary-core-put-nodes rary--board [["p" 100 100 50 50 "" "" "card" nil]
+                                                   ["q" 200 100 50 50 "" "" "card" nil]])
+                 2))
+      (should-error (rary-core-put-nodes rary--board [["r" 0 0 1 1 "" "" "card" nil] ["s" 0 0]]))
+      (should-error (rary-core-remove-nodes rary--board ["p" "zz"]))
+      (rary-core-render rary--board canvas 300 200 0 0 1)
+      (should (equal (rary-core-hit rary--board 120 120 0) ["node" "p" "body"]))
+      (should-not (rary-core-hit rary--board 0.5 0.5 0))
+      (should (= (rary-core-remove-nodes rary--board ["p" "q"]) 2))
+      (should-not (rary-core-hit rary--board 120 120 0)))))
+
+(ert-deftest rary-test-toolbar-click-and-hover ()
+  (rary-test--with-shown-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (rary-select '("a"))
+    (rary-set-toolbar 'top '((:key cal :tip "Calendar (j)")))
+    (let ((answer ["toolbar" "cal"])
+          (s0 (rary-test--state))
+          (undo rary--undo)
+          clicks hovers sent)
+      (add-hook 'rary-toolbar-functions (lambda (key) (push key clicks)) nil t)
+      (cl-letf (((symbol-function 'rary-core-hit) (lambda (&rest _) answer))
+                ((symbol-function 'rary-core-set-toolbar-hover)
+                 (lambda (_board key) (push key sent))))
+        ;; A click on a button runs the hook and changes nothing else.
+        (rary-test--drag '((10 . 10) (10 . 10)))
+        (should (equal clicks '(cal)))
+        (should (equal (rary-selected-nodes) '("a")))
+        (should (equal (rary-view) '(0.0 0.0 1.0)))
+        (should (equal (rary-test--state) s0))
+        (should (eq rary--undo undo))
+        ;; A drag from a button and a click on the rest of the bar do nothing.
+        (setq clicks nil)
+        (rary-test--drag '((10 . 10) (40 . 30) (60 . 30)))
+        (setq answer ["toolbar" ""])
+        (rary-test--drag '((10 . 10) (10 . 10)))
+        (should-not clicks)
+        (should (equal (rary-view) '(0.0 0.0 1.0)))
+        (should (equal (rary-selected-nodes) '("a")))
+        ;; Without a hover function, the toolbar tracks the pointer: the
+        ;; hovered key goes to the module and the board draws again.
+        (setq answer ["toolbar" "cal"])
+        (setq rary--dirty nil)
+        (cl-letf (((symbol-function 'rary--pointer-xy) (lambda () '(10 . 10))))
+          (should-not (rary--hover-echo (selected-window) nil 1)))
+        (should (equal sent '("cal")))
+        (should rary--dirty)
+        (should (equal (rary-hovered) '(toolbar cal)))
+        ;; The same key again sends nothing.  The rest of the bar sends nil.
+        (rary--hover-update 12 10)
+        (should (equal sent '("cal")))
+        (setq answer ["toolbar" ""])
+        (rary--hover-update 14 10)
+        (should (equal sent '(nil "cal")))
+        ;; The hover hook gets the toolbar with its key.
+        (add-hook 'rary-hover-functions (lambda (hit &rest _) (push hit hovers)) nil t)
+        (setq answer ["toolbar" "cal"])
+        (rary--hover-update 10 10)
+        (should (equal hovers '((toolbar cal))))
+        (should (equal sent '("cal" nil "cal")))
+        (rary--hover-update nil nil)
+        (should (equal sent '(nil "cal" nil "cal")))))))
+
+(ert-deftest rary-test-add-delete-nodes ()
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0)
+    (rary-add-node :id "b" :x 300 :y 0)
+    (rary-add-node :id "c" :x 600 :y 0)
+    (let ((s0 (rary-test--state))
+          (sent 0)
+          calls)
+      (add-hook 'rary-change-functions (lambda (&rest args) (push args calls)) nil t)
+      (cl-letf* ((put (symbol-function 'rary-core-put-nodes))
+                 ((symbol-function 'rary-core-put-nodes)
+                  (lambda (&rest args) (cl-incf sent) (apply put args))))
+        (should (equal (rary-add-nodes '((:id "x" :x 10 :title "X") (:x 20) (:id "y" :kind image)))
+                       (list "x" (concat "n" (number-to-string rary--counter)) "y")))
+        (should (= sent 1)))
+      ;; One hook call with all IDs, the nodes on top in their order.
+      (let ((ids (caddr (car calls))))
+        (should (equal calls `((add-many node ,ids))))
+        (should (equal (mapcar #'rary-node-id (last (rary-nodes) 3)) ids)))
+      (should (equal (rary-node-title (rary-node "x")) "X"))
+      (should (eq (rary-node-kind (rary-node "y")) 'image))
+      ;; One undo step removes all of them.
+      (rary-undo)
+      (should (equal (rary-test--state) s0))
+      (rary-redo)
+      (should (= (length (rary-nodes)) 6))
+      (rary-undo)
+      ;; A bad plist or a duplicate ID adds nothing.
+      (setq calls nil)
+      (should-error (rary-add-nodes '((:id "p") (:id "q" :x "bad"))))
+      (should-error (rary-add-nodes '((:id "p") (:id "p"))))
+      (should-error (rary-add-nodes '((:id "a"))))
+      (should-error (rary-add-nodes [(:id "p")]) :type 'wrong-type-argument)
+      (should (equal (rary-test--state) s0))
+      (should-not calls)
+      ;; A delete takes the edges, and its undo puts all back in the z-order.
+      (rary-add-edge "a" "b" :id "ab" :label "L")
+      (rary-add-edge "b" "c" :id "bc")
+      (rary-add-edge "a" "c" :id "ac")
+      (rary-select '("a" "b") '("ac"))
+      (let ((s1 (rary-test--state))
+            (deleted nil))
+        (add-hook 'rary-delete-functions (lambda (type id) (push (list type id) deleted)) nil t)
+        (setq calls nil)
+        (rary-delete-nodes '("c" "a" "c"))
+        (should (equal (mapcar #'rary-node-id (rary-nodes)) '("b")))
+        (should-not (rary-edges))
+        (should (equal (rary-selected-nodes) '("b")))
+        (should-not (rary-selected-edges))
+        (should (equal (length deleted) 5))
+        (should (equal (sort (mapcar #'cadr (cl-remove 'node deleted :key #'car)) #'string<)
+                       '("ab" "ac" "bc")))
+        (should (equal (length calls) 2))
+        (should (equal (car calls) '(delete-many node ("c" "a"))))
+        (should (equal (car (cadr calls)) 'delete-many))
+        (should (equal (sort (copy-sequence (nth 2 (cadr calls))) #'string<) '("ab" "ac" "bc")))
+        ;; The module has the nodes no more.
+        (should-not (rary-hit 650 50))
+        (should (equal (rary-hit 350 50) '(node "b" body)))
+        (rary-undo)
+        (should (equal (rary-test--state) s1))
+        (should (equal (rary-hit 650 50) '(node "c" body)))
+        (rary-redo)
+        (should (equal (mapcar #'rary-node-id (rary-nodes)) '("b")))
+        (rary-undo)
+        (should (equal (rary-test--state) s1))
+        ;; A node in the middle of the z-order goes back to its place.
+        (rary-delete-nodes '("b"))
+        (rary-undo)
+        (should (equal (rary-test--state) s1))
+        (should (equal (rary-hit 350 50) '(node "b" body)))
+        ;; An unknown ID deletes nothing.
+        (should-error (rary-delete-nodes '("a" "zz")))
+        (should (equal (rary-test--state) s1))))))
+
+(ert-deftest rary-test-inhibit-change-hooks ()
+  (rary-test--with-board
+    (let (calls)
+      (add-hook 'rary-change-functions (lambda (&rest args) (push args calls)) nil t)
+      (let ((rary-inhibit-change-hooks t))
+        (rary-add-node :id "a")
+        (rary-add-nodes '((:id "b") (:id "c")))
+        (rary-move-node "a" 5 5)
+        (rary-update-node "a" :title "A")
+        (rary-raise-node "b")
+        (rary-add-edge "a" "b" :id "ab")
+        (rary-delete-node "c")
+        (rary-delete-nodes '("b"))
+        (rary-add-node :id "d")
+        (rary-clear))
+      (should-not calls)
+      ;; The changes still record undo.
+      (let ((rary-inhibit-change-hooks t))
+        (rary-add-node :id "a")
+        (rary-move-node "a" 5 5))
+      (rary-undo)
+      (should (equal (rary-node-x (rary-node "a")) 0))
+      ;; The undo and this move run outside the binding.
+      (rary-move-node "a" 1 1)
+      (should (equal calls '((update node "a") (update node "a")))))))
+
+(ert-deftest rary-test-add-delete-nodes-speed ()
+  ;; 300 image nodes in and out in less than 15 ms, the image files read.
+  (rary-test--with-board
+    (let* ((file (expand-file-name "examples/assets/person.svg" rary--directory))
+           (plists (cl-loop for i below 300
+                            collect (list :id (format "s%d" i) :x (* 60 i) :y 0 :w 40 :h 80
+                                          :kind 'image :image file :tint #x6b86b8 :title "Task")))
+           (ids (mapcar (lambda (p) (plist-get p :id)) plists)))
+      (dotimes (i 50)
+        (rary-add-node :id (format "base%d" i) :x (* 220 i) :y 400))
+      ;; `make test' loads the source: measure the compiled code.
+      (mapc #'byte-compile '(rary-add-nodes rary-delete-nodes rary--set rary--plist rary--node-vector
+                             rary-format-plain rary--send rary--send-image rary--record
+                             rary--changed rary--schedule rary--set-selection rary--new-id))
+      ;; The first round reads the image file.  The best of 3 rounds
+      ;; leaves out a garbage collection and the load of the machine.
+      (rary-delete-nodes (rary-add-nodes plists))
+      (let ((ms (cl-loop repeat 3
+                         minimize (progn
+                                    (garbage-collect)
+                                    (let ((start (float-time)))
+                                      (rary-add-nodes plists)
+                                      (rary-delete-nodes ids)
+                                      (* 1000 (- (float-time) start)))))))
+        (message "300 image nodes added and deleted in %.1f ms" ms)
+        (should (< ms 15)))
+      (should (= (length (rary-nodes)) 50)))))
 
 (ert-deftest rary-test-run-animation ()
   (rary-test--with-shown-board

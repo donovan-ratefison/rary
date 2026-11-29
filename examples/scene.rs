@@ -1,13 +1,15 @@
-//! Decor, ground halo and popover: `cargo run --release --example scene`.
+//! Decor, ground halo, popover and toolbar: `cargo run --release --example scene`.
 //! Writes out/scene.png (light theme) and out/scene-dark.png: a sky with gradients and a
 //! sun, clouds, three hills (two with parallax), trees, the ground, a shadow below each
 //! sprite, a "now" line, the past in gray, a selected sprite with its halo, sprite labels
-//! in the text look, hour captions on the ground, and a popover with three buttons.
+//! in the text look, hour captions on the ground, a popover with three buttons, and a
+//! toolbar at the bottom with 9 buttons (one "on", one "off", a badge, a progress ring and
+//! a separator). out/scene-tip.png is the light scene with the tip of a hovered button.
 
 use std::path::{Path, PathBuf};
 
 use rary_core::image;
-use rary_core::render::{Backdrop, Decor, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
+use rary_core::render::{Backdrop, ButtonState, Decor, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, ToolButton, Toolbar, View};
 
 const W: i32 = 1600;
 const H: i32 = 1000;
@@ -158,7 +160,37 @@ fn scene(dark: bool) -> Scene {
         buttons,
     });
     s.hud = vec![HudItem { text: "Dimanche 29 novembre".into(), fx: 0.5, py: 28.0, align: 0.5, size: 14.0, color: None }];
+    s.toolbar = Some(toolbar());
     s
+}
+
+/// The toolbar of a day: KEY, icon file, tip, state, badge and progress of each button.
+fn toolbar() -> Toolbar {
+    use ButtonState::{Normal, Off, On};
+    let buttons = [
+        ("today", "home.svg", "Aujourd'hui (t)", Normal, "", None),
+        ("calendar", "calendar.svg", "Calendrier (j)", On, "", None),
+        ("search", "search.svg", "Rechercher (s)", Normal, "", None),
+        ("", "", "", Normal, "", None),
+        ("add", "plus.svg", "Nouvelle tâche (n)", Normal, "", None),
+        ("done", "check.svg", "Terminer (d), 3 sur 5", Normal, "", Some(0.6)),
+        ("later", "clock.svg", "Reporter (r)", Normal, "", None),
+        ("bell", "bell.svg", "Rappels", Normal, "3", None),
+        ("theme", "sun.svg", "Thème (y)", Normal, "", None),
+        ("open", "external.svg", "Ouvrir dans Org (o)", Off, "", None),
+    ]
+    .into_iter()
+    .map(|(key, icon, tip, state, badge, progress)| ToolButton {
+        key: key.into(),
+        icon: (!icon.is_empty()).then(|| image::load(&asset(icon)).expect("icon")),
+        tip: tip.into(),
+        state,
+        badge: badge.into(),
+        progress,
+    })
+    .collect();
+    let (anchor, vertical) = Toolbar::place("bottom").expect("place");
+    Toolbar { anchor, vertical, buttons }
 }
 
 fn write(scene: &mut Scene, path: &str) {
@@ -175,4 +207,7 @@ fn main() {
     std::fs::create_dir_all("out").expect("out dir");
     write(&mut scene(false), "out/scene.png");
     write(&mut scene(true), "out/scene-dark.png");
+    let mut tip = scene(false);
+    tip.toolbar_hover = Some("calendar".into());
+    write(&mut tip, "out/scene-tip.png");
 }

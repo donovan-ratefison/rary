@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use emacs::{defun, Env, Error, IntoLisp, Result, Value, Vector};
 use render::route::Link;
-use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Side, Theme, View};
+use render::{Backdrop, ButtonState, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Side, Theme, ToolButton, Toolbar, View};
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -211,6 +211,36 @@ fn popover(v: Vector<'_>) -> Result<Popover> {
     Ok(Popover { node: id(v.get(0)?)?, title: v.get(1)?, subtitle: v.get(2)?, accent: color(v.get(3)?)?, buttons })
 }
 
+/// [KEY ICON-FILE TIP STATE BADGE PROGRESS], and false when ICON-FILE is a file that cannot be read.
+fn tool_button(v: Vector<'_>) -> Result<(ToolButton, bool)> {
+    let v = sized(v, 6, "Toolbar button")?;
+    let state = match v.get::<String>(3)?.as_str() {
+        "normal" => ButtonState::Normal,
+        "on" => ButtonState::On,
+        "off" => ButtonState::Off,
+        st => return Err(Error::msg(format!("Bad toolbar button state {st}"))),
+    };
+    let progress = v.get::<Option<Value>>(5)?.map(num).transpose()?;
+    if progress.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+        return Err(Error::msg(format!("Bad toolbar button progress {progress:?}")));
+    }
+    let file = v.get::<Option<String>>(1)?;
+    let icon = file.as_ref().and_then(|f| image::load(std::path::Path::new(f)));
+    let ok = file.is_none() || icon.is_some();
+    Ok((ToolButton { key: v.get(0)?, icon, tip: v.get(2)?, state, badge: v.get(4)?, progress }, ok))
+}
+
+/// [PLACE BUTTONS], and false when an icon file cannot be read.
+fn toolbar(v: Vector<'_>) -> Result<(Toolbar, bool)> {
+    let v = sized(v, 2, "Toolbar")?;
+    let place: String = v.get(0)?;
+    let (anchor, vertical) = Toolbar::place(&place).ok_or_else(|| Error::msg(format!("Bad toolbar place {place}")))?;
+    let b: Vector = v.get(1)?;
+    let buttons = (0..b.len()).map(|i| tool_button(b.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let ok = buttons.iter().all(|b| b.1);
+    Ok((Toolbar { anchor, vertical, buttons: buttons.into_iter().map(|b| b.0).collect() }, ok))
+}
+
 fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
     (0..v.len()).map(|i| v.get::<String>(i)).collect()
 }
@@ -266,6 +296,31 @@ fn set_edges(board: i64, edges: Vector<'_>) -> Result<usize> {
 fn put_node(board: i64, node: Vector<'_>) -> Result<()> {
     let n = self::node(node)?;
     with_board(board, |s| Ok(s.put_node(n)))
+}
+
+/// Add each node of NODES on top, or replace the node with the same ID in its place.
+/// Return the count.
+#[defun]
+fn put_nodes(board: i64, nodes: Vector<'_>) -> Result<usize> {
+    let out = (0..nodes.len()).map(|i| node(nodes.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| {
+        for n in out {
+            s.put_node(n);
+        }
+        Ok(count)
+    })
+}
+
+/// Remove the nodes of the vector of IDs IDS. Their edges stay. An unknown ID is an error,
+/// and no node is removed then. Return the count.
+#[defun]
+fn remove_nodes(board: i64, ids: Vector<'_>) -> Result<usize> {
+    let ids = self::ids(ids)?;
+    with_board(board, |s| match ids.iter().find(|id| s.node(id).is_none()) {
+        Some(id) => Err(unknown("node", id)),
+        None => Ok(s.remove_nodes(&ids)),
+    })
 }
 
 /// Remove node ID. Its edges stay.
@@ -382,10 +437,14 @@ fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The popover is on top.
+/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The toolbar is on top
+/// (["toolbar" KEY]), then the popover.
 #[defun]
 fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
     let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
+    if let Some(key) = with_board(board, |s| Ok(s.toolbar_hit(x, y)))? {
+        return env.vector(("toolbar", key)).map(Some);
+    }
     let found = with_board(board, |s| {
         Ok(match s.popover_hit(x, y) {
             Some((id, key)) => Some(("popover", id, key)),
@@ -506,6 +565,27 @@ fn set_popover(board: i64, popover: Option<Vector<'_>>) -> Result<bool> {
     with_board(board, |s| {
         s.popover = p;
         Ok(ok)
+    })
+}
+
+/// Set the toolbar [PLACE BUTTONS], or remove it with nil. BUTTONS is a vector of
+/// [KEY ICON-FILE TIP STATE BADGE PROGRESS]. Return nil when an icon file cannot be read, else t.
+#[defun]
+fn set_toolbar(board: i64, toolbar: Option<Vector<'_>>) -> Result<bool> {
+    let tb = toolbar.map(self::toolbar).transpose()?;
+    let ok = tb.as_ref().is_none_or(|t| t.1);
+    with_board(board, |s| {
+        s.toolbar = tb.map(|t| t.0);
+        Ok(ok)
+    })
+}
+
+/// Set the key of the toolbar button under the pointer, or nil for none.
+#[defun]
+fn set_toolbar_hover(board: i64, key: Option<String>) -> Result<()> {
+    with_board(board, |s| {
+        s.toolbar_hover = key;
+        Ok(())
     })
 }
 

@@ -16,6 +16,10 @@ use crate::tone;
 pub mod route;
 use route::Route;
 
+#[path = "toolbar.rs"]
+mod toolbar;
+pub use toolbar::{ButtonState, ToolButton, Toolbar};
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
     Card,
@@ -376,6 +380,12 @@ pub struct Scene {
     pub popover: Option<Popover>,
     /// Popover of the last frame, None when it was not drawn.
     popover_map: Option<PopoverMap>,
+    /// Bar of buttons above all, at a fixed place on the canvas.
+    pub toolbar: Option<Toolbar>,
+    /// Key of the toolbar button under the pointer: it gets a fill and its tip.
+    pub toolbar_hover: Option<String>,
+    /// Toolbar of the last frame, None when it was not drawn.
+    toolbar_map: Option<toolbar::ToolbarMap>,
     theme: Theme,
     font: pango::FontDescription,
     bold: pango::FontDescription,
@@ -1192,6 +1202,9 @@ impl Default for Scene {
             decor: Vec::new(),
             popover: None,
             popover_map: None,
+            toolbar: None,
+            toolbar_hover: None,
+            toolbar_map: None,
             theme,
             font,
             bold,
@@ -1283,6 +1296,19 @@ impl Scene {
         self.selected_nodes.remove(id);
         self.reindex(i);
         true
+    }
+
+    /// Removes the nodes IDS in one pass. Returns the count of nodes removed.
+    pub fn remove_nodes(&mut self, ids: &HashSet<String>) -> usize {
+        let Some(from) = ids.iter().filter_map(|id| self.index.get(id)).min().copied() else { return 0 };
+        let n = self.slots.len();
+        self.slots.retain(|s| !ids.contains(&s.node.id));
+        for id in ids {
+            self.index.remove(id);
+            self.selected_nodes.remove(id);
+        }
+        self.reindex(from);
+        n - self.slots.len()
     }
 
     /// Returns false when the ID is unknown.
@@ -2558,6 +2584,7 @@ impl Scene {
         if self.minimap {
             self.draw_minimap(cr, width, height, view)?;
         }
+        self.draw_toolbar(cr, width, height, view)?;
         for h in &mut self.halos {
             h.sized.retain(|_, (_, used)| *used == frame);
         }
@@ -2634,6 +2661,25 @@ mod tests {
         assert_eq!(s.edges[0].label, "L");
         assert!(s.remove_edge("e"));
         assert!(!s.remove_edge("e"));
+    }
+
+    #[test]
+    fn remove_nodes_in_one_pass() {
+        let mut s = Scene::default();
+        for id in ["a", "b", "c", "d", "e"] {
+            s.put_node(node(id, 0.0, 0.0));
+        }
+        s.set_selection(["b".to_string(), "e".to_string()].into(), HashSet::new());
+        let gone: HashSet<String> = ["b", "d", "zz"].map(String::from).into();
+        assert_eq!(s.remove_nodes(&gone), 2);
+        assert_eq!(ids(&s), ["a", "c", "e"]);
+        assert_eq!(s.selected_nodes, ["e".to_string()].into());
+        // The index follows: a raise and a move find the nodes after the gap.
+        assert!(s.raise_node("c"));
+        assert_eq!(ids(&s), ["a", "e", "c"]);
+        assert!(s.move_node("e", 3.0, 4.0) && s.node("e").unwrap().x == 3.0);
+        assert!(s.node("b").is_none() && !s.move_node("d", 0.0, 0.0));
+        assert_eq!(s.remove_nodes(&gone), 0);
     }
 
     #[test]
