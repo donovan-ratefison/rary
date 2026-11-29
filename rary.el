@@ -330,6 +330,13 @@ dots are 24 world units apart.  Alt (Meta) held at the press turns
 the grid off for one drag."
   :type '(choice (const :tag "No grid" nil) number))
 
+(defface rary-guide
+  '((((background dark)) :foreground "#f06595")
+    (t :foreground "#d6336c"))
+  "Face of the drag guides: the foreground is the color of the guide
+lines, of their end ticks and of the gap labels.  The defaults have a
+contrast of 4.5 or more with a white and with a black background.")
+
 (defcustom rary-minimap nil
   "Non-nil means that a new board shows the minimap.
 `rary-toggle-minimap' shows or hides the minimap of one board."
@@ -407,7 +414,7 @@ A step is a list of entries, the newest first.  An entry is a list
 GUIDE is a value of `rary-motion-guides', KEY its identity and ALPHA
 its opacity from 0.0 to 1.0.  See `rary--guides-step'.")
 (defvar-local rary--guide-colors nil
-  "Colors (SELECTION . BACKGROUND) of the theme for the drag guides.")
+  "Colors (GUIDE . BACKGROUND) of the drag guides.  See `rary--guide-colors'.")
 (defvar-local rary--pinch-scale nil "Scale of the last pinch event, or nil.")
 
 (defvar rary--bulk nil
@@ -1979,6 +1986,14 @@ while a guide fades."
       (rary--send-guides))
     fading))
 
+(defun rary--guide-colors ()
+  "Return the colors (GUIDE . BACKGROUND) for the drag guides.
+GUIDE is the foreground of the face `rary-guide', BACKGROUND the
+background of the theme."
+  (let ((fg (and (display-graphic-p) (face-foreground 'rary-guide nil t))))
+    (cons (if fg (rary--rgb fg) #xd6336c)
+          (aref (funcall rary-theme-function) 0))))
+
 (defun rary--mix (c1 c2 u)
   "Return the color C1 mixed with U of the color C2.  Colors are #xRRGGBB."
   (apply #'logior (mapcar (lambda (sh)
@@ -1988,11 +2003,15 @@ while a guide fades."
 
 (defun rary--send-guides ()
   "Send the decor and the HUD of the board with the drag guides to the module.
-A line guide is a line of 1 pixel in the selection color.  A gap
-guide is a line with a tick at each end and its length as a HUD text.
+A line guide is a line of 1 pixel in the color of the face
+`rary-guide'.  A gap guide is a line with a tick at each end and its
+length as a HUD text in the same color.
 The guides are not in `rary--decor' and `rary--hud'."
   (let* ((s (* rary--zoom rary--scale))
          (tick (/ 4.0 rary--zoom))
+         ;; H: half a screen pixel.  A line of 1 pixel on a pixel edge
+         ;; would cover two pixels at half strength.
+         (h (/ 0.5 s))
          (sel (car rary--guide-colors))
          (decor nil)
          (hud nil))
@@ -2001,21 +2020,21 @@ The guides are not in `rary--decor' and `rary--hud'."
             (text-color (rary--mix (cdr rary--guide-colors) sel a)))
         (cl-flet ((line (x0 y0 x1 y1) (push `(front line (,x0 ,y0 ,x1 ,y1 1.0) ,fill 1.0 over) decor)))
           (pcase g
-            (`(line 0 ,v ,from ,to) (line v (- from tick) v (+ to tick)))
-            (`(line 1 ,v ,from ,to) (line (- from tick) v (+ to tick) v))
+            (`(line 0 ,v ,from ,to) (line (+ v h) (- from tick) (+ v h) (+ to tick)))
+            (`(line 1 ,v ,from ,to) (line (- from tick) (+ v h) (+ to tick) (+ v h)))
             (`(gap ,axis ,from ,to ,at)
              (let ((mid (/ (+ from to) 2.0))
                    (label (format "%d" (round (- to from)))))
                (if (= axis 0)
-                   (progn (line from at to at)
-                          (line from (- at tick) from (+ at tick))
-                          (line to (- at tick) to (+ at tick))
+                   (progn (line from (+ at h) to (+ at h))
+                          (line (+ from h) (- at tick) (+ from h) (+ at tick))
+                          (line (+ to h) (- at tick) (+ to h) (+ at tick))
                           (push (list label (/ (* (- mid rary--view-x) s) (rary--width))
                                       (- (* (- at rary--view-y) rary--zoom) 18) 'center 8 text-color)
                                 hud))
-                 (line at from at to)
-                 (line (- at tick) from (+ at tick) from)
-                 (line (- at tick) to (+ at tick) to)
+                 (line (+ at h) from (+ at h) to)
+                 (line (- at tick) (+ from h) (+ at tick) (+ from h))
+                 (line (- at tick) (+ to h) (+ at tick) (+ to h))
                  (push (list label (/ (+ (* (- at rary--view-x) s) (* 6 rary--scale)) (rary--width))
                              (- (* (- mid rary--view-y) rary--zoom) 7) 'left 8 text-color)
                        hud))))))))
@@ -2160,8 +2179,7 @@ except with Alt (Meta) at the press."
                                         (cons sid (cons (rary-node-x n) (rary-node-y n)))))
                                     rary--selected-nodes))))
       (when snap
-        (let ((theme (funcall rary-theme-function)))
-          (setq rary--guide-colors (cons (aref theme 6) (aref theme 0))))
+        (setq rary--guide-colors (rary--guide-colors))
         (setq index (rary--snap-index (if (eq mode 'move) (mapcar #'car starts) (list id)))
               box0 (rary--nodes-box (if (eq mode 'move) (mapcar #'car starts) (list id)))))
       (rary-redraw)

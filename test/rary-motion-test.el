@@ -347,10 +347,12 @@ the press event, `down-mouse-1' by default."
         ;; A drag 4 pixels to the right and 30 down: the left edge snaps to B.
         (rary-motion-test--drag '((10 210) (12 220) (14 240) (14 240))))
       (should (equal (rary-motion-test--xy "a") '(0.0 230.0)))
-      ;; The guide showed in the front decor in the selection color.
+      ;; The guide showed in the front decor in the color of the face
+      ;; `rary-guide' (its light default in batch).
       (should (cl-some (lambda (items)
                          (cl-some (lambda (v) (and (equal (aref v 0) "front") (equal (aref v 1) "line")
-                                                   (equal (aref (aref v 2) 0) 0.0)))
+                                                   (equal (aref (aref v 2) 0) 0.5)
+                                                   (eql (aref (aref v 3) 0) #xd6336c)))
                                   items))
                        decor))
       ;; The guides fade out after the release, then the decor is the
