@@ -8,7 +8,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -20,7 +20,7 @@ jobs:
         id: emacs
         run: echo "key=emacs-canvas-${ImageOS}-$(scripts/install-emacs-canvas.sh --print-config | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.local/opt/emacs-canvas
           key: ${{ steps.emacs.outputs.key }}
@@ -35,7 +35,7 @@ jobs:
       - name: Check
         run: make check EMACS="$HOME/.local/opt/emacs-canvas/bin/emacs"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rary-core-x86_64-linux-gnu
           path: rary-core.so
