@@ -1373,30 +1373,47 @@ moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
 (defun rary--separate (cx cy hw hh free gap)
   "Push apart the overlapping boxes of a layout until no two overlap.
 CX, CY are the center vectors, HW, HH the half sizes, FREE the vector
-of the moving nodes.  GAP is the minimum gap.  Stop after 200 passes."
-  (let ((n (length cx)) (pass 0) (again t))
+of the moving nodes.  GAP is the minimum gap.  Stop after 200 passes.
+Each pass puts the centers in a grid of cells as large as the largest
+box with the gap, so a box is compared only with the boxes of the 9
+cells around its cell."
+  (let* ((n (length cx)) (pass 0) (again t)
+         (sw (+ gap (* 2 (cl-reduce #'max hw :initial-value 1.0))))
+         (sh (+ gap (* 2 (cl-reduce #'max hh :initial-value 1.0))))
+         (grid (make-hash-table :test #'eql))
+         ;; Two cells can share a key: they only give more pairs to test.
+         (key (lambda (gx gy) (+ (* gx 1000003) gy))))
     (while (and again (< pass 200))
       (setq again nil pass (1+ pass))
+      ;; A box that moves in this pass can miss a pair: the next pass
+      ;; finds it.  A pass without a move uses an exact grid.
+      (clrhash grid)
       (dotimes (i n)
-        (cl-loop
-         for j from (1+ i) below n do
-         (let* ((dx (- (aref cx j) (aref cx i)))
-                (dy (- (aref cy j) (aref cy i)))
-                (ox (- (+ (aref hw i) (aref hw j) gap) (abs dx)))
-                (oy (- (+ (aref hh i) (aref hh j) gap) (abs dy))))
-           (when (and (> ox 0) (> oy 0) (or (aref free i) (aref free j)))
-             (setq again t)
-             ;; Move along the axis with the smaller overlap.  A fixed
-             ;; node does not move: the free node moves the full amount.
-             (let* ((fi (if (aref free i) (if (aref free j) 0.5 1.0) 0.0))
-                    (fj (- 1.0 fi)))
-               (if (< ox oy)
-                   (let ((d (* (if (< dx 0) -1 1) (+ ox 0.5))))
-                     (aset cx i (- (aref cx i) (* fi d)))
-                     (aset cx j (+ (aref cx j) (* fj d))))
-                 (let ((d (* (if (< dy 0) -1 1) (+ oy 0.5))))
-                   (aset cy i (- (aref cy i) (* fi d)))
-                   (aset cy j (+ (aref cy j) (* fj d)))))))))))))
+        (push i (gethash (funcall key (floor (aref cx i) sw) (floor (aref cy i) sh)) grid)))
+      (dotimes (i n)
+        (let ((gx (floor (aref cx i) sw))
+              (gy (floor (aref cy i) sh)))
+          (dolist (ox '(-1 0 1))
+            (dolist (oy '(-1 0 1))
+              (dolist (j (gethash (funcall key (+ gx ox) (+ gy oy)) grid))
+                (when (> j i)
+                  (let* ((dx (- (aref cx j) (aref cx i)))
+                         (dy (- (aref cy j) (aref cy i)))
+                         (ox (- (+ (aref hw i) (aref hw j) gap) (abs dx)))
+                         (oy (- (+ (aref hh i) (aref hh j) gap) (abs dy))))
+                    (when (and (> ox 0) (> oy 0) (or (aref free i) (aref free j)))
+                      (setq again t)
+                      ;; Move along the axis with the smaller overlap.  A fixed
+                      ;; node does not move: the free node moves the full amount.
+                      (let* ((fi (if (aref free i) (if (aref free j) 0.5 1.0) 0.0))
+                             (fj (- 1.0 fi)))
+                        (if (< ox oy)
+                            (let ((d (* (if (< dx 0) -1 1) (+ ox 0.5))))
+                              (aset cx i (- (aref cx i) (* fi d)))
+                              (aset cx j (+ (aref cx j) (* fj d))))
+                          (let ((d (* (if (< dy 0) -1 1) (+ oy 0.5))))
+                            (aset cy i (- (aref cy i) (* fi d)))
+                            (aset cy j (+ (aref cy j) (* fj d)))))))))))))))))
 
 (defun rary-layout (&optional node-ids)
   "Place the nodes with a force-directed layout and animate the motion.
