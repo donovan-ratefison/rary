@@ -32,3 +32,4 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-fade-node`; new, pasted and duplicated nodes fade in.
 - Minimap (`m`, `rary-toggle-minimap`, option `rary-minimap`): a press centers the view, a drag moves it.
 - Auto layout (`L`, `rary-layout`): a force-directed layout without overlaps, animated, one undo step, stopped by any input.
+- `rary-showcase` and `make showcase`: a film in which rary draws the call graph of its own source code.

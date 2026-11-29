@@ -10,6 +10,8 @@ an Org heading or a file, and it follows the changes of its source.
 Status: experimental. rary works only with development builds of
 Emacs 32.
 
+![rary draws the call graph of its own source code (make showcase)](docs/showcase.png)
+
 ![A board with 500 cards](docs/demo.png)
 
 ![Org and Markdown nodes](docs/text-demo.png)
@@ -59,6 +61,8 @@ Only GNU/Linux was tested. On macOS, `rary-build-module` copies the
 
 ## Quick start
 
+- `M-x rary-showcase`: a film of about 50 seconds in which rary draws
+  the call graph of its own source code. See [Showcase](#showcase).
 - `M-x rary-demo`: a board with 500 cards and their edges.
 - `M-x rary-text-demo`: Org and Markdown nodes, two of them show
   temporary source files.
@@ -214,6 +218,31 @@ The layout compares each pair of nodes, so its cost grows with the
 square of the node count. With 150 nodes, one step takes about 5 ms
 when `rary.el` is byte-compiled.
 
+## Showcase
+
+`M-x rary-showcase` (or `make showcase`) plays a film of about 50
+seconds. You only look:
+
+1. A title card fades in on an empty board.
+2. rary reads its own source files with `read` (it never evaluates
+   them). The graph grows from the center: one node for each
+   function, colored by file, with the first line of its docstring,
+   and one edge for each call. The layout runs while the graph grows.
+3. The camera shows the whole graph and the minimap turns on.
+4. The camera walks along a call chain: each edge of the chain becomes
+   a flow edge, and the camera glides to the next function at a zoom
+   where you can read the cards.
+5. The board follows a dark theme (`modus-vivendi`) and comes back to
+   the themes of the session.
+6. The camera shows the whole graph again and a card with hints fades
+   in. Then the board is a normal board.
+
+Any key or mouse press stops the film at once and leaves a normal
+board. The film is a list of timed steps: Emacs stays free during the
+film. `make showcase` byte-compiles `rary.el` and `rary-showcase.el`
+on each run, starts Emacs with the theme `modus-operandi`, and deletes
+the `.elc` files when Emacs exits.
+
 ## Org and Markdown
 
 Load `rary-text` to get the node formats `org` and `markdown`.
@@ -343,6 +372,7 @@ one edge on each line, so that a diff shows the changed nodes:
 - `make build`: build the module and copy it to `rary-core.so`.
 - `make test`: build, then run the Rust tests and the ERT tests.
 - `make demo`: build, then start Emacs with `rary-demo`.
+- `make showcase`: build, then play the film of `rary-showcase`.
 - `make bench`: build, then measure pan, zoom and drag in Emacs.
 - `make bench-render`: measure the drawing without Emacs.
 

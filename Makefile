@@ -1,7 +1,7 @@
 EMACS ?= /home/donovan/apps/emacs-canvas/bin/emacs
 CARGO = CARGO_BUILD_JOBS=4 nice -n 10 cargo
 
-.PHONY: build test bench-render demo bench
+.PHONY: build test bench-render demo bench showcase
 
 build:
 	$(CARGO) build --release
@@ -18,6 +18,15 @@ bench-render:
 
 demo: build
 	$(EMACS) -Q -L . -l rary.el -l rary-text.el -l rary-file.el -f rary-demo
+
+# Compile on each run and delete the .elc files at the end: a stale
+# .elc file never hides a newer .el file.
+showcase: build
+	$(EMACS) -Q --batch -L . -f batch-byte-compile rary.el rary-showcase.el
+	$(EMACS) -Q -mm -L . --eval "(setq load-prefer-newer t inhibit-startup-screen t)" \
+	  --eval "(progn (tool-bar-mode -1) (menu-bar-mode -1) (scroll-bar-mode -1) (load-theme 'modus-operandi t))" \
+	  -l rary-showcase --eval "(run-with-timer 1 nil #'rary-showcase)"; \
+	  rm -f rary.elc rary-showcase.elc
 
 bench: build
 	$(EMACS) -Q -L . -l rary.el --eval "(setq rary-bench-exit t)" -f rary-bench
