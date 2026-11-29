@@ -22,12 +22,17 @@ Emacs 32 with the canvas image type; the install script builds one.
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Keys and mouse](#keys-and-mouse)
+- [Moving around](#moving-around)
+- [Guides and snapping](#guides-and-snapping)
 - [Context menu and clipboard](#context-menu-and-clipboard)
+- [Linking](#linking)
+- [Edge styles](#edge-styles)
 - [Org and Markdown](#org-and-markdown)
 - [Board files](#board-files)
 - [Live nodes](#live-nodes)
 - [Org boards](#org-boards)
 - [Animation](#animation)
+- [Visual feedback](#visual-feedback)
 - [Minimap](#minimap)
 - [Dark themes](#dark-themes)
 - [Auto layout](#auto-layout)
@@ -43,6 +48,10 @@ Emacs 32 with the canvas image type; the install script builds one.
 - **The board.** Cards with Org or Markdown text, links that you
   click, edges with labels, a minimap, undo, copy and paste, board
   files that diff well.
+- **Visual feedback.** A card lifts under the pointer and its
+  connections come into focus. Dragged cards snap to the others with
+  alignment and spacing guides. A link snaps to its target, new cards
+  pop in, and a fast pan glides on.
 - **Live nodes.** A node shows a shell, a command, a log file, an Org
   Babel result or any buffer, with its colors. Double click it and
   type in place.
@@ -295,14 +304,18 @@ On a board:
 | Click | Select the node or edge under the pointer. On the background, clear the selection. |
 | Shift+click | Add the node or edge to the selection, or remove it. |
 | Click a selected node | Run `rary-node-click-functions` (follow a link in an Org or Markdown node). |
-| Drag a node | Move the selected nodes. |
-| Drag the port (right side of a selected node) to a node | Add an edge. |
-| Drag the handle (bottom right corner of a selected node) | Resize the node. |
-| Drag the background, or drag with the middle button | Pan. |
+| Drag a node | Move the selected nodes. They snap to the other nodes and guides show it: see [Guides and snapping](#guides-and-snapping). Alt held at the press turns the snap off. |
+| Drag a port (middle of a side of a selected or hovered card) to a node | Add an edge. Near a card, the end snaps to it. See [Linking](#linking). |
+| Ctrl at the release of a port drag on the background | Add a node there and an edge to it. |
+| Drag the handle (bottom right corner of a selected node) | Resize the node. The right and the bottom edges snap to the other nodes. |
+| Drag the background, or drag with the middle button | Pan. A fast drag glides on after the release. |
 | Shift+drag the background | Select the nodes in a frame. |
-| Double click | On a node, activate it. On the background, add a node. |
+| Double click | On a node, activate it. On an edge or its label, edit the label. On the background, add a node. |
 | Right click | Open the context menu of the node, edge or background under the pointer. |
-| Wheel | Zoom at the pointer. |
+| Wheel, `C-` wheel | Zoom at the pointer with a short glide. |
+| `S-` wheel, horizontal wheel | Pan left or right. |
+| Two-finger scroll on a touchpad | Pan. |
+| Pinch on a touchpad | Zoom at the fingers. |
 | Click or drag in the minimap | Center the view on that point, move the view. |
 | `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
 | `RET`, double click on a live node | Focus: show the real buffer of the node over it. A press on the board, or `C-c C-]`, ends it. See [Live nodes](#live-nodes). |
@@ -321,8 +334,9 @@ On a board:
 | `S-<arrow>` | Move the selected nodes by 10 units. |
 | `<arrow>` | Pan. |
 | `+`, `=`, `-` | Zoom in, zoom out. |
-| `f` | Show all nodes. |
-| `0` | Show the origin at zoom 1. |
+| `f`, `Z` | Show all nodes. |
+| `z` | Show the selected nodes (all nodes when none is selected). |
+| `0` | Zoom 1 around the center of the view. |
 | `m` | Show or hide the minimap. |
 | `L` | Lay out the nodes (the selected nodes when two or more are selected). |
 | `C-x h` | Select all nodes. |
@@ -351,8 +365,10 @@ left-right arrow. Emacs has only a small set of pointer shapes for
 text and images (`arrow`, `hand`, `hdrag`, `nhdrag`, `text`,
 `hourglass`), so there is no diagonal arrow and no crosshair. A board
 changes the `pointer` property of its canvas character from a
-`help-echo` function: a mouse movement runs no command, does not draw
-the board and does not clear the echo area.
+`help-echo` function: a mouse movement runs no command and does not
+clear the echo area. It draws the board only when the element under
+the pointer changes and a hover effect runs (see
+[Visual feedback](#visual-feedback)).
 
 In the editor of a node:
 
@@ -377,6 +393,75 @@ drag its border to resize it. A press on the board outside a child frame editor 
 and closes the editor, as in other canvas applications. A side window
 editor stays open: drag its divider to make it larger.
 
+## Moving around
+
+The view and the cards move like real objects.
+
+- **Glide.** Drag the background fast and release: the view glides on
+  and slows down (an exponential decay with a time constant of 0.35
+  seconds). It stops under 20 pixels per second. The speed comes from
+  the last 70 ms of the drag, so a drag that stops before the release
+  does not glide. Any press, key or wheel stops the glide at once.
+- **Smooth zoom.** Each wheel notch zooms by 1.1 with a glide of 0.15
+  seconds (ease-out). The point under the pointer stays under the
+  pointer during the whole glide. Fast notches add up into one moving
+  target: six notches zoom by 1.1^6, in one motion.
+- **Wheel and touchpad.** The wheel zooms, as in most design tools
+  with a mouse. `C-` wheel zooms too. `S-` wheel and a horizontal
+  wheel pan by 80 pixels with a short glide. On a touchpad (Emacs
+  with XInput 2 or pgtk), a two-finger scroll pans by its pixel
+  distance and a pinch zooms at the fingers. Emacs tells a touchpad
+  from a mouse with `device-class`. When it cannot, the scroll zooms.
+- **Camera keys.** `z` (and the node menu item Zoom to node) moves the
+  view to the selected nodes, with a margin of 80 pixels and a zoom of
+  2 at most. `0` goes to zoom 1 around the center of the view
+  (`M-x rary-reset-view` still shows the world origin). These two
+  moves take 0.35 seconds with an ease-in-out motion. `f` and `Z` show
+  all nodes in 0.25 seconds. `RET` and a double click on a node still
+  open its editor.
+- **Settle.** A dragged card moves into its snap in a few frames
+  (time constant 30 ms) instead of a jump. When the release comes
+  before the card is in its snap, the card settles into it with an
+  ease-out of 0.14 seconds.
+
+With `rary-animate` set to nil, there is no glide, the zoom and the
+snap jump to their end state, and the guides show and hide at once.
+
+## Guides and snapping
+
+While you drag one or more cards, rary looks for alignments with the
+other visible cards:
+
+- an edge or the center of the dragged group on an edge or the center
+  of another card (left, center, right, top, middle, bottom);
+- an equal gap: the group in the middle of its two neighbors in a row
+  or a column, or after (before) two neighbors with the same gap as
+  theirs.
+
+Within 6 screen pixels, the group snaps to the alignment. A thin line
+in an accent color crosses the group and the aligned cards. When the
+top and the bottom both align, the middle line does not show. An equal
+gap shows a small marker with its length in world units on each gap.
+The guides fade in and out in 90 ms. A snap holds until the pointer is
+9 pixels away, so two near candidates never flicker. A resize snaps
+the right and the bottom edges in the same way.
+
+![Guides during a drag: the card aligns with its row and the equal gaps show their length](docs/guides.png)
+
+The search uses the boxes of the visible cards, sorted once at the
+press: a drag event costs about 0.3 ms of Lisp on the 500-card demo.
+
+| Option or key | Effect |
+|---|---|
+| `rary-snap` | `t` (default): snap and guides. `nil`: no snap. |
+| Face `rary-guide` | Its foreground is the color of the guide lines, the end ticks and the gap labels: `#d6336c` on a light background, `#f06595` on a dark one (a contrast of 4.5 or more on white and on black). Change it with `M-x customize-face`. |
+| `rary-snap-grid` | `nil` (default), or a number of world units: the top left of the node under the pointer (the right and bottom edges for a resize) snaps to multiples of it, in place of the snap to other cards. The background dots are 24 units apart. |
+| Alt (Meta) held at the press | No snap and no guides for this drag. Emacs gives the modifiers of the press only, so press Alt before the button. A window manager can take Alt+drag for itself. |
+
+The guides use the front decor layer and the HUD of the module. They
+are not in the values of `rary-set-decor` and `rary-set-hud`: the decor
+and the HUD of your application stay as they are.
+
 ## Context menu and clipboard
 
 A right click opens a menu for the element under the pointer. A right
@@ -385,11 +470,12 @@ click on a node of a multi-selection keeps the selection: the items
 act on all selected nodes. The menu key and `S-<f10>` open the same
 menu for the selection, at the selected node.
 
-- Node: Edit, Edit in side window, Edit at the bottom, Rename..., Color, Copy, Cut,
-  Duplicate, Delete, Bring to front, Fit height to text. A node with a
+- Node: Edit, Edit in side window, Edit at the bottom, Rename..., Link
+  to a new node, Color, Copy, Cut, Duplicate, Delete, Zoom to node,
+  Bring to front, Fit height to text. A node with a
   source adds Visit source and Detach from source. A click on a link
   adds Follow link.
-- Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow), Delete.
+- Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow, Step), Delete.
 - Background: New node here, Paste here, Paste text as node, Add Org
   heading here..., Add file here..., Select all, Fit view, Lay out,
   Minimap (a toggle), Undo, Redo. With `rary-live` loaded, the
@@ -422,6 +508,62 @@ returns the menu:
   menu)
 (add-hook 'rary-context-menu-functions #'my-board-menu)
 ```
+
+## Linking
+
+A selected card has a port in the middle of each side. A hovered card
+shows the same four ports as a hint. Drag a port to another card to
+add an edge.
+
+- The line in creation follows the pointer with the look of the final
+  edge: a curve, or a step path when `rary-default-edge-kind` is `step`.
+- When the pointer comes within 24 logical pixels of a card that can
+  take the edge, the end snaps to the anchor of the final edge in
+  80 ms. The card shows a ring in the selection color, and a dot grows
+  on its side that takes the edge.
+- A card that cannot take the edge (the source itself, or a card that
+  has an edge from the source already) shows a dim. The end does not
+  snap.
+- Release on a card that takes the edge: the edge is added, with the
+  kind `rary-default-edge-kind` and no label.
+- Release elsewhere: the line goes back to its port in 150 ms, and no
+  edge is added.
+- Hold Ctrl at the release on the background: rary adds a node
+  centered on the release point and an edge to it, as one undo step.
+  The context menu of a node has the same action: Link to a new node
+  (a node 80 units at the right of the selected node).
+- An edge uses the facing sides of its nodes. When you drag from the
+  port of another side, the edge keeps that side for its source: rary
+  stores it as `:from-side` (`"left"`, `"right"`, `"top"` or
+  `"bottom"`) in the edge data, and the board file saves it. Remove
+  the key to go back to the facing sides.
+
+## Edge styles
+
+| Kind | Look |
+|---|---|
+| `arrow` | A curve with an arrow head (default). |
+| `line` | A curve with no head. |
+| `dashed` | A dashed curve with an arrow head. |
+| `flow` | A curve with an arrow head and a motion from the source to the target (see `rary-flow-style`). |
+| `step` | A path of horizontal and vertical parts with rounded corners (radius 10). It leaves and enters the cards at a right angle. |
+
+Set the kind in the context menu of an edge (Kind), or with
+`(rary-update-edge ID :kind 'step)`. Board files save it.
+
+| Option | Default | Effect |
+|---|---|---|
+| `rary-default-edge-kind` | `arrow` | Kind of the edges that you add with the mouse, `l` and Link to a new node. Use `setq-local` for one board. `rary-add-edge` keeps `arrow` as its default. |
+| `rary-flow-style` | `dashes` | `dashes`: dashes move along the `flow` edges. `pulse`: a short segment in the selection color goes from the source to the target again and again. After a `setq`, run `M-x rary-refresh-theme` in the open boards (Customize does it for you). |
+
+Edge labels: double click an edge or its label, or select the edge and
+press `e` or `RET`, to edit the label in the minibuffer. An empty label
+removes it. A new edge has no label.
+
+The pulse costs the same as a plain arrow: on the 500-card demo with
+its 658 edges all of kind `flow`, a frame draws in 10.1 ms with the
+pulse, 10.1 ms with arrows and 12.8 ms with dashes (all edges in view,
+zoom 0.3).
 
 ## Org and Markdown
 
@@ -674,7 +816,7 @@ the command asks for the directory.
 - The color comes from the first `#+filetags:` tag of the note. When
   no note has a file tag, the color comes from the sub-directory. The
   legend at the top right gives each color and its count.
-- Up to 150 notes (option `rary-org-animate-limit`), the graph grows
+- Up to 500 notes (option `rary-org-animate-limit`), the graph grows
   from the center in about 4 seconds with a live layout, and the view
   follows it. A larger graph goes on a grid spiral at once, in
   breadth-first order from the note with the most links: no two nodes
@@ -747,8 +889,9 @@ What the board writes to your files, and when:
   without a question.
 - Drag a card to another column: the board calls `org-todo` with the
   keyword of the column at the heading, so your logging rules apply
-  (when Org asks for a note, it asks). Then it saves the Org buffer
-  and says, for example, "DONE: Write the report (saved in
+  (when Org asks for a note, it asks). Then it saves the Org buffer,
+  after the note when Org takes one (after C-c C-c or C-c C-k in the
+  note buffer), and says, for example, "DONE: Write the report (saved in
   work.org)". Set `rary-org-save-after-change` to nil to leave the
   buffer modified. The cards glide to their new places. A drop
   outside any column puts the card back.
@@ -775,7 +918,7 @@ Keys on an agenda board:
 |---|---|---|
 | `rary-org-save-after-change` | `t` | Save the Org buffer after a change of state, of priority, or new IDs. |
 | `rary-org-hide-done-days` | `7` | Hide the done headings closed more than N days ago. Nil shows all. |
-| `rary-org-animate-limit` | `150` | The note graph grows with an animation up to this number of notes. |
+| `rary-org-animate-limit` | `500` | The note graph grows with an animation up to this number of notes. |
 
 ## Animation
 
@@ -784,8 +927,14 @@ move from the source to the target. Use it to show a direction of
 work, for example the steps of a process.
 
 The view moves with an ease-in-out motion of 0.25 seconds for `f`,
-`0`, `+`, `-` and the keyboard navigation. The wheel and the pan stay
-immediate. New nodes (`n`, paste, duplicate) fade in.
+`Z`, `+`, `-` and the keyboard navigation, and of 0.35 seconds for `z`
+and `0`. The wheel zoom glides in 0.15 seconds and a fast pan glides
+on after the release: see [Moving around](#moving-around). New nodes
+pop in: see [Visual feedback](#visual-feedback).
+
+With `rary-flow-style` set to `pulse`, a `flow` edge shows a short
+segment that runs from the source to the target in place of the
+dashes: see [Edge styles](#edge-styles).
 
 Each board has one animation clock. It runs only while a window shows
 the board and the board has a flow edge or a running animation. A
@@ -799,6 +948,67 @@ slow machines).
 Each animation frame draws once: an animation that starts in a frame
 (for example a view motion that starts from another animation) joins
 the clock of the board and does not start a second clock.
+
+## Visual feedback
+
+A board answers the pointer and the changes with short, quiet
+animations. `rary-mode` loads `rary-fx`, so all boards have them.
+
+![A hovered card is lifted, its edges and neighbors are in focus, the other cards fade](docs/hover-focus.png)
+
+### Hover
+
+- **Card lift.** A card under the pointer moves up by 2 logical
+  pixels, gets a second, softer shadow and a stronger border (0.16 s
+  in, 0.2 s out, ease-out). When the pointer goes out before the end,
+  the lift goes back from where it is: no jump.
+- **Port hint.** A card that is not selected shows its four link ports
+  (see [Linking](#linking)). Drag one to another node to add an edge,
+  as on a selected node. The port grows a little under the pointer.
+- **Connections in focus.** After 0.25 s on a card with edges, its
+  edges get thicker and take the selection color (the title color when
+  the selection color of the theme is weaker than the edge color), its
+  neighbors get a thin ring, and the other nodes and edges fade to
+  about 55 % (0.22 s). The focus moves at once to the next card that
+  the pointer enters. There is no focus on a board with less than 3
+  nodes, during a drag, or with the pointer on the port.
+- **Edges.** An edge under the pointer gets thicker, and its label box
+  gets a stronger border.
+- **Links.** A link in the text of an Org or Markdown node gets a light
+  tint of its color under the pointer.
+
+### Enter and leave
+
+- **Pop in.** A new node (`n`, a double click on the background,
+  paste, duplicate, paste text, the undo of a delete, a new live node,
+  a new note of `rary-org`) grows from 0.92 to 1.0 with a light spring
+  and fades in (0.26 s). The nodes of a paste start 25 ms one after the
+  other, 0.3 s at most for all.
+- **Leave.** A deleted node and its edges shrink a little and fade out
+  (0.16 s). The model changes at once: the undo step exists at once,
+  and an undo during the fade brings the node back.
+- **New edge.** An edge from the port (or `l`) draws itself from the
+  source to the target (0.22 s), and its arrow head fades in at the
+  tip. A link that snapped to its target does not draw again: the
+  preview is already on it.
+- **Selection.** The selection border, the glow and the handles grow in
+  (0.12 s).
+- **Theme.** A change of the Emacs theme crossfades the board from the
+  old look to the new one (0.3 s).
+
+The effects run on the animation clock of the board, only during a
+transition: a board under a still pointer has no clock. Up to 60 nodes
+of one paste or one delete get the effect; the others appear or go at
+once.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `rary-fx` | `t` | Nil turns off all the effects of this section. The other animations of `rary-animate` stay. |
+| `rary-hover-focus` | `t` | Nil turns off the connections in focus. |
+| `rary-fx-focus-delay` | `0.25` | Seconds on a card before its connections show. |
+| `rary-fx-durations` | see the docstring | The duration of each effect in seconds (alist). |
+
+With `rary-animate` nil, each effect jumps to its end state at once.
 
 ## Minimap
 
@@ -840,14 +1050,20 @@ two seconds, then the layout stops. At the end, no two cards overlap.
 - The whole layout is one undo step. `C-/` puts all nodes back.
 - Any input stops the layout and keeps the current positions.
 
-The layout compares each pair of nodes, so its cost grows with the
-square of the node count. The steps compute in integers (1/256 of a
-world unit), so a step makes almost no garbage: with 150 nodes and
-259 edges, one step takes about 1.5 to 2.5 ms when `rary.el` is
-byte-compiled and allocates about 9 KB. A layout of 150 nodes has 0
-or 1 garbage collection. The last pass, which removes the overlaps,
-keeps the boxes in a grid of cells and compares a box only with the
-boxes near it: 500 crowded nodes lay out in about 2.5 s.
+The steps run in the module (`src/layout.rs`): the far nodes push as
+groups, from the cells of a quadtree (Barnes-Hut), so a step costs
+about n log n, not n squared. A step takes 0.1 ms for 150 nodes,
+0.5 ms for 500, 3.9 ms for 2000 and 13.6 ms for 5000 on the test
+machine. At 1915 x 988 pixels, 500 nodes animate at the clock rate
+(median frame gap 16.8 ms) and 2000 nodes at about 35 frames per
+second: the draw of the frame is then the limit, not the layout. The
+math is the math of the Elisp steps (integers of 1/256 world unit),
+and the mean distances of the result are within 1 % of the exact push
+of all pairs. A step makes almost no garbage: the module gives the
+positions as integers and keeps the exact ones for the draw. The last
+pass, which removes the overlaps, is in the module too. With an older
+module without the layout functions, the same steps run in Emacs Lisp
+(good to about 150 nodes).
 
 ## Showcase
 
@@ -991,7 +1207,8 @@ its title below. `rary-set-image-label-style` shows this title as a pill
 A node of kind `caption` shows only its text, centered in its box,
 in its `color`: the pointer, the selection, the keyboard navigation,
 the layout and the minimap skip it. The edge kinds are `arrow`, `line`,
-`dashed` and `flow`.
+`dashed`, `flow` and `step`. The edge data key `:from-side` sets the
+side where the edge leaves its source (see [Linking](#linking)).
 The `data` slot is a free plist for your application.
 
 `rary-set-backdrop` draws world rectangles with vertical gradients
@@ -1031,12 +1248,14 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
-| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
+| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS EASE)`, `(rary-fit-view)`, `(rary-zoom-to-selection)`, `(rary-zoom-reset)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap`, `rary-snap`, `rary-snap-grid` |
+| Edges and linking | `(rary-link)`, `(rary-link-new-node)`, `rary-default-edge-kind`, `rary-flow-style` |
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
-| Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
+| Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |
+| Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
@@ -1045,6 +1264,31 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
 | Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
 | Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
+
+`rary-animate-view` takes an EASE function from 0..1 to 0..1; the
+default is the ease-in-out cubic. `rary-fx-tween` changes a module
+effect on the board clock. KEY is `(node ID . PROP)`,
+`(edge ID . PROP)` or `(board . dim)`; the props are those of
+`rary-core-set-node-fx` and `rary-core-set-edge-fx`
+([docs/module-api.md](docs/module-api.md), "Effects"). A new target
+reverses a running tween from its current value. EASE is `out`
+(default), `in`, `in-out`, `spring` or `linear`. `rary-node-enter-functions`
+gets the node IDs that a user action added: the first function that
+returns non-nil shows them, else they pop in.
+`rary-delete-functions` gets TYPE and ID before a node or an edge
+leaves the board. `rary-pointer-move-functions` gets the canvas pixel
+at each pointer move, while `rary-hover-functions` is not empty.
+
+The module functions of the effects are `rary-core-set-node-fx`,
+`rary-core-set-edge-fx`, `rary-core-set-focus`,
+`rary-core-set-node-highlight`, `rary-core-crossfade-start` and
+`rary-core-set-crossfade`. The functions of linking are
+`rary-core-set-edge-side` (the source side of an edge),
+`rary-core-edge-ends` (the anchors and sides of an edge between two
+nodes), `rary-core-set-link` (the edge in creation, its target, the
+ring, the dot and the dim) and `rary-core-set-flow-style`. The layout
+steps are `rary-core-layout-start`, `rary-core-layout-step` and
+`rary-core-layout-stop`.
 
 The node format is `live`. The node data has `:live-buffer` (the
 buffer name) and, when rary can make the buffer again, `:live-kind`
@@ -1110,15 +1354,33 @@ contract between Emacs Lisp and the module is in
   but no test sent keys.
 - Only GNU/Linux was tested. A prebuilt module exists only for
   GNU/Linux on x86_64.
-- At 1915 x 990 pixels, a frame of the film graph (118 cards, 154
+- At 1915 x 988 pixels, a frame of the film graph (118 cards, 154
   edges) takes 3.5 to 5.5 ms to draw in the module, and Emacs takes
   3.5 to 5 ms more to show the canvas (`canvas-refresh`). The camera
   moves and the dark theme run at 60 frames per second on the test
-  machine. A `rary-layout` of 150 nodes and 259 edges runs at 54 to
-  59 frames per second (median frame gap 16.8 to 17.2 ms): the first
-  frames, with many long crossing edges, take 19 to 25 ms to draw.
-  With 500 nodes, a layout step takes about 20 ms in Emacs Lisp, so
-  the animated layout runs at about 30 frames per second.
+  machine. A `rary-layout` of 150 or 500 nodes runs at the clock rate
+  (median frame gap 16.8 ms); some of the first frames, with many long
+  crossing edges, still come late on a loaded machine. 2000 nodes run
+  at about 36 frames per second and 5000 nodes at about 21: the draw
+  of all nodes and edges is the limit.
+- The edge mask uses up to 4 threads for a frame with long edges.
+- Each frame of a hover or enter transition draws the whole board, as
+  the other animations do. On the 500-card demo at 1915 x 988 pixels,
+  a hover transition ran at 40 to 58 frames per second with a machine
+  load of 2 to 3, the same band as the view animation of `+` and `-`.
+- The crossfade copy is a still picture: a pan during the 0.3 s of a
+  theme change moves only the new frame.
+- A node that a client faded with `rary-fade-node` (for example the
+  nodes out of a note graph neighborhood) leaves at full opacity.
+- Alt turns the snap off only when it is held at the press: Emacs gives
+  no modifier state for mouse movements.
+- The touchpad pan and pinch were tested with synthetic events only
+  (Xvfb has no touchpad).
+- A resize has no settle after the release: its snap converges during
+  the drag.
+- `rary-flow-style` is a global option: a buffer-local value works
+  after `rary-refresh-theme`. The pulse segment keeps the plain edge
+  width: it does not grow with the hover.
 
 ### Live nodes
 
@@ -1130,9 +1392,10 @@ contract between Emacs Lisp and the module is in
   edge does not move during the run.
 - A Babel node of an Org file finds its block again by position: an
   edit above the block in the file can move it.
-- The size of a line comes from one measure of the board font; a face
-  with a larger font (an Org heading) can need more room than the
-  node gives.
+- The snapshot uses the board font: a face with a larger font (an
+  Org heading) shows bold, not larger. A row with a glyph of a taller
+  font (an emoji, a CJK character) is taller, so the node shows fewer
+  rows; the end of the snapshot is never cut.
 - In top mode, the lines that start in invisible text are skipped; in
   tail mode, a line is counted before its invisible parts are removed.
 - A relative file name in the node data is relative to the board
@@ -1146,14 +1409,13 @@ contract between Emacs Lisp and the module is in
 - A note node shows the first 12 lines of the note without its
   keyword and property lines, not exactly the lines that fit.
 - org-roam aliases, `cite:` and `roam:` links are not edges.
-- A graph above `rary-org-animate-limit` notes gets the grid spiral,
-  not a force layout: the force layout of `rary-layout` compares all
-  pairs of nodes, so its cost grows with the square of the node count.
+- A graph above `rary-org-animate-limit` (500) notes gets the grid
+  spiral, not a force layout. The growth of the graph reads each note
+  file again for its node, so a large graph makes much garbage: 1000
+  notes grow at about 22 frames per second.
 - The agenda board reads the agenda files with `find-file-noselect`
   (only the safe local variables of the files run), as the Org
   agenda does. The note graph never visits the files.
-- When Org asks for a note after a state change, the buffer is saved
-  before you write the note: save it again after the note.
 - Board undo (`C-/` on the board) is off on an agenda board.
 
 ## Credits

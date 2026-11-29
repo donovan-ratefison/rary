@@ -28,7 +28,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Demos (`rary-demo`, `rary-text-demo`) and benchmarks.
 - Edge kind `flow`: dashes that move from the source to the target, in the context menu and in board files.
 - An animation clock for each board that runs only while the board is shown and has something to animate; the option `rary-animate` turns all animations off.
-- `rary-animate-view`: view moves with an ease-in-out motion; `f`, `0`, `+`, `-` and the keyboard navigation use it.
+- `rary-animate-view`: view moves with an ease-in-out motion, or the EASE function that it gets; `f`, `+`, `-` and the keyboard navigation use it.
 - `rary-fade-node`; new, pasted and duplicated nodes fade in.
 - Minimap (`m`, `rary-toggle-minimap`, option `rary-minimap`): a press centers the view, a drag moves it.
 - Auto layout (`L`, `rary-layout`): a force-directed layout without overlaps, animated, one undo step, stopped by any input.
@@ -68,13 +68,33 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A command node shows its state in the title: `[running]`, `[exit 0]`, `[failed, exit N]`.
 - Board files keep live nodes with their kind, but opening a board runs nothing: shells, commands and Babel nodes come back "not started", and a restart lists what will run and asks first.
 - `M-x rary-live-demo` and `make live-demo`.
-- `rary-org`: `M-x rary-org-graph` shows the Org notes of a directory (files, and headings with an ID) and the id: and file: links between them as a graph board. The scan reads the files as text, never runs their local variables, needs no org-roam and keeps its result per file until the file changes. The graph grows from the center up to 150 notes; a larger graph goes on a grid spiral (500 notes in about 2 seconds). Keys: `/` find, `v` neighbors only, `o` open, `N` new linked note, `g` read again with the positions kept. The board saves as a `.rary` file.
+- `rary-org`: `M-x rary-org-graph` shows the Org notes of a directory (files, and headings with an ID) and the id: and file: links between them as a graph board. The scan reads the files as text, never runs their local variables, needs no org-roam and keeps its result per file until the file changes. The graph grows from the center up to 500 notes (`rary-org-animate-limit`); a larger graph goes on a grid spiral. Keys: `/` find, `v` neighbors only, `o` open, `N` new linked note, `g` read again with the positions kept. The board saves as a `.rary` file.
 - `rary-org`: `M-x rary-org-agenda` shows the TODO headings of the agenda files as a kanban board, one column for each TODO keyword. A drag to another column calls `org-todo` and saves the file; `t` state, `,` priority, `RET` editor, `o` visit, `T` and `C` filters. It asks once before it adds IDs, else it makes a read-only board.
 - `M-x rary-org-demo` and `make org-demo`: example notes and tasks in a temporary directory.
 - `rary-text-view-functions`: a client can show a referenced source in its own way (title and text), with the live sync.
 - Three examples of rary as a framework in `examples/`: `rary-mindmap` (the outline of an Org buffer as a mind map), `rary-deps` (the `require` graph of the Elisp files of a directory, read with `read`) and `rary-flow` (a small flow editor that runs Emacs Lisp expressions after a confirmation), with `make example-mindmap`, `make example-deps`, `make example-flow` and ERT tests.
 - A project page in `site/index.html` and a GitHub Pages workflow that publishes it.
 - Keys held down, for games: `rary-key-tracking-start`, `rary-key-tracking-stop`, `rary-keys-down`, `rary-key-down-p` and `rary-key-tracking-p`, with a count of clients. Module functions `rary-core-key-tracking-start`, `rary-core-key-tracking-stop` and `rary-core-keys-down`: GLib emission hooks on the GTK key events of a pgtk Emacs, with no change to the keys that Emacs gets.
+
+- Visual feedback (`rary-fx.el`, loaded by `rary-mode`): card lift and port hint on hover, connections in focus after 0.25 s on a card (its edges stronger, its neighbors ringed, the rest faded), wider edge and link tint under the pointer, pop in of new nodes with a stagger for a paste, fade out of deleted nodes and their edges (undo during the fade is correct), an edge from the port that draws itself, a selection that grows in, and a crossfade on a theme change. Options `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations`.
+- Module effects: `rary-core-set-node-fx` (scale, alpha, lift, ring, port, grow, select, ghost), `rary-core-set-edge-fx` (width, mix, length, alpha), `rary-core-set-focus`, `rary-core-set-node-highlight`, `rary-core-crossfade-start` and `rary-core-set-crossfade`. A board without effects draws the same pixels as before.
+- Hooks `rary-node-enter-functions`, `rary-delete-functions` and `rary-pointer-move-functions`; the tween engine `rary-fx-tween` and `rary-fx-value`.
+- A fast pan glides on after the release and slows down with an exponential decay; any press, key or wheel stops it.
+- The wheel zoom glides in 0.15 seconds with the point under the pointer fixed, and fast notches add up into one moving target.
+- `C-` wheel zooms, `S-` wheel and a horizontal wheel pan, a touchpad two-finger scroll pans and a pinch zooms.
+- `z` and the node menu item "Zoom to node" move the view to the selected nodes; `Z` shows all nodes.
+- Smart guides and snapping during a node drag: edges and centers of the visible nodes, and equal gaps in a row or a column, with fading guides and gap markers. A resize snaps its right and bottom edges.
+- Options `rary-snap` and `rary-snap-grid`, face `rary-guide` for the guide color; Alt (Meta) at the press turns the snap off for one drag.
+- A dragged node moves into its snap in a few frames and settles into it after the release.
+- Magnetic linking: the end of a link drag snaps to the anchor of the final edge near a card that can take it (24 pixels, 80 ms), with a ring and a growing anchor dot; a card that cannot take it (the source, a duplicate) shows a dim; a release elsewhere sends the line back to its port in 150 ms.
+- Ports in the middle of the four sides of a selected or hovered card; the port of a card that is not selected can start an edge when its hint shows. A drag from a side that is not the facing side keeps it as `:from-side` in the edge data, saved in board files.
+- Ctrl at the release of a link drag on the background adds a node there and an edge to it (one undo step), and the node menu item "Link to a new node".
+- Edge kind `step`: a rounded orthogonal path that leaves and enters the cards at a right angle, in the Kind menu and in board files.
+- `rary-default-edge-kind` for the edges that the user adds.
+- `rary-flow-style` `pulse`: a short segment in the selection color goes along the `flow` edges; it costs the same as a plain arrow.
+- A double click on an edge or its label edits the label.
+- Module linking: `rary-core-set-edge-side`, `rary-core-edge-ends`, `rary-core-set-link`, `rary-core-set-flow-style`; the hit test finds an edge label box.
+- Module layout: `rary-core-layout-start`, `rary-core-layout-step` and `rary-core-layout-stop` (docs/module-api.md, "Layout"): the force layout of `rary-layout` in Rust, with a Barnes-Hut quadtree for the repulsion of far nodes.
 
 ### Changed
 
@@ -97,8 +117,20 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The README: a short GIF and an MP4 at the top, the features with screenshots, the one command install, a quick start, all reference sections in one order with a table of contents, a walkthrough of the API, and the merged known limits.
 - The last card of `make showcase` names `make live-demo`, `make org-demo` and `M-x rary-org-graph`.
 - `make check` also byte-compiles the examples.
+- `rary-layout` steps in the module when the module has the layout functions. Same spacing, same API, same undo step, same stop on input. A step takes 0.1 ms for 150 nodes, 0.5 ms for 500, 3.9 ms for 2000 and 13.6 ms for 5000. 500 nodes animate at the clock rate, 2000 nodes at about 35 frames per second. A step of 150 nodes makes 2.6 KB of garbage (11.4 KB before).
+- The edge mask walks its segments in bands of rows on up to 4 threads when a frame has long edges (the first frames of a layout). The pixels are the same.
+- CI: the GitHub actions are on their current major versions, which run on Node.js 24.
+- `0` zooms to 1 around the center of the view (it showed the world origin; `M-x rary-reset-view` still does).
+- The line of a link drag has the look of the final edge (a curve or a step path), not a curve that always leaves to the right.
+- `rary-link` (`l`) uses `rary-default-edge-kind`.
+- New, pasted and duplicated nodes, Paste text as node and the undo of a delete pop in with the enter effect (or fade in when `rary-fx` is nil).
+- `rary-core-set-nodes` keeps the effects of an ID that stays.
+- The README and the project page show the visual feedback, the guides and the magnetic linking in a new GIF, a new video and two images; the film of `make showcase` shows the card lift, the focus on the connections, a magnetic link and the flow pulse.
 
 ### Fixed
 
 - An animation that starts inside an animation frame no longer starts a second clock, so a frame is drawn once.
 - The Org conversion no longer removes the last done keyword from `org-todo-keywords-1` of an Org buffer (a `delete-dups` on a shared list): `org-todo` refused "DONE" after a node showed a heading of that buffer.
+- A long drag (longer than `echo-keystrokes`) no longer shows its mouse events ("down-mouse-1 drag-mouse-1") in the echo area: `rary-mouse-down` binds `echo-keystrokes` to 0.
+- A live node no longer cuts the end of its snapshot when a row has a glyph of a taller font (an emoji, a CJK character): the node drops the rows that the module cannot show.
+- On an agenda board, when Org takes a note of a state change (`org-log-done` set to `note`, or a state with `@`), the board saves the Org file after the note or its cancel, not before.
