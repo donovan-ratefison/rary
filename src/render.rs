@@ -2707,4 +2707,27 @@ mod tests {
         assert_eq!(clip_segment([-10.0, 20.0, 20.0, 20.0], [0.0, 0.0, 10.0, 10.0]), None);
         assert_eq!(clip_segment([1.0, 1.0, 2.0, 2.0], [0.0, 0.0, 10.0, 10.0]), Some([1.0, 1.0, 2.0, 2.0]));
     }
+
+    #[test]
+    fn edge_mask_follows_the_canvas_size() {
+        let mut s = Scene::default();
+        s.set_nodes(vec![node("a", 0.0, 0.0), node("b", 300.0, 0.0)]).unwrap();
+        s.set_edges(vec![edge("ab", "a", "b")]);
+        let view = View { x: -10.0, y: -10.5, zoom: 1.0 };
+        for (w, h) in [(420, 80), (500, 120), (420, 80)] {
+            let px = render(&mut s, w, h, view);
+            // The edge is on the pixel row 35 (the middle height of the nodes is at 35.5 pixels),
+            // in the edge color.
+            assert_eq!(px[(35 * w + 200) as usize], 0xff000000 | s.theme.edge, "{w}x{h}");
+            assert_eq!(s.mask.as_ref().unwrap().size(), (w, h));
+        }
+        // Dark theme: a colored card shows a dark tone, and not with the exact colors.
+        s.set_theme(Theme { background: 0x000000, fill: 0x0f0f0f, title: 0xffffff, text: 0xd9d9d9, ..Theme::default() });
+        s.put_node(Node { color: Some(0xdbeafe), ..node("a", 0.0, 0.0) });
+        let px = render(&mut s, 420, 80, view);
+        assert_eq!(px[50 * 420 + 60], 0xff000000 | tone::dark_card(0xdbeafe, 0x0f0f0f));
+        s.exact_colors = true;
+        let px = render(&mut s, 420, 80, view);
+        assert_eq!(px[50 * 420 + 60], 0xffdbeafe);
+    }
 }

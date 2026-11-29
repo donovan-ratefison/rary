@@ -107,7 +107,7 @@ Return a result line for case NAME."
 KEY is the key of the animation.  Return a result line for case NAME
 with the frames per second of the clock and the count of renders."
   (setq rary-film-bench--renders 0 rary-film-bench--times nil)
-  (let ((start (float-time)) (ticks 0))
+  (let ((start (float-time)) (ticks 0) (gc gc-elapsed) (gcs gcs-done))
     (advice-add 'rary-core-render :before #'rary-film-bench--count)
     (unwind-protect
         (progn
@@ -117,13 +117,17 @@ with the frames per second of the clock and the count of renders."
             (setq ticks (1+ ticks))))
       (advice-remove 'rary-core-render #'rary-film-bench--count))
     (let* ((total (- (float-time) start))
-           (gaps (sort (cl-mapcar (lambda (a b) (* 1000 (- a b)))
-                                  rary-film-bench--times (cdr rary-film-bench--times))
-                       #'<))
-           (n (length gaps)))
-      (format "%-10s clock fps=%5.1f renders=%d seconds=%.2f gap median=%.1f p90=%.1f max=%.1f ms"
+           (times (reverse rary-film-bench--times))
+           ;; Gaps between two renders in time order, in ms.
+           (order (cl-mapcar (lambda (a b) (* 1000 (- b a))) times (cdr times)))
+           (gaps (sort (copy-sequence order) #'<))
+           (n (length gaps))
+           (worst (car (last gaps))))
+      (format "%-10s clock fps=%5.1f renders=%d seconds=%.2f gap median=%.1f p90=%.1f max=%.1f ms (gap %d) gc=%d %.0f ms"
               name (/ rary-film-bench--renders total) rary-film-bench--renders total
-              (nth (/ n 2) gaps) (nth (/ (* n 9) 10) gaps) (car (last gaps))))))
+              (nth (/ n 2) gaps) (nth (/ (* n 9) 10) gaps) worst
+              (1+ (cl-position worst order))
+              (- gcs-done gcs) (* 1000 (- gc-elapsed gc))))))
 
 (defun rary-film-bench--zoom-cases (name)
   "Measure the zoom case of the film board in the current buffer.
@@ -138,19 +142,9 @@ NAME is the case name.  Return a list of result lines."
     (rary-set-view rx ry rz)
     (rary-redraw)
     (redisplay t)
+    ;; The clock run first: after the forced redisplays of the max run, the
+    ;; first frames of a clock run wait about 0.2 s.
     (list
-     (rary-film-bench--max
-      name frames
-      (lambda (i)
-        ;; Ease from the readable view to the fit view and back.
-        (let* ((u (rary--ease (let ((v (/ (* 2.0 i) (1- frames)))) (if (<= v 1) v (- 2 v)))))
-               (z (* rz (expt (/ fz rz) u)))
-               (sz (* z rary--scale))
-               (cx (+ (* (- 1 u) (+ rx (/ (rary--width) 2.0 s)))
-                      (* u (+ fx (/ (rary--width) 2.0 (* fz rary--scale))))))
-               (cy (+ (* (- 1 u) (+ ry (/ (rary--height) 2.0 s)))
-                      (* u (+ fy (/ (rary--height) 2.0 (* fz rary--scale)))))))
-          (rary--put-view (- cx (/ (rary--width) 2.0 sz)) (- cy (/ (rary--height) 2.0 sz)) z))))
      (rary-film-bench--clock
       name (lambda ()
              (rary-set-view rx ry rz)
@@ -164,7 +158,19 @@ NAME is the case name.  Return a list of result lines."
                         ((assoc 'view rary--anims) t)
                         (back nil)
                         (t (setq back t) (rary-animate-view rx ry rz 1.5) t))))))
-      'film-bench))))
+      'film-bench)
+     (rary-film-bench--max
+      name frames
+      (lambda (i)
+        ;; Ease from the readable view to the fit view and back.
+        (let* ((u (rary--ease (let ((v (/ (* 2.0 i) (1- frames)))) (if (<= v 1) v (- 2 v)))))
+               (z (* rz (expt (/ fz rz) u)))
+               (sz (* z rary--scale))
+               (cx (+ (* (- 1 u) (+ rx (/ (rary--width) 2.0 s)))
+                      (* u (+ fx (/ (rary--width) 2.0 (* fz rary--scale))))))
+               (cy (+ (* (- 1 u) (+ ry (/ (rary--height) 2.0 s)))
+                      (* u (+ fy (/ (rary--height) 2.0 (* fz rary--scale)))))))
+          (rary--put-view (- cx (/ (rary--width) 2.0 sz)) (- cy (/ (rary--height) 2.0 sz)) z)))))))
 
 (defun rary-film-bench--layout-cases (&optional dump)
   "Measure `rary-layout' on 150 nodes and 259 edges.  Return result lines.
@@ -180,9 +186,15 @@ DUMP-start.tsv and the positions at each step to DUMP-trace.txt."
     (push (format "layout     nodes=%d edges=%d" (length (rary-nodes)) (length (rary-edges))) lines)
     (when dump
       (rary-film-bench--dump (concat dump "-start.tsv")))
-    ;; Max: the layout steps in a loop.  The step is the Elisp part of the frame.
     (let ((positions (mapcar (lambda (n) (list (rary-node-id n) (rary-node-x n) (rary-node-y n)))
                              (rary-nodes))))
+      ;; The clock run first (see `rary-film-bench--zoom-cases').
+      (push (rary-film-bench--clock "layout" #'rary-layout 'layout) lines)
+      ;; Back to the start positions.
+      (let ((rary-inhibit-undo t))
+        (pcase-dolist (`(,id ,x ,y) positions)
+          (rary-move-node id x y)))
+      ;; Max: the layout steps in a loop.  The step is the Elisp part of the frame.
       (rary-layout)
       (let ((fn (cdr (assoc 'layout rary--anims))))
         (setq rary--anims nil)
@@ -202,12 +214,7 @@ DUMP-start.tsv and the positions at each step to DUMP-trace.txt."
           ;; One line for each step: X Y of each node, in the order of DUMP-start.tsv.
           (when dump
             (with-temp-file (concat dump "-trace.txt")
-              (insert (mapconcat #'identity (nreverse trace) "\n") "\n")))))
-      ;; Back to the start positions for the clock run.
-      (let ((rary-inhibit-undo t))
-        (pcase-dolist (`(,id ,x ,y) positions)
-          (rary-move-node id x y))))
-    (push (rary-film-bench--clock "layout" #'rary-layout 'layout) lines)
+              (insert (mapconcat #'identity (nreverse trace) "\n") "\n"))))))
     (nreverse lines)))
 
 (defun rary-film-bench--dump (file)
