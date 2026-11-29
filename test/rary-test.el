@@ -1001,6 +1001,125 @@ EVENTS is a list of (X . Y).  The last position is the release."
     ;; The kill of the board cancels the timer.
     (should-not (memq timer timer-list))))
 
+;; ERT tests below use `rary-core-hit' with a fixed answer: in batch,
+;; no frame draws, so the module has no popover map.
+
+(ert-deftest rary-test-decor ()
+  (rary-test--with-board
+    (let ((real (symbol-function 'rary-core-set-decor))
+          (items '((back rect (0 0 100 50 8) (#xff0000 1.0) 1.0 over)
+                   (back ellipse (50 50 20 10) (radial 50 50 20 #x000000 0.3 #x000000 0) 1 over)
+                   (back path (0 0 10 0 10 10) (linear 0 0 10 0 #x00ff00 1 #x0000ff 0.5) 0.5 over)
+                   (front line (0 -1e6 0 1e6 2) (#x3a3852 0.6) 1 over)
+                   (front rect (-1e6 -1e6 0 1e6 0) (#x808080 0.4) 1 saturation)))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-decor)
+                 (lambda (board v) (prog1 (funcall real board v) (push v sent)))))
+        (rary-set-decor items)
+        (should (equal rary--decor items))
+        (should (equal (car sent)
+                       [["back" "rect" [0 0 100 50 8] [#xff0000 1.0] 1.0 "over"]
+                        ["back" "ellipse" [50 50 20 10] ["radial" 50 50 20 #x000000 0.3 #x000000 0] 1 "over"]
+                        ["back" "path" [0 0 10 0 10 10] ["linear" 0 0 10 0 #x00ff00 1 #x0000ff 0.5] 0.5 "over"]
+                        ["front" "line" [0 -1e6 0 1e6 2] [#x3a3852 0.6] 1 "over"]
+                        ["front" "rect" [-1e6 -1e6 0 1e6 0] [#x808080 0.4] 1 "saturation"]]))
+        ;; A bad item changes nothing.  The module checks the numbers.
+        (setq sent nil)
+        (dolist (bad '((middle rect (0 0 1 1 0) (0 1) 1 over)
+                       (back square (0 0 1 1 0) (0 1) 1 over)
+                       (back rect (0 0 1 1 0) (0 1) 1 multiply)
+                       (back rect (0 0 1 1 0) nil 1 over)
+                       (back rect (0 0 1 1) (0 1) 1 over)
+                       (back rect (0 0 1 1 -2) (0 1) 1 over)
+                       (back path (0 0 1 1) (0 1) 1 over)
+                       (back ellipse (0 0 1 1.0e+NaN) (0 1) 1 over)
+                       (back rect (0 0 1 1 0) (0 1.5) 1 over)
+                       (back rect (0 0 1 1 0) (0 1) 1.2 over)
+                       (back rect (0 0 1 1 0) (radial 0 0 0 0 1 0 1) 1 over)
+                       (back rect (0 0 1 1 0) (conic 0 0 1 0 1 0 1) 1 over)
+                       (back rect (0 0 1 1 0) (linear 0 0 1 0 1 0) 1 over)
+                       (back rect (0 0 1 1 0) (0 1) 1)))
+          (should-error (rary-set-decor (list bad))))
+        (should-error (rary-set-decor [(back rect (0 0 1 1 0) (0 1) 1 over)]) :type 'wrong-type-argument)
+        (should-not sent)
+        (should (equal rary--decor items))
+        ;; `rary-clear' keeps it, nil removes it.
+        (rary-clear)
+        (should (equal rary--decor items))
+        (rary-set-decor nil)
+        (should (equal sent '([])))
+        (should-not rary--decor)))))
+
+(ert-deftest rary-test-popover ()
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (let ((real (symbol-function 'rary-core-set-popover))
+          (icon (expand-file-name "examples/assets/check.svg" rary--directory))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-popover)
+                 (lambda (board v) (prog1 (funcall real board v) (push v sent)))))
+        (should-not (rary-popover))
+        (should (eq (rary-show-popover "a" "Title" nil #xe8705e `((done . ,icon) (open . ,icon))) t))
+        (should (equal (car sent) `["a" "Title" "" #xe8705e [["done" ,icon] ["open" ,icon]]]))
+        (should (equal (rary-popover) "a"))
+        ;; A file that cannot be read gives nil, and the popover shows.
+        (should-not (rary-show-popover "a" "T" "S" #x000000 '((x . "/no/icon.svg"))))
+        (should (equal (rary-popover) "a"))
+        (setq sent nil)
+        (dolist (bad (list (list "" "T" "S" 0 nil) (list "a" 'T "S" 0 nil) (list "a" "T" "S" nil nil)
+                           (list "a" "T" "S" 0 '(("done" . "/x.svg"))) (list "a" "T" "S" 0 '((done . nil)))))
+          (should-error (apply #'rary-show-popover bad)))
+        (should-not sent)
+        (rary-hide-popover)
+        (rary-hide-popover)
+        (should (equal sent '(nil)))
+        (should-not (rary-popover))))
+    ;; The module answers ["popover" ID KEY]: KEY is a symbol, or nil outside the buttons.
+    (let ((answer ["popover" "a" "done"]))
+      (cl-letf (((symbol-function 'rary-core-hit) (lambda (&rest _) answer)))
+        (should (equal (rary-hit 10 10) '(popover "a" done)))
+        (should (eq (rary--pointer-at 10 10) 'hand))
+        (setq answer ["popover" "a" ""])
+        (should (equal (rary-hit 10 10) '(popover "a" nil)))
+        (should (eq (rary--pointer-at 10 10) 'arrow))))
+    ;; A selected image node has no port and no resize handle.
+    (rary-add-node :id "i" :x 200 :y 0 :w 100 :h 50 :kind 'image)
+    (rary-select '("i"))
+    (should (equal (rary-hit 300 25) '(node "i" body)))
+    (should (equal (rary-hit 299 49) '(node "i" body)))
+    (should (eq (rary--pointer-at 299 49) 'hand))))
+
+(ert-deftest rary-test-popover-click-and-hover ()
+  (rary-test--with-shown-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (rary-select '("a"))
+    (let ((answer ["popover" "a" "done"])
+          (s0 (rary-test--state))
+          clicks hovers)
+      (add-hook 'rary-popover-functions (lambda (id key) (push (list id key) clicks)) nil t)
+      (add-hook 'rary-hover-functions (lambda (hit &rest _) (push hit hovers)) nil t)
+      (cl-letf (((symbol-function 'rary-core-hit) (lambda (&rest _) answer)))
+        ;; A click on a button runs the hook and changes nothing else.
+        (rary-test--drag '((10 . 10) (10 . 10)))
+        (should (equal clicks '(("a" done))))
+        (should (equal (rary-selected-nodes) '("a")))
+        (should (equal (rary-view) '(0.0 0.0 1.0)))
+        (should (equal (rary-test--state) s0))
+        ;; A drag from a button and a click on the body do nothing.
+        (setq clicks nil)
+        (rary-test--drag '((10 . 10) (40 . 30) (60 . 30)))
+        (setq answer ["popover" "a" ""])
+        (rary-test--drag '((10 . 10) (10 . 10)))
+        (should-not clicks)
+        (should (equal (rary-view) '(0.0 0.0 1.0)))
+        (should (equal (rary-selected-nodes) '("a")))
+        ;; The hover gives the popover with its key.
+        (setq answer ["popover" "a" "open"])
+        (rary--hover-update 10 10)
+        (should (equal hovers '((popover "a" open))))
+        (should (equal (rary-hovered) '(popover "a" open)))
+        (rary--hover-update nil nil)))))
+
 (ert-deftest rary-test-run-animation ()
   (rary-test--with-shown-board
     (let ((frames 0)

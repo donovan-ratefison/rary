@@ -68,6 +68,8 @@
 (declare-function rary-core-set-node-image "rary-core" (board id file tint flip))
 (declare-function rary-core-set-backdrop "rary-core" (board rects))
 (declare-function rary-core-set-hud "rary-core" (board items))
+(declare-function rary-core-set-decor "rary-core" (board items))
+(declare-function rary-core-set-popover "rary-core" (board popover))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -185,13 +187,20 @@ a `user-error' to refuse the rename.")
 
 (defvar rary-hover-functions nil
   "Functions called with HIT, PX and PY when the element under the pointer changes.
-HIT is the new element as `rary-hit' returns it: (node ID PART) or
-\(edge ID).  HIT is nil for the background, the minimap and when the
+HIT is the new element as `rary-hit' returns it: (node ID PART),
+\(edge ID) or (popover ID KEY).  HIT is nil for the background, the minimap and when the
 pointer is not on the canvas.  A new PART of the same node is a
 change.  PX and PY are the canvas pixel of the pointer, or nil when
 the pointer is not on the canvas.  The functions run in the board
 buffer.  The board tracks the pointer only when this hook is not
 empty.  See `rary-hovered'.")
+
+(defvar rary-popover-functions nil
+  "Functions called with ID and KEY after a click on a popover button.
+ID is the node ID of the popover and KEY the symbol of the button.
+The click is a press and a release without a drag.  The functions
+run in the board buffer, in the undo step of the click.  See
+`rary-show-popover'.")
 
 (defvar rary-drop-functions nil
   "Functions called with the list of node IDs at the end of a node drag.
@@ -277,6 +286,8 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--minimap nil "Non-nil when the board shows the minimap.")
 (defvar-local rary--backdrop nil "Rectangles of `rary-set-backdrop'.")
 (defvar-local rary--hud nil "Texts of `rary-set-hud'.")
+(defvar-local rary--decor nil "Items of `rary-set-decor'.")
+(defvar-local rary--popover nil "Node ID of the popover, or nil.")
 (defvar-local rary--hovered nil "Element under the pointer.  See `rary-hovered'.")
 (defvar-local rary--hover-timer nil
   "Timer that checks the pointer while an element is hovered, or nil.")
@@ -775,7 +786,7 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
 
 (defun rary-clear ()
   "Remove all nodes and edges.  Empty the undo and redo stacks.
-Keep the backdrop and the HUD: they are not nodes."
+Keep the backdrop, the decor, the HUD and the popover: they are not nodes."
   (rary--check)
   (let ((edges (rary-edges))
         (nodes (rary-nodes)))
@@ -838,6 +849,104 @@ step and is not saved.  `rary-clear' keeps it."
                                       items)))
   (setq rary--hud items)
   (rary--schedule))
+
+;;; Public API: decor and popover
+
+(defun rary--decor-vector (item)
+  "Return the module vector of the decor ITEM, or signal an error.
+The module checks the numbers."
+  (pcase item
+    ((and `(,layer ,kind ,coords ,fill ,parallax ,op)
+          (guard (and (memq layer '(back front)) (memq kind '(rect ellipse path line))
+                      (proper-list-p coords) (consp fill) (proper-list-p fill)
+                      (memq op '(over saturation)))))
+     (vector (symbol-name layer) (symbol-name kind) (vconcat coords)
+             (vconcat (if (memq (car fill) '(linear radial))
+                          (cons (symbol-name (car fill)) (cdr fill))
+                        fill))
+             parallax (symbol-name op)))
+    (_ (error "Bad decor item, need (LAYER KIND COORDS FILL PARALLAX OP): %S" item))))
+
+(defun rary-set-decor (items)
+  "Draw the shapes ITEMS below the edges or above the nodes.
+ITEMS is a list of (LAYER KIND COORDS FILL PARALLAX OP).  The items
+draw in order.  They have no hit test and no selection.
+
+LAYER is `back' (above the backdrop, below the edges and the nodes)
+or `front' (above the nodes, below the popover, the HUD and the
+minimap).
+
+KIND and COORDS (a list of numbers, world units):
+- `rect': (X0 Y0 X1 Y1 R), R is the corner radius (0 for square).
+- `ellipse': (CX CY RX RY).
+- `path': (X0 Y0 X1 Y1 X2 Y2 ...), a closed polygon of 3 points or more.
+- `line': (X0 Y0 X1 Y1 WIDTH), WIDTH in logical pixels (the zoom does
+  not change it).
+
+FILL is (COLOR ALPHA), (linear X0 Y0 X1 Y1 COLOR0 ALPHA0 COLOR1
+ALPHA1) from the world point X0, Y0 to X1, Y1, or (radial CX CY R
+COLOR0 ALPHA0 COLOR1 ALPHA1) from the center to the radius R.  A
+color is an integer #xRRGGBB, an alpha a number from 0.0 to 1.0.
+
+PARALLAX is a number from 0.0 to 1.0.  At 1.0 the item follows the
+world.  At P the item moves (1 - P) * VIEW-X world units more in x, so
+it seems far: 0.5 moves at half the speed of the world in x.
+
+OP is `over' (a normal fill) or `saturation': the item gives its
+saturation to the pixels below it.  A gray item with OP `saturation'
+in the front layer makes a part of the scene gray.
+
+Nil removes the decor.  The decor is not an undo step and is not
+saved.  `rary-clear' keeps it."
+  (rary--check)
+  (cl-check-type items list)
+  (rary-core-set-decor rary--board (vconcat (mapcar #'rary--decor-vector items)))
+  (setq rary--decor items)
+  (rary--schedule))
+
+(defun rary-show-popover (id title subtitle accent buttons)
+  "Show a popover above node ID, or below it when there is no room above.
+The popover is a card with a bar in the color ACCENT (an integer
+#xRRGGBB), the bold TITLE, the SUBTITLE below it, and buttons at the
+right.  TITLE and SUBTITLE are strings or nil.  BUTTONS is a list of
+\(KEY . ICON-FILE): KEY is a symbol, ICON-FILE the absolute name of an
+SVG or PNG file, drawn in the text color of the theme.  The popover
+has a constant size on the screen.  When node ID does not exist, no
+popover shows.
+
+A click on a button runs `rary-popover-functions' with ID and KEY.
+`rary-hit' and `rary-hover-functions' give (popover ID KEY) on the
+popover, with KEY nil outside the buttons.  Show the popover from a
+function of `rary-hover-functions': it stays open while the pointer
+goes from the node to the popover.
+
+Return nil when an icon file cannot be read, else t."
+  (rary--check)
+  (unless (and (rary--id-p id) (string-or-null-p title) (string-or-null-p subtitle)
+               accent (rary--color-p accent) (proper-list-p buttons)
+               (cl-every (lambda (b) (and (consp b) (car b) (symbolp (car b)) (stringp (cdr b))))
+                         buttons))
+    (error "Bad popover, need ID TITLE SUBTITLE ACCENT ((KEY . ICON-FILE)...): %S"
+           (list id title subtitle accent buttons)))
+  (prog1 (rary-core-set-popover
+          rary--board
+          (vector id (or title "") (or subtitle "") accent
+                  (vconcat (mapcar (lambda (b) (vector (symbol-name (car b)) (cdr b))) buttons))))
+    (setq rary--popover id)
+    (rary--schedule)))
+
+(defun rary-hide-popover ()
+  "Remove the popover.  Do nothing when there is no popover."
+  (rary--check)
+  (when rary--popover
+    (rary-core-set-popover rary--board nil)
+    (setq rary--popover nil)
+    (rary--schedule)))
+
+(defun rary-popover ()
+  "Return the node ID of the popover, or nil."
+  (rary--check)
+  rary--popover)
 
 ;;; Public API: selection
 
@@ -965,14 +1074,19 @@ left.  The view moves with a short animation."
 
 (defun rary-hit (px py)
   "Return the top element at canvas pixel PX, PY, or nil.
-The result is (node ID PART) with PART `body', `port' or `resize', or
-\(edge ID).  The tolerance for edges is 6 pixels."
+The result is (node ID PART) with PART `body', `port' or `resize',
+\(edge ID), or (popover ID KEY) with KEY the symbol of the button, or
+nil outside the buttons.  The popover is on top of all.  A node of
+kind `image' has no port and no resize handle.  The tolerance for
+edges is 6 pixels."
   (rary--check)
   (let* ((w (rary-pixel-to-world px py))
          (hit (rary-core-hit rary--board (car w) (cdr w)
                              (/ 6.0 rary--zoom))))
     (cond ((null hit) nil)
           ((equal (aref hit 0) "edge") (list 'edge (aref hit 1)))
+          ((equal (aref hit 0) "popover")
+           (list 'popover (aref hit 1) (and (> (length (aref hit 2)) 0) (intern (aref hit 2)))))
           (t (list 'node (aref hit 1) (intern (aref hit 2)))))))
 
 (defun rary-node-fit-height (id)
@@ -1466,12 +1580,14 @@ For a drag event, use the end position."
 (defun rary--pointer-at (px py)
   "Return the mouse pointer shape for canvas pixel PX, PY.
 The resize handle gives `hdrag' (a left-right arrow), the minimap, a
-node (body, port, frame border, link) and an edge give `hand', and
-the background gives `arrow'.  Emacs has no diagonal or crosshair
+node (body, port, frame border, link), an edge and a popover button
+give `hand', and the background and the rest of the popover give
+`arrow'.  Emacs has no diagonal or crosshair
 shape for the `pointer' property, so the port shows a hand too."
   (let ((hit (rary-hit px py)))
     (cond ((rary--minimap-map px py) 'hand)
           ((eq (nth 2 hit) 'resize) 'hdrag)
+          ((equal hit (list 'popover (cadr hit) nil)) 'arrow)
           (hit 'hand)
           (t 'arrow))))
 
@@ -1500,6 +1616,7 @@ See `rary-mode'.  All model changes of the drag are one undo step."
            (single (and id (equal rary--selected-nodes (list id))))
            (map (rary--minimap-map (car start) (cdr start)))
            (mode (cond (map 'minimap)
+                       ((eq (car hit) 'popover) 'popover)
                        ((eq (event-basic-type event) 'mouse-2) 'pan)
                        ((eq (car hit) 'edge) 'edge)
                        ((null hit) (if shift 'frame 'pan))
@@ -1579,6 +1696,8 @@ See `rary-mode'.  All model changes of the drag are one undo step."
                    (when (and (eq (car to) 'node) (not (equal (cadr to) id))
                               (not (rary--edge-between id (cadr to))))
                      (rary-add-edge id (cadr to)))))
+          ('popover (when (and (nth 2 hit) (not (or moved double)))
+                      (run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
           ('pan (unless (or moved (eq (event-basic-type event) 'mouse-2))
                   (rary-select nil)))
           ('move (if moved
@@ -2134,6 +2253,7 @@ Mouse:
   Shift+drag the background to select the nodes in a frame.
 - Double click a node to activate it, or the background to add a node.
 - Click a selected node again to run `rary-node-click-functions'.
+- Click a button of the popover to run `rary-popover-functions'.
 - The right button opens the context menu of the node, the edge or the
   background under the pointer (`rary-context-menu').  On a node that
   is not selected, it selects only that node first.  The menu key and

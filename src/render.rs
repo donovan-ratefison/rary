@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
-use cairo::{Context, Format, ImageSurface, SurfacePattern};
+use cairo::{Context, Format, ImageSurface, Matrix, SurfacePattern};
 use pango::prelude::*;
 
-use crate::image::{self, NodeImage};
+use crate::image::{self, Image, NodeImage};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
@@ -140,6 +141,80 @@ pub struct HudItem {
     pub color: Option<u32>,
 }
 
+/// A color 0xRRGGBB and an opacity from 0 to 1.
+pub type Ink = (u32, f64);
+
+/// The shape of a decor item, in world units.
+#[derive(Clone, Debug)]
+pub enum Shape {
+    /// [X0 Y0 X1 Y1 R]: a rectangle with corners of radius R.
+    Rect([f64; 5]),
+    /// [CX CY RX RY]
+    Ellipse([f64; 4]),
+    /// A closed polygon [X0 Y0 X1 Y1 ...] of 3 points or more.
+    Path(Vec<f64>),
+    /// [X0 Y0 X1 Y1 WIDTH]: a line. WIDTH is in logical pixels.
+    Line([f64; 5]),
+}
+
+/// The fill of a decor item. The points are world points.
+#[derive(Clone, Debug)]
+pub enum Fill {
+    Solid(Ink),
+    /// From the first ink at (X0, Y0) to the second ink at (X1, Y1).
+    Linear([f64; 4], Ink, Ink),
+    /// From the first ink at the center (CX, CY) to the second ink at the radius R.
+    Radial([f64; 3], Ink, Ink),
+}
+
+/// A shape that is not a node: no hit test, no selection.
+#[derive(Clone, Debug)]
+pub struct Decor {
+    /// True: above the nodes. False: below the edges.
+    pub front: bool,
+    pub shape: Shape,
+    pub fill: Fill,
+    /// 1 follows the world. With P, the item moves VIEW-X * (1 - P) world units more in x.
+    pub parallax: f64,
+    /// True: the Cairo operator HSL saturation, else over.
+    pub saturation: bool,
+}
+
+impl Decor {
+    /// Bounding box [X0 Y0 X1 Y1] in world units, without the parallax.
+    /// PX is world units per logical pixel (for the line width).
+    fn bbox(&self, px: f64) -> [f64; 4] {
+        let span = |a: f64, b: f64, c: f64, d: f64, m: f64| [a.min(c) - m, b.min(d) - m, a.max(c) + m, b.max(d) + m];
+        match &self.shape {
+            Shape::Rect([x0, y0, x1, y1, _]) => span(*x0, *y0, *x1, *y1, 0.0),
+            Shape::Line([x0, y0, x1, y1, w]) => span(*x0, *y0, *x1, *y1, w * px / 2.0),
+            Shape::Ellipse([cx, cy, rx, ry]) => [cx - rx, cy - ry, cx + rx, cy + ry],
+            Shape::Path(p) => p.chunks_exact(2).fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, q| {
+                [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]
+            }),
+        }
+    }
+}
+
+/// A bubble above a node with a title, a subtitle and icon buttons.
+pub struct Popover {
+    pub node: String,
+    pub title: String,
+    pub subtitle: String,
+    /// Color of the bar at the left.
+    pub accent: u32,
+    /// Key and icon of each button. The icon is None when its file cannot be read.
+    pub buttons: Vec<(String, Option<Rc<Image>>)>,
+}
+
+/// The popover of the last frame in world units: the card with the space to the node,
+/// and the buttons. Each box is [X0 Y0 X1 Y1].
+struct PopoverMap {
+    node: String,
+    card: [f64; 4],
+    buttons: Vec<(String, [f64; 4])>,
+}
+
 #[derive(Clone, Copy)]
 pub struct View {
     pub x: f64,
@@ -198,6 +273,12 @@ pub struct Scene {
     pub backdrop: Vec<Backdrop>,
     /// Texts above the scene, below the minimap.
     pub hud: Vec<HudItem>,
+    /// Shapes below the edges and above the nodes, in order.
+    pub decor: Vec<Decor>,
+    /// Bubble above a node, below the HUD.
+    pub popover: Option<Popover>,
+    /// Popover of the last frame, None when it was not drawn.
+    popover_map: Option<PopoverMap>,
     theme: Theme,
     font: pango::FontDescription,
     bold: pango::FontDescription,
@@ -278,6 +359,23 @@ const MINIMAP_W: f64 = 200.0;
 const MINIMAP_H: f64 = 140.0;
 const MINIMAP_MARGIN: f64 = 12.0;
 const MINIMAP_PAD: f64 = 8.0;
+/// Popover, in logical pixels: corner radius, padding, space to the node, tip half width
+/// and height, accent bar width, largest text width, button side, gap and icon side.
+const POP_RADIUS: f64 = 10.0;
+const POP_PAD_X: f64 = 12.0;
+const POP_PAD_Y: f64 = 10.0;
+const POP_GAP: f64 = 10.0;
+const POP_TIP: f64 = 7.0;
+const POP_BAR: f64 = 4.0;
+const POP_TEXT_W: f64 = 320.0;
+const POP_BUTTON: f64 = 28.0;
+const POP_BUTTON_GAP: f64 = 6.0;
+const POP_ICON: f64 = 16.0;
+/// Halo below a selected image node: width and height as parts of the node width, and
+/// the opacity at its center.
+const GROUND_HALO_W: f64 = 1.3;
+const GROUND_HALO_H: f64 = 0.25;
+const GROUND_HALO_ALPHA: f64 = 0.55;
 /// Pixels per point at the Pango resolution (96 dpi).
 const PX_PER_PT: f64 = 96.0 / 72.0;
 /// Text zoom step. The text draws at a zoom of TEXT_STEP^k, the largest one that is not
@@ -552,6 +650,101 @@ fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+/// Adds an ellipse to the path, as 4 Bezier curves.
+fn ellipse(cr: &Context, cx: f64, cy: f64, rx: f64, ry: f64) {
+    const K: f64 = 0.552_284_749_830_793_4;
+    let (kx, ky) = (rx * K, ry * K);
+    cr.move_to(cx + rx, cy);
+    cr.curve_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+    cr.curve_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+    cr.curve_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+    cr.curve_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+    cr.close_path();
+}
+
+/// Moves the pixels of the box [X0 Y0 X1 Y1] (in pixels) to their gray by the part A: each
+/// channel goes to the luminance 0.3 R + 0.59 G + 0.11 B. This is the result of the Cairo
+/// operator HSL saturation with a gray source of opacity A, without the float path of pixman
+/// (about 40 ms for a full HD canvas).
+fn desaturate(cr: &Context, [x0, y0, x1, y1]: [i32; 4], a: f64) -> Result<(), cairo::Error> {
+    let target = cr.target();
+    target.flush();
+    let s = ImageSurface::try_from(target).map_err(|_| cairo::Error::SurfaceTypeMismatch)?;
+    let (w, h, stride) = (s.width(), s.height(), s.stride() as usize);
+    let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
+    if x0 >= x1 || y0 >= y1 {
+        return Ok(());
+    }
+    let data = unsafe { cairo::ffi::cairo_image_surface_get_data(s.to_raw_none()) };
+    if data.is_null() {
+        return Err(cairo::Error::NullPointer);
+    }
+    // ponytail: one thread, about 1.3 ms for 1 M pixels; split the rows on threads if it is too slow.
+    let k = (a * 256.0).round() as u32;
+    let j = 256 - k;
+    for y in y0..y1 {
+        // SAFETY: the data has H rows of STRIDE bytes, of W ARGB32 pixels. The surface was
+        // flushed, and Cairo does not use it in this loop.
+        let row = unsafe { std::slice::from_raw_parts_mut(data.add(y as usize * stride).cast::<u32>(), w as usize) };
+        for p in &mut row[x0 as usize..x1 as usize] {
+            let v = *p;
+            let (r, g, b) = ((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+            let lk = ((77 * r + 151 * g + 28 * b) >> 8) * k;
+            *p = (v & 0xff00_0000) | ((r * j + lk) >> 8) << 16 | ((g * j + lk) >> 8) << 8 | (b * j + lk) >> 8;
+        }
+    }
+    s.mark_dirty_rectangle(x0, y0, x1 - x0, y1 - y0);
+    Ok(())
+}
+
+/// Adds the two color stops INK0 (at 0) and INK1 (at 1) to the gradient G.
+fn stops(g: &cairo::Gradient, ink0: Ink, ink1: Ink) {
+    let f = |c: u32, s: u32| ((c >> s) & 0xff) as f64 / 255.0;
+    for (o, (c, a)) in [(0.0, ink0), (1.0, ink1)] {
+        g.add_color_stop_rgba(o, f(c, 16), f(c, 8), f(c, 0), a);
+    }
+}
+
+/// The part of the segment [X0 Y0 X1 Y1] in the box [L T R B] (Liang-Barsky), or None.
+fn clip_segment([ax, ay, bx, by]: [f64; 4], [l, t, r, b]: [f64; 4]) -> Option<[f64; 4]> {
+    let (dx, dy) = (bx - ax, by - ay);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, ax - l), (dx, r - ax), (-dy, ay - t), (dy, b - ay)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 <= t1).then_some([ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy])
+}
+
+/// Adds a rounded box [X Y W H] with corner radius R and a tip of half width T at x TX
+/// to the path. The tip points down from the bottom side when DOWN, else up from the top side.
+fn bubble(cr: &Context, [x, y, w, h]: [f64; 4], r: f64, tx: f64, t: f64, down: bool) {
+    let q = std::f64::consts::FRAC_PI_2;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -q, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, q);
+    if down {
+        cr.line_to(tx + t, y + h);
+        cr.line_to(tx, y + h + t);
+        cr.line_to(tx - t, y + h);
+    }
+    cr.arc(x + r, y + h - r, r, q, 2.0 * q);
+    cr.arc(x + r, y + r, r, 2.0 * q, 3.0 * q);
+    if !down {
+        cr.line_to(tx - t, y);
+        cr.line_to(tx, y - t);
+        cr.line_to(tx + t, y);
+    }
+    cr.close_path();
+}
+
 /// A soft shadow or glow around a rounded box. The halo of each box size is an image made
 /// once in nine parts: the four corners come from a small sprite (one for each corner radius),
 /// and the sides repeat its middle row and column. So a frame draws a halo with one copy and
@@ -757,6 +950,9 @@ impl Default for Scene {
             overlay_line: None,
             backdrop: Vec::new(),
             hud: Vec::new(),
+            decor: Vec::new(),
+            popover: None,
+            popover_map: None,
             theme,
             font,
             bold,
@@ -906,6 +1102,18 @@ impl Scene {
         inside(px, py, x, y, w, h).then(|| ((px - m.ox) / m.k, (py - m.oy) / m.k))
     }
 
+    /// The popover of the last frame at the world point X, Y as (NODE-ID, KEY), or None.
+    /// KEY is empty outside the buttons. The space between the card and the node is a part of the card.
+    pub fn popover_hit(&self, x: f64, y: f64) -> Option<(String, String)> {
+        let m = self.popover_map.as_ref()?;
+        let on = |[x0, y0, x1, y1]: [f64; 4]| x0 <= x && x <= x1 && y0 <= y && y <= y1;
+        if !on(m.card) {
+            return None;
+        }
+        let key = m.buttons.iter().find(|b| on(b.1)).map_or("", |b| &b.0);
+        Some((m.node.clone(), key.to_string()))
+    }
+
     /// Replaces all edges.
     pub fn set_edges(&mut self, edges: Vec<Edge>) {
         self.edges = edges;
@@ -1053,7 +1261,8 @@ impl Scene {
         for i in (0..self.slots.len()).rev() {
             let n = &self.slots[i].node;
             let (nx, ny, w, h) = (n.x, n.y, n.w, n.h);
-            if self.selected_nodes.contains(&n.id) {
+            // An image node has no port and no resize handle.
+            if n.kind != NodeKind::Image && self.selected_nodes.contains(&n.id) {
                 if ((x - nx - w).powi(2) + (y - ny - h / 2.0).powi(2)).sqrt() <= PORT_PX * px + tol {
                     return Some(("node", n.id.clone(), "port"));
                 }
@@ -1255,6 +1464,162 @@ impl Scene {
         Ok(())
     }
 
+    /// The decor items of the front layer (FRONT true) or of the back layer. WORLD is the world
+    /// matrix, VIS the visible world box [X0 Y0 X1 Y1], and PX is world units per logical pixel.
+    /// Rectangles and lines are cut to the view, so that very large ones stay in the
+    /// coordinate range of Cairo.
+    fn draw_decor(&self, cr: &Context, front: bool, world: Matrix, view: View, vis: [f64; 4], px: f64) -> Result<(), cairo::Error> {
+        for d in self.decor.iter().filter(|d| d.front == front) {
+            let dx = view.x * (1.0 - d.parallax);
+            let [x0, y0, x1, y1] = d.bbox(px);
+            if x1 + dx < vis[0] || x0 + dx > vis[2] || y1 < vis[1] || y0 > vis[3] {
+                continue;
+            }
+            // The visible box in the coordinates of the item, with a margin M.
+            let cut = |m: f64| [vis[0] - dx - m, vis[1] - m, vis[2] - dx + m, vis[3] + m];
+            // Fast path: a gray rectangle with the saturation operator.
+            if let (true, Shape::Rect([x0, y0, x1, y1, 0.0]), &Fill::Solid((c, a))) = (d.saturation, &d.shape, &d.fill) {
+                if c >> 16 == (c >> 8) & 0xff && c >> 16 == c & 0xff {
+                    let to_px = |v: f64, o: f64, lo: f64, hi: f64| ((v.clamp(lo, hi) - o) * view.zoom).round() as i32;
+                    let (px0, px1) = (to_px(x0.min(*x1) + dx, view.x, vis[0], vis[2]), to_px(x0.max(*x1) + dx, view.x, vis[0], vis[2]));
+                    let (py0, py1) = (to_px(y0.min(*y1), view.y, vis[1], vis[3]), to_px(y0.max(*y1), view.y, vis[1], vis[3]));
+                    desaturate(cr, [px0, py0, px1, py1], a)?;
+                    continue;
+                }
+            }
+            cr.set_matrix(world);
+            cr.translate(dx, 0.0);
+            match &d.shape {
+                Shape::Rect([x0, y0, x1, y1, r]) => {
+                    let [l, t, rr, b] = cut(r + px);
+                    let (x0, x1) = (x0.min(*x1).max(l), x0.max(*x1).min(rr));
+                    let (y0, y1) = (y0.min(*y1).max(t), y0.max(*y1).min(b));
+                    if *r > 0.0 {
+                        rounded(cr, x0, y0, x1 - x0, y1 - y0, *r);
+                    } else {
+                        cr.rectangle(x0, y0, x1 - x0, y1 - y0);
+                    }
+                }
+                Shape::Ellipse([cx, cy, rx, ry]) => ellipse(cr, *cx, *cy, *rx, *ry),
+                Shape::Path(p) => {
+                    cr.move_to(p[0], p[1]);
+                    for q in p[2..].chunks_exact(2) {
+                        cr.line_to(q[0], q[1]);
+                    }
+                    cr.close_path();
+                }
+                Shape::Line([ax, ay, bx, by, w]) => {
+                    let Some([ax, ay, bx, by]) = clip_segment([*ax, *ay, *bx, *by], cut(w * px)) else { continue };
+                    cr.move_to(ax, ay);
+                    cr.line_to(bx, by);
+                    cr.set_line_width(w * px);
+                }
+            }
+            match d.fill {
+                Fill::Solid((c, a)) => rgba(cr, c, a),
+                Fill::Linear([x0, y0, x1, y1], i0, i1) => {
+                    let g = cairo::LinearGradient::new(x0, y0, x1, y1);
+                    stops(&g, i0, i1);
+                    cr.set_source(&g)?;
+                }
+                Fill::Radial([cx, cy, r], i0, i1) => {
+                    let g = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, r);
+                    stops(&g, i0, i1);
+                    cr.set_source(&g)?;
+                }
+            }
+            if d.saturation {
+                cr.set_operator(cairo::Operator::HslSaturation);
+            }
+            if matches!(d.shape, Shape::Line(_)) {
+                cr.stroke()?;
+            } else {
+                cr.fill()?;
+            }
+            cr.set_operator(cairo::Operator::Over);
+        }
+        cr.set_matrix(world);
+        Ok(())
+    }
+
+    /// The popover in pixel coordinates (identity matrix), and its map for the hit test.
+    /// No popover when its node is unknown or not in the view.
+    fn draw_popover(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        self.popover_map = None;
+        let (s, z, t) = (self.pixel_scale, view.zoom, self.theme.clone());
+        let Some(p) = &self.popover else { return Ok(()) };
+        let Some(n) = self.node(&p.node) else { return Ok(()) };
+        let (nx0, ny0) = ((n.x - view.x) * z, (n.y - view.y) * z);
+        let (nx1, ny1) = (nx0 + n.w * z, ny0 + n.h * z);
+        if nx1 < 0.0 || nx0 > width || ny1 < 0.0 || ny0 > height {
+            return Ok(());
+        }
+        // ponytail: two new layouts for each frame (some microseconds), like the HUD.
+        let line = |font: &pango::FontDescription, text: &str| {
+            let l = new_layout(&self.pango, font, POP_TEXT_W);
+            l.set_ellipsize(pango::EllipsizeMode::End);
+            l.set_single_paragraph_mode(true);
+            l.set_text(text);
+            let size = if text.is_empty() { (0.0, 0.0) } else { (units(l.size().0), units(l.size().1)) };
+            (l, size)
+        };
+        let ((title, (tw, th)), (sub, (sw, sh))) = (line(&self.bold, &p.title), line(&self.font, &p.subtitle));
+        let sub_y = if th > 0.0 { th + 2.0 } else { 0.0 };
+        let text_h = if sh > 0.0 { sub_y + sh } else { th };
+        // Sizes in logical pixels.
+        let nb = p.buttons.len() as f64;
+        let buttons_w = if nb > 0.0 { nb * POP_BUTTON + (nb - 1.0) * POP_BUTTON_GAP + 16.0 } else { 0.0 };
+        let text_x = POP_PAD_X + POP_BAR + 8.0;
+        let (w, h) = ((text_x + tw.max(sw) + buttons_w + POP_PAD_X) * s, (text_h.max(if nb > 0.0 { POP_BUTTON } else { 0.0 }) + 2.0 * POP_PAD_Y) * s);
+        let (w, h) = (w.round(), h.round());
+        // Centered on the node and in the canvas, above the node, or below it when there is no room above.
+        let (cx, m, gap) = ((nx0 + nx1) / 2.0, 8.0 * s, POP_GAP * s);
+        let x = if width - w > 2.0 * m { (cx - w / 2.0).clamp(m, width - m - w) } else { cx - w / 2.0 }.round();
+        let down = ny0 - gap - h >= 0.0;
+        let y = if down { ny0 - gap - h } else { ny1 + gap }.round();
+        let (node, accent) = (p.node.clone(), p.accent);
+        let buttons: Vec<_> = p.buttons.iter().map(|(k, i)| (k.clone(), i.clone())).collect();
+        let frame = self.frame;
+        self.halo((POP_RADIUS * s).round(), false)?.draw(cr, [x, y, x + w, y + h], frame)?;
+        let (r, tip, lw) = (POP_RADIUS * s, POP_TIP * s, s.round().max(1.0));
+        let tx = cx.clamp(x + r + tip, x + w - r - tip);
+        bubble(cr, [x + lw / 2.0, y + lw / 2.0, w - lw, h - lw], r, tx, tip, down);
+        rgb(cr, t.fill);
+        cr.fill_preserve()?;
+        rgba(cr, t.border, 0.6);
+        cr.set_line_width(lw);
+        cr.stroke()?;
+        rounded(cr, x + POP_PAD_X * s, y + POP_PAD_Y * s, POP_BAR * s, h - 2.0 * POP_PAD_Y * s, POP_BAR * s / 2.0);
+        rgb(cr, accent);
+        cr.fill()?;
+        let ty = y + (h - text_h * s) / 2.0;
+        for (l, ly, c) in [(&title, 0.0, t.title), (&sub, sub_y, t.text)] {
+            cr.set_matrix(Matrix::new(s, 0.0, 0.0, s, x + text_x * s, ty + ly * s));
+            cr.move_to(0.0, 0.0);
+            rgb(cr, c);
+            pangocairo::functions::show_layout(cr, l);
+        }
+        cr.identity_matrix();
+        let world = |[x0, y0, x1, y1]: [f64; 4]| [x0 / z + view.x, y0 / z + view.y, x1 / z + view.x, y1 / z + view.y];
+        let (bs, by) = (POP_BUTTON * s, (y + (h - POP_BUTTON * s) / 2.0).round());
+        let mut map = Vec::with_capacity(buttons.len());
+        for (i, (key, icon)) in buttons.into_iter().enumerate() {
+            let bx = (x + w - (POP_PAD_X + buttons_w - 16.0 - i as f64 * (POP_BUTTON + POP_BUTTON_GAP)) * s).round();
+            rounded(cr, bx, by, bs, bs, 6.0 * s);
+            rgb(cr, mix(t.fill, t.title, 0.07));
+            cr.fill()?;
+            if let Some(image) = icon {
+                let o = ((POP_BUTTON - POP_ICON) / 2.0 * s).round();
+                image::draw(cr, &NodeImage { image, tint: Some(t.text), flip: false }, [bx + o, by + o, bs - 2.0 * o, bs - 2.0 * o])?;
+            }
+            map.push((key, world([bx, by, bx + bs, by + bs])));
+        }
+        // The card and the space to the node: the pointer goes from the node to the card on the popover.
+        let card = if down { [x, y, x + w, ny0] } else { [x, ny1, x + w, y + h] };
+        self.popover_map = Some(PopoverMap { node, card: world(card), buttons: map });
+        Ok(())
+    }
+
     /// The look of an image node without an image: a dashed rounded box in the edge color
     /// with a "?" in the middle. X0 Y0 X1 Y1 are on pixel edges, R is the corner radius, and
     /// PX is world units per logical pixel. CR has the world matrix.
@@ -1380,6 +1745,8 @@ impl Scene {
         let font_px = self.font_px() / px;
         let draw_text = font_px >= MIN_TEXT_PX;
         let draw_bars = !draw_text && font_px >= MIN_BAR_PX;
+        let vis = [vx0, vy0, vx1, vy1];
+        self.draw_decor(cr, false, world, view, vis, px)?;
 
         // Edges: one stroke and one fill for each group (selected, dash style) of opaque
         // edges, then one for each faded edge.
@@ -1460,8 +1827,8 @@ impl Scene {
             let [bx0, by0, bx1, by1] = match kind {
                 NodeKind::Frame => [x, y - 4.0 * PAD, x + w, y + h],
                 NodeKind::Image => {
-                    let half = w.max(IMAGE_LABEL_W) / 2.0 + 6.0;
-                    let bottom = y + h + IMAGE_LABEL_GAP_PX * px + 3.0 * self.font_px() + 4.0;
+                    let half = (w.max(IMAGE_LABEL_W) / 2.0 + 6.0).max(GROUND_HALO_W * w / 2.0);
+                    let bottom = y + h + (IMAGE_LABEL_GAP_PX * px + 3.0 * self.font_px() + 4.0).max(GROUND_HALO_H * w / 2.0);
                     [x.min(x + w / 2.0 - half), y, (x + w).max(x + w / 2.0 + half), bottom]
                 }
                 _ => [x, y, x + w, y + h],
@@ -1500,11 +1867,13 @@ impl Scene {
             }
             // The shadow and the glow draw in pixels. Skip the shadow of a card that is small on screen.
             let shadow = kind == NodeKind::Card && r >= 4.0 * px;
-            if selected || shadow {
+            // A selected image node has a halo on the ground in place of the glow and the border.
+            let tools = selected && kind != NodeKind::Image;
+            if tools || shadow {
                 let to_px = |v: f64, o: f64| ((v - o) * z).round();
                 let b = [to_px(x0, view.x), to_px(y0, view.y), to_px(x1, view.x), to_px(y1, view.y)];
                 cr.identity_matrix();
-                if selected {
+                if tools {
                     self.halo((r * z).round(), true)?.draw(cr, b, frame)?;
                 }
                 if shadow {
@@ -1514,7 +1883,7 @@ impl Scene {
             }
             if kind == NodeKind::Card {
                 card(cr, [x0, y0, x1, y1], r, bw, fill, border)?;
-            } else if kind == NodeKind::Frame || selected {
+            } else if kind == NodeKind::Frame || tools {
                 // The border is on pixel centers.
                 rounded(cr, x0 + bw / 2.0, y0 + bw / 2.0, x1 - x0 - bw, y1 - y0 - bw, (r - bw / 2.0).max(0.0));
                 if kind == NodeKind::Frame {
@@ -1527,6 +1896,16 @@ impl Scene {
             }
 
             if kind == NodeKind::Image {
+                if selected && w > 0.0 {
+                    let (cx, cy, rx, ry) = (x + w / 2.0, y + h, GROUND_HALO_W * w / 2.0, GROUND_HALO_H * w / 2.0);
+                    let g = cairo::RadialGradient::new(0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+                    stops(&g, (t.selection, GROUND_HALO_ALPHA), (t.selection, 0.0));
+                    // The pattern matrix goes from the world to the unit circle of the gradient.
+                    g.set_matrix(Matrix::new(1.0 / rx, 0.0, 0.0, 1.0 / ry, -cx / rx, -cy / ry));
+                    ellipse(cr, cx, cy, rx, ry);
+                    cr.set_source(&g)?;
+                    cr.fill()?;
+                }
                 match &self.slots[i].image {
                     Some(img) => {
                         let to_px = |v: f64, o: f64| ((v - o) * z).round();
@@ -1602,7 +1981,7 @@ impl Scene {
                 }
             }
 
-            if selected {
+            if tools {
                 // Port: a disc with a ring in the background color.
                 let (cx, cy) = (x + w, y + h / 2.0);
                 rgb(cr, t.background);
@@ -1629,6 +2008,7 @@ impl Scene {
             }
         }
 
+        self.draw_decor(cr, true, world, view, vis, px)?;
         if let Some([x, y, w, h]) = self.overlay_rect {
             cr.rectangle(x, y, w, h);
             rgba(cr, t.selection, 0.08);
@@ -1649,6 +2029,7 @@ impl Scene {
             cr.fill()?;
         }
         cr.identity_matrix();
+        self.draw_popover(cr, width, height, view)?;
         self.draw_hud(cr, width, height)?;
         if self.minimap {
             self.draw_minimap(cr, width, height, view)?;
@@ -2137,5 +2518,150 @@ mod tests {
         // Its glow still draws: left of the card at x = 40 pixels, below the round corner.
         assert_ne!(big[500 * 200 + 37], 0xfff6f7f9);
         assert_eq!(big[500 * 200 + 20], 0xfff6f7f9);
+    }
+
+    /// A plain white scene with DECOR, drawn at VIEW on 400 x 100 pixels.
+    fn decor_px(decor: Vec<Decor>, view: View) -> Vec<u32> {
+        let backdrop = vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: 0xffffff, bottom: 0xffffff }];
+        render(&mut Scene { backdrop, decor, ..Scene::default() }, 400, 100, view)
+    }
+
+    fn item(shape: Shape, fill: Fill) -> Decor {
+        Decor { front: false, shape, fill, parallax: 1.0, saturation: false }
+    }
+
+    /// True when the RGB channels of P and C differ by TOL or less.
+    fn near(p: u32, c: u32, tol: i32) -> bool {
+        (0..3).all(|k| (((p >> (8 * k)) & 0xff) as i32 - ((c >> (8 * k)) & 0xff) as i32).abs() <= tol)
+    }
+
+    #[test]
+    fn decor_shapes_and_fills() {
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let px = decor_px(
+            vec![
+                item(Shape::Rect([10.0, 10.0, 90.0, 90.0, 20.0]), Fill::Solid((0xff0000, 1.0))),
+                item(Shape::Ellipse([150.0, 50.0, 40.0, 20.0]), Fill::Solid((0x0000ff, 1.0))),
+                item(Shape::Rect([200.0, 0.0, 300.0, 100.0, 0.0]), Fill::Linear([200.0, 0.0, 300.0, 0.0], (0xff0000, 1.0), (0x0000ff, 1.0))),
+                item(Shape::Rect([300.0, 0.0, 400.0, 100.0, 0.0]), Fill::Radial([350.0, 50.0, 50.0], (0x00ff00, 1.0), (0xffffff, 0.0))),
+                item(Shape::Path(vec![300.0, 0.0, 310.0, 0.0, 300.0, 10.0]), Fill::Solid((0x000000, 0.5))),
+            ],
+            v,
+        );
+        let at = |x: usize, y: usize| px[y * 400 + x];
+        // The rounded rectangle: the middle and the middle of a side, not the corner.
+        assert_eq!(at(50, 50), 0xffff0000);
+        assert_eq!(at(50, 11), 0xffff0000);
+        assert_eq!(at(11, 11), 0xffffffff);
+        // The ellipse: 40 wide and 20 high around (150, 50).
+        assert_eq!(at(150, 50), 0xff0000ff);
+        assert_eq!(at(185, 50), 0xff0000ff);
+        assert_eq!(at(150, 25), 0xffffffff);
+        assert_eq!(at(150, 75), 0xffffffff);
+        // The linear gradient goes from red to blue along x, the radial one is green at its center.
+        assert!(near(at(201, 50), 0xff0000, 8), "{:x}", at(201, 50));
+        assert!(near(at(298, 50), 0x0000ff, 8), "{:x}", at(298, 50));
+        assert!(near(at(250, 50), mix(0xff0000, 0x0000ff, 0.5), 4), "{:x}", at(250, 50));
+        assert!(near(at(350, 50), 0x00ff00, 8), "{:x}", at(350, 50));
+        assert_eq!(at(399, 0), 0xffffffff);
+        // The path: a triangle at 50 % black on the corner of the radial fill.
+        assert!(near(at(301, 1), 0x7f7f7f, 2), "{:x}", at(301, 1));
+    }
+
+    #[test]
+    fn decor_line_parallax_layers_and_saturation() {
+        // A line keeps its width in logical pixels, also when it is very long.
+        let line = item(Shape::Line([20.0, -1e7, 20.0, 1e7, 4.0]), Fill::Solid((0x000000, 1.0)));
+        let px = decor_px(vec![line.clone()], View { x: 0.0, y: 0.0, zoom: 8.0 });
+        assert_eq!(px[50 * 400 + 160], 0xff000000);
+        assert_eq!(px[50 * 400 + 155], 0xffffffff);
+        // Parallax: at view x = -100, an item at x 0 moves 50 units with 0.5, 100 units with 0.
+        let block = |parallax: f64| Decor { parallax, ..item(Shape::Rect([0.0, 0.0, 10.0, 10.0, 0.0]), Fill::Solid((0xff0000, 1.0))) };
+        let view = View { x: -100.0, y: 0.0, zoom: 1.0 };
+        let red = |px: &[u32]| (0..400).filter(|&x| px[5 * 400 + x] == 0xffff0000).collect::<Vec<_>>();
+        assert_eq!(red(&decor_px(vec![block(1.0)], view)), (100..110).collect::<Vec<_>>());
+        assert_eq!(red(&decor_px(vec![block(0.5)], view)), (50..60).collect::<Vec<_>>());
+        assert_eq!(red(&decor_px(vec![block(0.0)], view)), (0..10).collect::<Vec<_>>());
+        // The parallax moves the culling box too: the item at 0.0 shows at a far view.
+        assert_eq!(red(&decor_px(vec![block(0.0)], View { x: 5000.0, ..view })), (0..10).collect::<Vec<_>>());
+        // Back is below the nodes, front is above them. Saturation makes the colors gray.
+        let mut s = Scene::default();
+        s.put_node(Node { color: Some(0x00aa00), ..node("a", 0.0, 0.0) });
+        let cover = |front: bool, saturation: bool, c: u32| Decor {
+            front,
+            saturation,
+            ..item(Shape::Rect([-10.0, -10.0, 400.0, 100.0, 0.0]), Fill::Solid((c, 1.0)))
+        };
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        s.decor = vec![cover(false, false, 0xff0000)];
+        let px = render(&mut s, 200, 100, v);
+        assert_eq!((px[25 * 200 + 50], px[80 * 200 + 150]), (0xff00aa00, 0xffff0000));
+        s.decor.push(cover(true, false, 0x0000ff));
+        assert_eq!(render(&mut s, 200, 100, v)[25 * 200 + 50], 0xff0000ff);
+        s.decor = vec![cover(false, false, 0xff0000), cover(true, true, 0x808080)];
+        let px = render(&mut s, 200, 100, v);
+        for p in [px[25 * 200 + 50], px[80 * 200 + 150]] {
+            let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+            assert!(r == g && g == b && r > 0, "{p:x}");
+        }
+        // The fast path of a gray rectangle gives the colors of the Cairo operator (here
+        // on a rounded rectangle) at 40 %.
+        let part = |r: f64| Decor { shape: Shape::Rect([-10.0, -10.0, 400.0, 100.0, r]), fill: Fill::Solid((0x808080, 0.4)), ..cover(true, true, 0) };
+        s.decor = vec![cover(false, false, 0xff0000), part(0.0)];
+        let fast = render(&mut s, 200, 100, v);
+        s.decor = vec![cover(false, false, 0xff0000), part(0.5)];
+        let slow = render(&mut s, 200, 100, v);
+        for i in [25 * 200 + 50, 80 * 200 + 150] {
+            assert!(near(fast[i], slow[i], 2) && fast[i] != px[i], "{:x} {:x}", fast[i], slow[i]);
+        }
+    }
+
+    #[test]
+    fn popover_draws_and_hits() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 100.0, 200.0));
+        s.put_node(node("b", 400.0, 200.0));
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let plain = render(&mut s, 600, 400, v);
+        let buttons = ["done", "later", "open"].map(|k| (k.to_string(), None)).into();
+        s.popover = Some(Popover { node: "a".into(), title: "Migration".into(), subtitle: "10:00-12:00".into(), accent: 0xe8705e, buttons });
+        let px = render(&mut s, 600, 400, v);
+        let map = s.popover_map.as_ref().unwrap();
+        let [x0, y0, x1, y1] = map.card;
+        // Above the node, centered on it, the space to the node included.
+        assert!(y1 == 200.0 && y0 < 200.0 - POP_GAP - 40.0, "{:?}", map.card);
+        assert!(((x0 + x1) / 2.0 - 150.0).abs() <= 1.0, "{:?}", map.card);
+        assert_ne!(px[(y0 as usize + 10) * 600 + 150], plain[(y0 as usize + 10) * 600 + 150]);
+        // A button gives its key, the rest of the card an empty key.
+        assert_eq!(map.buttons.len(), 3);
+        let [bx0, by0, bx1, by1] = map.buttons[1].1;
+        assert_eq!(bx1 - bx0, POP_BUTTON);
+        assert_eq!(s.popover_hit((bx0 + bx1) / 2.0, (by0 + by1) / 2.0), Some(("a".into(), "later".into())));
+        assert_eq!(s.popover_hit(x0 + 5.0, y1 - 2.0), Some(("a".into(), "".into())));
+        assert_eq!(s.popover_hit(150.0, 225.0), None);
+        assert_eq!(s.popover_hit(x0 - 1.0, y0 + 5.0), None);
+        // No room above: below the node.
+        s.move_node("a", 100.0, 10.0);
+        render(&mut s, 600, 400, v);
+        let [_, y0, _, _] = s.popover_map.as_ref().unwrap().card;
+        assert_eq!(y0, 60.0);
+        assert!(s.popover_hit(150.0, 60.0 + POP_GAP + 5.0).is_some());
+        // An unknown node: no popover, no hit.
+        s.popover.as_mut().unwrap().node = "zz".into();
+        assert_eq!(render(&mut s, 600, 400, v), {
+            s.move_node("a", 100.0, 10.0);
+            let mut t = Scene::default();
+            t.put_node(node("a", 100.0, 10.0));
+            t.put_node(node("b", 400.0, 200.0));
+            render(&mut t, 600, 400, v)
+        });
+        assert_eq!(s.popover_hit(150.0, 70.0), None);
+    }
+
+    #[test]
+    fn clip_segment_cuts_to_the_box() {
+        assert_eq!(clip_segment([-10.0, 5.0, 20.0, 5.0], [0.0, 0.0, 10.0, 10.0]), Some([0.0, 5.0, 10.0, 5.0]));
+        assert_eq!(clip_segment([-10.0, 20.0, 20.0, 20.0], [0.0, 0.0, 10.0, 10.0]), None);
+        assert_eq!(clip_segment([1.0, 1.0, 2.0, 2.0], [0.0, 0.0, 10.0, 10.0]), Some([1.0, 1.0, 2.0, 2.0]));
     }
 }

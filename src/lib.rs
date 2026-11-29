@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use emacs::{defun, Env, Error, Result, Value, Vector};
-use render::{Backdrop, Edge, EdgeKind, HudItem, Node, NodeKind, Scene, Theme, View};
+use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -115,6 +115,95 @@ fn hud_item(v: Vector<'_>) -> Result<HudItem> {
     }
     let color = v.get::<Option<Value>>(5)?.map(color).transpose()?;
     Ok(HudItem { text: v.get(0)?, fx, py, align, size, color })
+}
+
+/// COLOR and ALPHA (0 to 1) of a decor fill.
+fn ink(c: Value<'_>, a: Value<'_>) -> Result<Ink> {
+    let a = num(a)?;
+    if !(0.0..=1.0).contains(&a) {
+        return Err(Error::msg(format!("Bad decor alpha {a}")));
+    }
+    Ok((color(c)?, a))
+}
+
+/// The numbers of V from index FROM, all finite.
+fn finite(v: Vector<'_>, from: usize, what: &str) -> Result<Vec<f64>> {
+    let c = (from..v.len()).map(|i| num(v.get(i)?)).collect::<Result<Vec<_>>>()?;
+    if !c.iter().all(|x| x.is_finite()) {
+        return Err(Error::msg(format!("Bad {what} {c:?}")));
+    }
+    Ok(c)
+}
+
+/// [COLOR ALPHA], ["linear" X0 Y0 X1 Y1 COLOR0 ALPHA0 COLOR1 ALPHA1] or
+/// ["radial" CX CY R COLOR0 ALPHA0 COLOR1 ALPHA1].
+fn fill(v: Vector<'_>) -> Result<Fill> {
+    let kind = v.get::<Value>(0)?.into_rust::<String>().ok();
+    let (n, at) = match kind.as_deref() {
+        None => return Ok(Fill::Solid(ink(sized(v, 2, "Decor fill")?.get(0)?, v.get(1)?)?)),
+        Some("linear") => (4, 5),
+        Some("radial") => (3, 4),
+        Some(k) => return Err(Error::msg(format!("Bad decor gradient {k}"))),
+    };
+    let v = sized(v, at + 4, "Decor gradient")?;
+    let p = finite(v, 1, "decor gradient")?;
+    let (i0, i1) = (ink(v.get(at)?, v.get(at + 1)?)?, ink(v.get(at + 2)?, v.get(at + 3)?)?);
+    match n {
+        4 => Ok(Fill::Linear([p[0], p[1], p[2], p[3]], i0, i1)),
+        _ if p[2] > 0.0 => Ok(Fill::Radial([p[0], p[1], p[2]], i0, i1)),
+        _ => Err(Error::msg(format!("Bad decor gradient radius {}", p[2]))),
+    }
+}
+
+/// [LAYER KIND COORDS FILL PARALLAX OP]
+fn decor(v: Vector<'_>) -> Result<Decor> {
+    let v = sized(v, 6, "Decor")?;
+    let front = match v.get::<String>(0)?.as_str() {
+        "back" => false,
+        "front" => true,
+        l => return Err(Error::msg(format!("Bad decor layer {l}"))),
+    };
+    let kind: String = v.get(1)?;
+    let c = finite(v.get(2)?, 0, &format!("decor {kind} coordinates"))?;
+    let ok = match (kind.as_str(), c.len()) {
+        ("rect" | "line", 5) => c[4] >= 0.0,
+        ("ellipse", 4) => c[2] >= 0.0 && c[3] >= 0.0,
+        ("path", n) => n >= 6 && n % 2 == 0,
+        ("rect" | "line" | "ellipse", _) => false,
+        (k, _) => return Err(Error::msg(format!("Bad decor kind {k}"))),
+    };
+    if !ok {
+        return Err(Error::msg(format!("Bad decor {kind} coordinates {c:?}")));
+    }
+    let shape = match kind.as_str() {
+        "rect" => Shape::Rect([c[0], c[1], c[2], c[3], c[4]]),
+        "line" => Shape::Line([c[0], c[1], c[2], c[3], c[4]]),
+        "ellipse" => Shape::Ellipse([c[0], c[1], c[2], c[3]]),
+        _ => Shape::Path(c),
+    };
+    let parallax = num(v.get(4)?)?;
+    if !(0.0..=1.0).contains(&parallax) {
+        return Err(Error::msg(format!("Bad decor parallax {parallax}")));
+    }
+    let saturation = match v.get::<String>(5)?.as_str() {
+        "over" => false,
+        "saturation" => true,
+        o => return Err(Error::msg(format!("Bad decor operator {o}"))),
+    };
+    Ok(Decor { front, shape, fill: fill(v.get(3)?)?, parallax, saturation })
+}
+
+/// [NODE-ID TITLE SUBTITLE ACCENT BUTTONS], BUTTONS a vector of [KEY ICON-FILE].
+fn popover(v: Vector<'_>) -> Result<Popover> {
+    let v = sized(v, 5, "Popover")?;
+    let b: Vector = v.get(4)?;
+    let buttons = (0..b.len())
+        .map(|i| {
+            let b = sized(b.get(i)?, 2, "Popover button")?;
+            Ok((id(b.get(0)?)?, image::load(std::path::Path::new(&b.get::<String>(1)?))))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Popover { node: id(v.get(0)?)?, title: v.get(1)?, subtitle: v.get(2)?, accent: color(v.get(3)?)?, buttons })
 }
 
 fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
@@ -275,11 +364,16 @@ fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Return [TYPE ID PART] for the top element at world X, Y, or nil.
+/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The popover is on top.
 #[defun]
 fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
     let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
-    let found = with_board(board, |s| Ok(s.hit(x, y, tol)))?;
+    let found = with_board(board, |s| {
+        Ok(match s.popover_hit(x, y) {
+            Some((id, key)) => Some(("popover", id, key)),
+            None => s.hit(x, y, tol).map(|(t, id, part)| (t, id, part.to_string())),
+        })
+    })?;
     found.map(|(t, id, part)| env.vector((t, id, part))).transpose()
 }
 
@@ -371,5 +465,28 @@ fn set_hud(board: i64, items: Vector<'_>) -> Result<usize> {
     with_board(board, |s| {
         s.hud = out;
         Ok(count)
+    })
+}
+
+/// Replace the decor with ITEMS, a vector of [LAYER KIND COORDS FILL PARALLAX OP]. Return the count.
+#[defun]
+fn set_decor(board: i64, items: Vector<'_>) -> Result<usize> {
+    let out = (0..items.len()).map(|i| decor(items.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| {
+        s.decor = out;
+        Ok(count)
+    })
+}
+
+/// Set the popover [NODE-ID TITLE SUBTITLE ACCENT BUTTONS], or remove it with nil.
+/// BUTTONS is a vector of [KEY ICON-FILE]. Return nil when an icon file cannot be read, else t.
+#[defun]
+fn set_popover(board: i64, popover: Option<Vector<'_>>) -> Result<bool> {
+    let p = popover.map(self::popover).transpose()?;
+    let ok = p.as_ref().is_none_or(|p| p.buttons.iter().all(|b| b.1.is_some()));
+    with_board(board, |s| {
+        s.popover = p;
+        Ok(ok)
     })
 }

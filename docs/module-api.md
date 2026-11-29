@@ -63,6 +63,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-node-image BOARD ID FILE TINT FLIP)` | Set the image of node ID. See "Images" below. Return t when the file is read, else nil. |
 | `(rary-core-set-backdrop BOARD RECTS)` | Replace the backdrop. See "Backdrop" below. Return the count. |
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
+| `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
+| `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
 
@@ -125,6 +127,83 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
   stays readable on the scene. The HUD draws above all, but below the
   minimap.
 
+## Decor
+
+`(rary-core-set-decor BOARD ITEMS)`
+
+- ITEMS: a vector of `[LAYER KIND COORDS FILL PARALLAX OP]`. The items draw
+  in order. They have no hit test and no selection. An empty vector removes
+  the decor.
+- `LAYER`: `"back"` draws after the backdrop, below the edges and the nodes.
+  `"front"` draws above the nodes, below the overlay, the popover, the HUD
+  and the minimap.
+- `KIND` and `COORDS` (a vector of numbers, world units):
+
+  | KIND | COORDS |
+  |---|---|
+  | `"rect"` | `[X0 Y0 X1 Y1 R]`, R is the corner radius (0 for square corners). |
+  | `"ellipse"` | `[CX CY RX RY]` |
+  | `"path"` | `[X0 Y0 X1 Y1 X2 Y2 ...]`, a closed polygon of 3 points or more. |
+  | `"line"` | `[X0 Y0 X1 Y1 WIDTH]`, WIDTH in logical pixels (the zoom does not change it). |
+
+- `FILL`, a vector:
+
+  | FILL | Meaning |
+  |---|---|
+  | `[COLOR ALPHA]` | A plain fill. |
+  | `["linear" X0 Y0 X1 Y1 COLOR0 ALPHA0 COLOR1 ALPHA1]` | A gradient from COLOR0 at the world point X0, Y0 to COLOR1 at X1, Y1. |
+  | `["radial" CX CY R COLOR0 ALPHA0 COLOR1 ALPHA1]` | A gradient from COLOR0 at the center CX, CY to COLOR1 at the radius R (world units, more than 0). |
+
+  COLOR is `#xRRGGBB`, ALPHA a number from 0.0 to 1.0. Outside the two
+  points of a gradient, the fill has the color of the nearer end.
+- `PARALLAX`: a number from 0.0 to 1.0. The item moves VIEW-X * (1 -
+  PARALLAX) world units more in x, and the gradient moves with it. 1.0
+  follows the world. 0.5 moves at half the speed of the world when the view
+  moves in x (a far hill). 0.0 stays at the same x on the canvas. The zoom
+  and y do not change.
+- `OP`: `"over"` (a normal fill) or `"saturation"` (the Cairo operator HSL
+  saturation: the pixels below get the saturation of the item). A gray item
+  with `"saturation"` in the `"front"` layer makes a part of the scene gray
+  (for example the past on a time line). A gray `"rect"` with R 0 and a
+  plain fill uses a fast path (about 1.3 ms for 1 M pixels). Other items
+  with `"saturation"` use the float path of pixman, about 40 ms for a full
+  HD canvas: keep them small.
+- An error for: an unknown LAYER, KIND, OP or gradient type, a bad length of
+  COORDS or FILL, a coordinate that is not finite, a negative radius or
+  width, an ALPHA or a PARALLAX out of 0.0 to 1.0. No item changes then.
+- A rectangle and a line are cut to the view, so they can have very large
+  coordinates (for example +-1e6). Keep the points of an ellipse and a path
+  in +-1e5 world units: Cairo has a coordinate limit of about 8 M pixels.
+- An item outside the view (its bounding box after the parallax) does not
+  draw.
+
+## Popover
+
+`(rary-core-set-popover BOARD POPOVER)`
+
+- POPOVER: nil (remove the popover) or `[NODE-ID TITLE SUBTITLE ACCENT BUTTONS]`.
+- `TITLE`, `SUBTITLE`: strings. An empty string shows no line.
+- `ACCENT`: a color (not nil), for the bar at the left.
+- `BUTTONS`: a vector of `[KEY ICON-FILE]`. KEY is a non-empty string.
+  ICON-FILE is the absolute name of an SVG or PNG file. It draws in the
+  text color of the theme (the cache of node images keeps it). A file that
+  cannot be read gives a button without an icon, and the function returns
+  nil.
+- The popover has a constant size on the canvas (logical pixels times the
+  pixel scale). It is a rounded card (radius 10) in the node fill color of
+  the theme, with a soft shadow, a thin border, and a tip that points to the
+  middle of the node. Its bottom is 10 logical pixels above the top of the
+  node. When there is no room above the node in the canvas, the popover is
+  below the node and the tip points up. It stays in the canvas in x.
+- Content: an accent bar of 4 logical pixels at the left, TITLE on one line
+  in the semibold font of the theme, SUBTITLE below it in the text color
+  (each line ends with an ellipsis after 320 logical pixels), then the
+  buttons at the right: rounded squares of 28 logical pixels with an icon of
+  16 logical pixels.
+- The popover draws above the nodes, the front decor and the overlay, below
+  the HUD and the minimap. No popover draws when NODE-ID is not a node, or
+  when the node is not in the view.
+
 ## Drawing
 
 `(rary-core-render BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
@@ -160,10 +239,16 @@ Look (all colors come from the theme, so light and dark themes both work):
   after max(W, 160) world units. MARKUP and COLOR are not drawn. A node
   without an image (never set, nil, or a file that cannot be read) draws a
   dashed rounded box in the edge color with a "?" in the middle.
-- A selected node (all kinds) has a 2 pixel border in the selection color, a soft glow
-  in the selection color around it, a port (disc at the middle of the right
-  side) and a resize handle (square centered on the bottom right corner).
-  They have a constant size in pixels.
+- A selected node of kind `"card"`, `"text"` or `"frame"` has a 2 pixel
+  border in the selection color, a soft glow in the selection color around
+  it, a port (disc at the middle of the right side) and a resize handle
+  (square centered on the bottom right corner). They have a constant size in
+  pixels.
+- A selected node of kind `"image"` has no border, no glow, no port and no
+  resize handle. It has a halo on the ground: an ellipse below the image,
+  centered on the middle of the bottom side, 1.3 x W wide and 0.25 x W high,
+  with a radial gradient in the selection color from an alpha of 0.55 at the
+  center to 0 at the edge. Its label is in the selection color.
 - An edge goes between the facing sides of its nodes, on the axis with the
   larger gap (right to left, bottom to top, and the reverse), as a Bezier
   curve. `"arrow"`, `"dashed"` and `"flow"` have an arrow
@@ -206,8 +291,10 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
 | `"node"` | `"port"` | The point is on the link port of a selected node. A drag from the port makes an edge. |
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge. |
+| `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 
-A port and a resize handle exist only on a selected node. Their size is in
+The popover wins over all other elements. A port and a resize handle exist
+only on a selected node that is not of kind `"image"`. Their size is in
 pixels at the zoom and pixel scale of the last `rary-core-render` (zoom 1
 before the first one), plus TOLERANCE. A node wins over an edge. The edge
 test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so

@@ -42,12 +42,16 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-hover-functions` and `rary-hovered`: the element under the pointer, with one call for each change; a mouse movement does not stop the animations.
 - `rary-drop-functions`: the moved node IDs at the end of a node drag, in the undo step of the drag.
 - `rary-run-animation` and `rary-stop-animation`: animations of client packages on the clock of the board.
+- Decor (`rary-core-set-decor`, `rary-set-decor`): rectangles, ellipses, polygons and lines in world units, below the edges or above the nodes, with plain, linear or radial fills, a parallax in x, and a saturation operator to show a part of the scene in gray.
+- Popover (`rary-core-set-popover`, `rary-show-popover`, `rary-hide-popover`, `rary-popover`): a card above a node with a title, a subtitle and icon buttons; `rary-hit` and the hover give `(popover ID KEY)`, and a click on a button runs `rary-popover-functions`.
+- Example `scene` (`out/scene.png`, `out/scene-dark.png`) and a decor case in the renderer benchmark.
 
 ### Changed
 
 - Delete (key and menu) asks for a confirmation, and Cancel in the editor asks before it drops changed text. A call from Lisp does not ask.
 - The Move button of the editor names its next place with an icon: To right, To bottom, To float.
 - The editor child frame is at least 520 x 320 pixels (`rary-text-edit-min-size`) and stays in the board frame; drag its header line to move it and its border to resize it. The header line has the buttons Save, Cancel and Move (keys in their tooltips), for all editor places. A press on the board outside a child frame editor saves and closes it. `C-c C-d` (`rary-text-edit-cycle-display`) moves the same editor buffer to the right side window, to a bottom side window and back to the child frame, and the next editors of the session open there; `rary-text-edit-to-side`, `rary-text-edit-to-bottom`, `rary-text-edit-to-frame`; the new place `bottom-window` of `rary-text-edit-display`; "Edit at the bottom" in the node menu.
+- A selected image node has a halo on the ground in the selection color, and no border, glow, port or resize handle.
 - The mouse pointer shows what a press does: a hand over nodes, edges and the minimap, a left-right arrow over the resize handle, an arrow over the background, a hand during a pan.
 - New nodes (`n`, double click, Paste text as node, `rary-demo`) have the format of the new option `rary-default-format`, `org` by default, so their editor is in Org mode; `rary-add-node` still defaults to `plain`. A board loads `rary-text` when it first shows an `org` or `markdown` node.
 - `C-c C-c` in an Org editor runs the Org action on a check box, a table, a heading with tags, or a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, and saves and closes everywhere else.

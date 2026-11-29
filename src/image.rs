@@ -303,4 +303,30 @@ mod tests {
         s.set_node_image("a", Some(&path), Some(0x123456), false);
         assert_eq!(render(&mut s, 100, 100)[75 * 100 + 50], 0xff123456);
     }
+
+    #[test]
+    fn selected_image_has_a_ground_halo_and_no_tools() {
+        // The image is 30 x 60, centered in the box 40 x 60 at (40, 20): x 45 to 75.
+        let path = svg("selected.svg", 10, 20, r#"<rect width="10" height="20"/>"#);
+        let mut s = scene(40.0, 20.0, 40.0, 60.0);
+        s.set_node_image("a", Some(&path), Some(0x000000), false);
+        let plain = render(&mut s, 120, 120);
+        s.set_selection(["a".to_string()].into(), Default::default());
+        let px = render(&mut s, 120, 120);
+        // No port and no resize handle: the hit test gives the body there.
+        assert_eq!(s.hit(80.0, 50.0, 1.0), Some(("node", "a".into(), "body")));
+        assert_eq!(s.hit(79.0, 79.0, 1.0), Some(("node", "a".into(), "body")));
+        // No border and no glow on the sides of the box.
+        for y in [21, 50, 70] {
+            for x in [37, 40, 41, 79] {
+                assert_eq!(px[y * 120 + x], 0xff000000 | BG, "{x} {y}");
+            }
+        }
+        // The halo: blue below the bottom of the node, faint at its ends.
+        let blue = |p: u32| (p & 0xff) > ((p >> 16) & 0xff) + 20;
+        assert!(blue(px[83 * 120 + 60]), "{:x}", px[83 * 120 + 60]);
+        assert!(blue(px[81 * 120 + 40]), "{:x}", px[81 * 120 + 40]);
+        assert_eq!(px[81 * 120 + 30], 0xff000000 | BG);
+        assert_eq!(px[50 * 120 + 60], plain[50 * 120 + 60], "the image is above the halo");
+    }
 }

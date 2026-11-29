@@ -365,8 +365,14 @@ title below. The edge kinds are `arrow`, `line`, `dashed` and `flow`.
 The `data` slot is a free plist for your application.
 
 `rary-set-backdrop` draws world rectangles with vertical gradients
-below the scene, and `rary-set-hud` draws texts at fixed places on the
-canvas. `rary-clear` keeps them. `rary-hover-functions` gets the
+below the scene, `rary-set-decor` draws shapes (rectangles, ellipses,
+polygons, lines) with plain, linear or radial fills below the nodes or
+above them, with a parallax, and `rary-set-hud` draws texts at fixed
+places on the canvas. `rary-clear` keeps them. `rary-show-popover`
+shows a card with a title, a subtitle and icon buttons above a node;
+a click on a button runs `rary-popover-functions`. A selected node of
+kind `image` has a halo on the ground in place of the border and the
+handles. `rary-hover-functions` gets the
 element under the pointer each time it changes, and
 `rary-drop-functions` gets the moved node IDs at the end of a drag.
 
@@ -378,7 +384,8 @@ element under the pointer each time it changes, and
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
 | View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
-| Backdrop and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-hud ITEMS)` |
+| Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)` |
+| Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |

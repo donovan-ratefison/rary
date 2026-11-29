@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use rary_core::render::{Backdrop, Edge, EdgeKind, HudItem, Node, NodeKind, Scene, View};
+use rary_core::render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Node, NodeKind, Scene, Shape, View};
 
 const WORDS: [&str; 24] = [
     "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
@@ -81,6 +81,44 @@ fn sprite_scene() -> Scene {
     scene
 }
 
+/// The sprite scene with a decor: 4 hills of 80 points (two with parallax), 60 trees
+/// (a rectangle and an ellipse), 12 clouds (3 ellipses), a radial shadow below each sprite,
+/// and the past in gray.
+fn decor_scene() -> Scene {
+    let mut scene = sprite_scene();
+    let item = |shape, fill, parallax| Decor { front: false, shape, fill, parallax, saturation: false };
+    let solid = |shape, c: u32, a: f64| item(shape, Fill::Solid((c, a)), 1.0);
+    let mut d = Vec::new();
+    for (k, (base, parallax)) in [(380.0, 0.5), (420.0, 0.75), (830.0, 0.75), (870.0, 1.0)].into_iter().enumerate() {
+        let mut p: Vec<f64> = (0..78)
+            .flat_map(|i| {
+                let x = -1000.0 + 4000.0 * i as f64 / 77.0;
+                [x, base - 40.0 * (0.6 * (x / 260.0 + k as f64).sin() + 0.4 * (x / 113.0).sin())]
+            })
+            .collect();
+        p.extend([3000.0, base + 200.0, -1000.0, base + 200.0]);
+        d.push(item(Shape::Path(p), Fill::Solid((0x8cc084, 0.55)), parallax));
+    }
+    for n in 0..60 {
+        let (x, y) = ((n % 30) as f64 * 70.0 + 20.0, if n < 30 { 440.0 } else { 890.0 });
+        d.push(solid(Shape::Rect([x - 2.0, y - 14.0, x + 2.0, y, 1.5]), 0xb07a55, 1.0));
+        d.push(solid(Shape::Ellipse([x, y - 22.0, 11.0, 14.0]), 0x4e8b66, 1.0));
+    }
+    for n in 0..12 {
+        let (x, y) = ((n % 6) as f64 * 330.0, if n < 6 { 120.0 } else { 600.0 });
+        for (dx, dy, r) in [(-22.0, 0.0, 16.0), (6.0, -10.0, 22.0), (32.0, 2.0, 14.0)] {
+            d.push(solid(Shape::Ellipse([x + dx, y + dy, r, r]), 0xfff7ea, 0.8));
+        }
+    }
+    for n in scene.nodes() {
+        let (cx, cy, r) = (n.x + n.w / 2.0, n.y + n.h, n.w * 0.6);
+        d.push(item(Shape::Ellipse([cx, cy, r, 6.0]), Fill::Radial([cx, cy, r], (0x3a3852, 0.35), (0x3a3852, 0.0)), 1.0));
+    }
+    d.push(Decor { front: true, saturation: true, ..solid(Shape::Rect([-1e6, -1e6, 900.0, 1e6, 0.0]), 0x808080, 0.45) });
+    scene.decor = d;
+    scene
+}
+
 /// Zoom at frame I of N: smooth ramp 0.15 to 2.0 and back (same formula in rary.el).
 fn ramp(i: usize, n: usize) -> f64 {
     let s = 2.0 * i as f64 / (n - 1) as f64;
@@ -152,6 +190,11 @@ fn main() {
     frame(&mut sprites, pan(0)); // warm-up
     let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut sprites, pan(i))).collect::<Vec<_>>());
     println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "j sprites", sprites.drawn);
+    // The same pan with the decor.
+    let mut decor = decor_scene();
+    frame(&mut decor, pan(0)); // warm-up
+    let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut decor, pan(i))).collect::<Vec<_>>());
+    println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "k decor", decor.drawn);
 
     scene.set_minimap(false);
     std::fs::create_dir_all("out").expect("out dir");
