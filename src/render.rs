@@ -2,15 +2,20 @@
 //! and answers geometry questions. This module does not use the `emacs` crate.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use cairo::{Context, Format, ImageSurface, SurfacePattern};
 use pango::prelude::*;
+
+use crate::image::{self, NodeImage};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
     Card,
     Text,
     Frame,
+    /// The image of the node (`Scene::set_node_image`) and a label below it.
+    Image,
 }
 
 impl NodeKind {
@@ -19,6 +24,7 @@ impl NodeKind {
         match s {
             "text" => NodeKind::Text,
             "frame" => NodeKind::Frame,
+            "image" => NodeKind::Image,
             _ => NodeKind::Card,
         }
     }
@@ -108,6 +114,32 @@ impl Default for Theme {
     }
 }
 
+/// A rectangle [X0 Y0 X1 Y1] in world units below the scene, with a vertical gradient
+/// from TOP (at Y0) to BOTTOM (at Y1).
+#[derive(Clone, Debug)]
+pub struct Backdrop {
+    pub rect: [f64; 4],
+    pub top: u32,
+    pub bottom: u32,
+}
+
+/// A text at a fixed place on the canvas.
+#[derive(Clone, Debug)]
+pub struct HudItem {
+    pub text: String,
+    /// Anchor x as a fraction of the canvas width.
+    pub fx: f64,
+    /// Logical pixels from the top of the canvas to the top of the text, or when
+    /// negative, from the bottom of the canvas to the bottom of the text.
+    pub py: f64,
+    /// Part of the text width left of the anchor: 0 left, 0.5 center, 1 right.
+    pub align: f64,
+    /// Font size in logical points.
+    pub size: f64,
+    /// None is the title color of the theme.
+    pub color: Option<u32>,
+}
+
 #[derive(Clone, Copy)]
 pub struct View {
     pub x: f64,
@@ -135,6 +167,8 @@ struct Slot {
     text: Option<Text>,
     /// Opacity of the node and its text, 0 to 1.
     alpha: f64,
+    /// Drawn by an `Image` node.
+    image: Option<NodeImage>,
 }
 
 /// Mapping of the minimap of the last frame: a pixel is (OX + K * X, OY + K * Y) for the world point X, Y.
@@ -160,6 +194,10 @@ pub struct Scene {
     pub overlay_rect: Option<[f64; 4]>,
     /// Edge in creation [X0 Y0 X1 Y1].
     pub overlay_line: Option<[f64; 4]>,
+    /// Rectangles below the edges and nodes, in order. When there are some, the dots are not drawn.
+    pub backdrop: Vec<Backdrop>,
+    /// Texts above the scene, below the minimap.
+    pub hud: Vec<HudItem>,
     theme: Theme,
     font: pango::FontDescription,
     bold: pango::FontDescription,
@@ -199,6 +237,8 @@ const GAP: f64 = 4.0;
 const FRAME_ALPHA: f64 = 0.07;
 /// Maximum width of an edge label, in world units.
 const LABEL_W: f64 = 200.0;
+/// Smallest maximum width of the label of an image node, in world units.
+const IMAGE_LABEL_W: f64 = 160.0;
 // Pixel sizes: they stay the same on screen at all zooms.
 /// Radius of the link port.
 const PORT_PX: f64 = 5.0;
@@ -211,6 +251,10 @@ const HEAD_PX: f64 = 9.0;
 /// Edge line width, and the width of a selected edge.
 const EDGE_PX: f64 = 1.75;
 const EDGE_SEL_PX: f64 = 2.5;
+/// Space between an image node and its label.
+const IMAGE_LABEL_GAP_PX: f64 = 4.0;
+/// Outline of a HUD text in the background color.
+const HUD_OUTLINE_PX: f64 = 3.0;
 /// Dash and gap of a `Flow` edge, and the speed of its dashes in logical pixels per second.
 const FLOW_DASH_PX: f64 = 6.0;
 const FLOW_SPEED_PX: f64 = 40.0;
@@ -707,6 +751,8 @@ impl Default for Scene {
             selected_edges: HashSet::new(),
             overlay_rect: None,
             overlay_line: None,
+            backdrop: Vec::new(),
+            hud: Vec::new(),
             theme,
             font,
             bold,
@@ -747,7 +793,8 @@ impl Scene {
         }
     }
 
-    /// Replaces all nodes. Keeps the layouts of a node whose text and size did not change.
+    /// Replaces all nodes. Keeps the layouts of a node whose text and size did not change,
+    /// and the image of a node whose ID stays.
     /// Returns the duplicate ID if there is one; the scene does not change then.
     pub fn set_nodes(&mut self, nodes: Vec<Node>) -> Result<(), String> {
         let mut index = HashMap::with_capacity(nodes.len());
@@ -759,9 +806,9 @@ impl Scene {
         let mut old: HashMap<String, Slot> = self.slots.drain(..).map(|s| (s.node.id.clone(), s)).collect();
         self.slots = nodes
             .into_iter()
-            .map(|node| {
-                let text = old.remove(&node.id).filter(|s| s.node.same_text(&node)).and_then(|s| s.text);
-                Slot { node, text, alpha: 1.0 }
+            .map(|node| match old.remove(&node.id) {
+                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image },
+                None => Slot { node, text: None, alpha: 1.0, image: None },
             })
             .collect();
         self.index = index;
@@ -780,7 +827,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None, alpha: 1.0 });
+                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None });
             }
         }
     }
@@ -817,6 +864,16 @@ impl Scene {
         let Some(&i) = self.index.get(id) else { return false };
         self.slots[i].alpha = alpha.clamp(0.0, 1.0);
         true
+    }
+
+    /// Sets the image of the node: the file at PATH (`.svg` or PNG), or no image for None.
+    /// Returns None when the ID is unknown, else true when the file is read.
+    pub fn set_node_image(&mut self, id: &str, path: Option<&Path>, tint: Option<u32>, flip: bool) -> Option<bool> {
+        let &i = self.index.get(id)?;
+        let image = path.and_then(image::load);
+        let ok = image.is_some();
+        self.slots[i].image = image.map(|image| NodeImage { image, tint, flip });
+        Some(ok)
     }
 
     /// Bounding box [X Y W H] of all nodes, or None when there is no node.
@@ -894,6 +951,17 @@ impl Scene {
     }
 
     fn text(&mut self, i: usize) -> &Text {
+        if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Image {
+            // The title is a one line label below the node, like an edge label. No body.
+            let n = &self.slots[i].node;
+            let title = new_layout(&self.pango, &self.font, n.w.max(IMAGE_LABEL_W));
+            title.set_ellipsize(pango::EllipsizeMode::End);
+            title.set_single_paragraph_mode(true);
+            title.set_text(&n.title);
+            let title_h = if n.title.is_empty() { 0.0 } else { units(title.size().1) };
+            let body = new_layout(&self.pango, &self.font, 1.0);
+            self.slots[i].text = Some(Text { title, body, title_h, body_top: 0.0, fits: true, bars: Vec::new() });
+        }
         if self.slots[i].text.is_none() {
             let n = &self.slots[i].node;
             let title = new_layout(&self.pango, &self.bold, inner_width(n));
@@ -945,6 +1013,9 @@ impl Scene {
     /// Height in world units that node ID needs to show all its title and body.
     pub fn text_height(&mut self, id: &str) -> Option<f64> {
         let i = *self.index.get(id)?;
+        if self.slots[i].node.kind == NodeKind::Image {
+            return Some(self.slots[i].node.h);
+        }
         let body_top = self.text(i).body_top;
         let n = &self.slots[i].node;
         let body_h = if n.markup.is_empty() { 0.0 } else { units(body_layout(&self.pango, &self.font, n).size().1) };
@@ -956,7 +1027,7 @@ impl Scene {
     pub fn text_index_at(&mut self, id: &str, x: f64, y: f64) -> Option<Option<usize>> {
         let i = *self.index.get(id)?;
         let n = self.slots[i].node.clone();
-        if n.kind == NodeKind::Frame || !inside(x, y, n.x, n.y, n.w, n.h) {
+        if matches!(n.kind, NodeKind::Frame | NodeKind::Image) || !inside(x, y, n.x, n.y, n.w, n.h) {
             return Some(None);
         }
         // The text draws at the text zoom, from the top left corner of the padding.
@@ -1119,6 +1190,86 @@ impl Scene {
         Ok(())
     }
 
+    /// The backdrop rectangles in pixel coordinates (identity matrix). Each rectangle is cut
+    /// to the canvas first, so that very large rectangles stay in the coordinate range of
+    /// Cairo, and its gradient goes between the colors at the cut ends.
+    fn draw_backdrop(&self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        let z = view.zoom;
+        // Whole pixels: two rectangles with a common side have no seam.
+        let dx = |v: f64| ((v - view.x) * z).clamp(-1.0, width + 1.0).round();
+        let dy = |v: f64| ((v - view.y) * z).clamp(-1.0, height + 1.0).round();
+        for b in &self.backdrop {
+            let [x0, y0, x1, y1] = b.rect;
+            let (px0, py0, px1, py1) = (dx(x0), dy(y0), dx(x1), dy(y1));
+            if px1 <= px0 || py1 <= py0 {
+                continue;
+            }
+            cr.rectangle(px0, py0, px1 - px0, py1 - py0);
+            if b.top == b.bottom {
+                rgb(cr, b.top);
+            } else {
+                let g = cairo::LinearGradient::new(0.0, py0, 0.0, py1);
+                g.set_extend(cairo::Extend::Pad);
+                let f = |c: u32, s: u32| ((c >> s) & 0xff) as f64 / 255.0;
+                for py in [py0, py1] {
+                    let t = ((py / z + view.y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+                    let ch = |s: u32| f(b.top, s) + (f(b.bottom, s) - f(b.top, s)) * t;
+                    g.add_color_stop_rgb(if py == py0 { 0.0 } else { 1.0 }, ch(16), ch(8), ch(0));
+                }
+                cr.set_source(&g)?;
+            }
+            cr.fill()?;
+        }
+        Ok(())
+    }
+
+    /// The HUD texts in pixel coordinates (identity matrix), on an outline in the background color.
+    fn draw_hud(&self, cr: &Context, width: f64, height: f64) -> Result<(), cairo::Error> {
+        let s = self.pixel_scale;
+        for item in &self.hud {
+            // ponytail: a new layout for each item and frame (some microseconds); cache them
+            // in the scene if a HUD gets many items.
+            let mut font = self.bold.clone();
+            font.set_size((item.size * pango::SCALE as f64) as i32);
+            let l = pango::Layout::new(&self.pango);
+            l.set_font_description(Some(&font));
+            l.set_text(&item.text);
+            let (lw, lh) = (units(l.size().0) * s, units(l.size().1) * s);
+            let x = item.fx * width - item.align * lw;
+            let y = if item.py >= 0.0 { item.py * s } else { height + item.py * s - lh };
+            cr.set_matrix(cairo::Matrix::new(s, 0.0, 0.0, s, x, y));
+            cr.move_to(0.0, 0.0);
+            pangocairo::functions::layout_path(cr, &l);
+            rgb(cr, self.theme.background);
+            cr.set_line_width(2.0 * HUD_OUTLINE_PX);
+            cr.stroke()?;
+            rgb(cr, item.color.unwrap_or(self.theme.title));
+            cr.move_to(0.0, 0.0);
+            pangocairo::functions::show_layout(cr, &l);
+        }
+        cr.identity_matrix();
+        Ok(())
+    }
+
+    /// The look of an image node without an image: a dashed rounded box in the edge color
+    /// with a "?" in the middle. X0 Y0 X1 Y1 are on pixel edges, R is the corner radius, and
+    /// PX is world units per logical pixel. CR has the world matrix.
+    fn placeholder(&self, cr: &Context, [x0, y0, x1, y1]: [f64; 4], r: f64, px: f64) -> Result<(), cairo::Error> {
+        let lw = 1.5 * px;
+        rounded(cr, x0 + lw / 2.0, y0 + lw / 2.0, x1 - x0 - lw, y1 - y0 - lw, (r - lw / 2.0).max(0.0));
+        rgb(cr, self.theme.edge);
+        cr.set_line_width(lw);
+        cr.set_dash(&[5.0 * px, 4.0 * px], 0.0);
+        cr.stroke()?;
+        cr.set_dash(&[], 0.0);
+        let family = self.font.family().map_or_else(|| "Sans".to_string(), |f| f.to_string());
+        cr.select_font_face(&family, cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size((x1 - x0).min(y1 - y0) * 0.5);
+        let e = cr.text_extents("?")?;
+        cr.move_to((x0 + x1 - e.width()) / 2.0 - e.x_bearing(), (y0 + y1 - e.height()) / 2.0 - e.y_bearing());
+        cr.show_text("?")
+    }
+
     /// Minimap in the bottom right corner, in pixel coordinates (identity matrix).
     fn draw_minimap(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         let s = self.pixel_scale;
@@ -1199,7 +1350,11 @@ impl Scene {
         let t = self.theme.clone();
         rgb(cr, t.background);
         cr.paint()?;
-        self.grid(cr, width, height, view)?;
+        if self.backdrop.is_empty() {
+            self.grid(cr, width, height, view)?;
+        } else {
+            self.draw_backdrop(cr, width, height, view)?;
+        }
         // Edge ends are under a node or an arrow head, so they keep butt caps (round caps
         // cost much more with many edges). Only the edge in creation has a round end.
         cr.set_line_join(cairo::LineJoin::Round);
@@ -1290,9 +1445,18 @@ impl Scene {
             let alpha = self.slots[i].alpha;
             let nd = &self.slots[i].node;
             let (x, y, w, h, kind, color) = (nd.x, nd.y, nd.w, nd.h, nd.kind, nd.color);
-            // A frame title is above the frame.
-            let top = if kind == NodeKind::Frame { y - 4.0 * PAD } else { y };
-            if alpha <= 0.0 || outside(x, top, x + w, y + h) {
+            // The box of the node and its text: a frame title is above the frame, the label
+            // of an image is below it.
+            let [bx0, by0, bx1, by1] = match kind {
+                NodeKind::Frame => [x, y - 4.0 * PAD, x + w, y + h],
+                NodeKind::Image => {
+                    let half = w.max(IMAGE_LABEL_W) / 2.0 + 6.0;
+                    let bottom = y + h + IMAGE_LABEL_GAP_PX * px + 3.0 * self.font_px() + 4.0;
+                    [x.min(x + w / 2.0 - half), y, (x + w).max(x + w / 2.0 + half), bottom]
+                }
+                _ => [x, y, x + w, y + h],
+            };
+            if alpha <= 0.0 || outside(bx0, by0, bx1, by1) {
                 continue;
             }
             self.drawn += 1;
@@ -1320,7 +1484,7 @@ impl Scene {
             if faded {
                 let m = (GLOW_PX + HANDLE_PX + 4.0) * px;
                 cr.save()?;
-                cr.rectangle(x - m, top - m, w + 2.0 * m, y + h - top + 2.0 * m);
+                cr.rectangle(bx0 - m, by0 - m, bx1 - bx0 + 2.0 * m, by1 - by0 + 2.0 * m);
                 cr.clip();
                 cr.push_group();
             }
@@ -1352,7 +1516,42 @@ impl Scene {
                 cr.stroke()?;
             }
 
-            if draw_text || draw_bars {
+            if kind == NodeKind::Image {
+                match &self.slots[i].image {
+                    Some(img) => {
+                        let to_px = |v: f64, o: f64| ((v - o) * z).round();
+                        let (px0, py0) = (to_px(x0, view.x), to_px(y0, view.y));
+                        cr.identity_matrix();
+                        image::draw(cr, img, [px0, py0, to_px(x1, view.x) - px0, to_px(y1, view.y) - py0])?;
+                        cr.set_matrix(world);
+                    }
+                    None => self.placeholder(cr, [x0, y0, x1, y1], r, px)?,
+                }
+                if draw_text || draw_bars {
+                    let text = self.text(i);
+                    if text.title_h > 0.0 {
+                        let (lw, lh) = (units(text.title.size().0), text.title_h);
+                        let (lx, ly) = (x + w / 2.0 - lw / 2.0, y + h + IMAGE_LABEL_GAP_PX * px + 2.0);
+                        if draw_bars {
+                            rgba(cr, t.text, 0.35);
+                            cr.rectangle(lx, ly + lh * 0.3, lw, lh * 0.4);
+                            cr.fill()?;
+                        } else {
+                            // The look of an edge label.
+                            rounded(cr, lx - 6.0, ly - 2.0, lw + 12.0, lh + 4.0, (lh + 4.0) / 2.0);
+                            rgb(cr, t.background);
+                            cr.fill_preserve()?;
+                            rgb(cr, if selected { t.selection } else { t.border });
+                            cr.set_line_width(px);
+                            cr.stroke()?;
+                            rgb(cr, if selected { t.selection } else { t.text });
+                            text_at(lx, ly);
+                            pangocairo::functions::show_layout(cr, &text.title);
+                            cr.set_matrix(world);
+                        }
+                    }
+                }
+            } else if draw_text || draw_bars {
                 let text = self.text(i);
                 if draw_bars {
                     for b in &text.bars {
@@ -1440,6 +1639,7 @@ impl Scene {
             cr.fill()?;
         }
         cr.identity_matrix();
+        self.draw_hud(cr, width, height)?;
         if self.minimap {
             self.draw_minimap(cr, width, height, view)?;
         }
@@ -1838,6 +2038,51 @@ mod tests {
         assert_eq!(s.bounds(), Some([-10.0, 5.0, 100.0, 50.0]));
         s.put_node(node("b", 200.0, -20.0));
         assert_eq!(s.bounds(), Some([-10.0, -20.0, 310.0, 75.0]));
+    }
+
+    #[test]
+    fn backdrop_gradient_and_no_grid() {
+        let mut s = Scene::default();
+        let view = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let grid = render(&mut s, 100, 200, view);
+        s.backdrop = vec![
+            Backdrop { rect: [0.0, 0.0, 100.0, 100.0], top: 0xff0000, bottom: 0x0000ff },
+            Backdrop { rect: [-1e6, 100.0, 1e6, 1e6], top: 0x00aa00, bottom: 0x00aa00 },
+        ];
+        let px = render(&mut s, 100, 200, view);
+        let near = |p: u32, c: u32| (0..3).all(|k| (((p >> (8 * k)) & 0xff) as i32 - ((c >> (8 * k)) & 0xff) as i32).abs() <= 3);
+        assert!(near(px[50], 0xff0000), "{:x}", px[50]);
+        assert!(near(px[99 * 100 + 50], 0x0000ff), "{:x}", px[99 * 100 + 50]);
+        assert!(near(px[50 * 100 + 50], mix(0xff0000, 0x0000ff, 0.5)), "{:x}", px[50 * 100 + 50]);
+        // The plain band has no dots, also at a large zoom with its far corners.
+        assert!(px[100 * 100..].iter().all(|&p| p == 0xff00aa00));
+        let far = render(&mut s, 100, 200, View { x: -50.0, y: 200.0, zoom: 40.0 });
+        assert!(far.iter().all(|&p| p == 0xff00aa00));
+        // In the gradient at zoom 40: the color of the world point.
+        let mid = render(&mut s, 100, 200, View { x: 0.0, y: 50.0 - 2.5, zoom: 40.0 });
+        assert!(near(mid[100 * 100 + 50], mix(0xff0000, 0x0000ff, 0.5)), "{:x}", mid[100 * 100 + 50]);
+        s.backdrop.clear();
+        assert_eq!(render(&mut s, 100, 200, view), grid, "the dots come back");
+    }
+
+    #[test]
+    fn hud_text_is_fixed_on_the_canvas() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        let item = HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000) };
+        s.hud = vec![item.clone()];
+        let red = |px: &[u32], x0: usize, x1: usize, y0: usize, y1: usize| {
+            (y0..y1).any(|y| (x0..x1).any(|x| px[y * 400 + x] == 0xffff0000))
+        };
+        let px = render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        assert!(red(&px, 150, 250, 8, 30));
+        assert!(!red(&px, 0, 400, 0, 7) && !red(&px, 0, 400, 32, 100) && !red(&px, 0, 140, 0, 100));
+        // The view and the zoom do not move it. A negative PY is from the bottom.
+        let moved = render(&mut s, 400, 100, View { x: -30.0, y: 12.0, zoom: 2.0 });
+        assert!(red(&moved, 150, 250, 8, 30));
+        s.hud = vec![HudItem { py: -8.0, align: 1.0, fx: 0.95, ..item }];
+        let px = render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        assert!(red(&px, 300, 380, 70, 92) && !red(&px, 0, 400, 0, 70) && !red(&px, 382, 400, 0, 100));
     }
 
     #[test]

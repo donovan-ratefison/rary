@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use rary_core::render::{Edge, EdgeKind, Node, NodeKind, Scene, View};
+use rary_core::render::{Backdrop, Edge, EdgeKind, HudItem, Node, NodeKind, Scene, View};
 
 const WORDS: [&str; 24] = [
     "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
@@ -42,6 +42,42 @@ fn demo_scene() -> Scene {
     let mut scene = Scene::default();
     scene.set_nodes(nodes).expect("unique IDs");
     scene.set_edges((0..499).map(|n| (n, n + 1)).chain((0..475).step_by(3).map(|n| (n, n + 25))).map(edge).collect());
+    scene
+}
+
+/// 40 tinted SVG sprites with labels on two ground lines, a backdrop and a HUD.
+fn sprite_scene() -> Scene {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets");
+    let files = ["person.svg", "tree.svg", "phone.svg"].map(|f| assets.join(f));
+    let mut scene = Scene::default();
+    let nodes = (0..40)
+        .map(|n| {
+            let (w, h) = [(60.0, 130.0), (120.0, 200.0), (70.0, 150.0)][n % 3];
+            Node {
+                id: format!("s{n}"),
+                x: (n % 20) as f64 * 100.0,
+                y: if n < 20 { 450.0 } else { 900.0 } - h,
+                w,
+                h,
+                title: format!("{} {n}", WORDS[n % WORDS.len()]),
+                markup: String::new(),
+                kind: NodeKind::Image,
+                color: None,
+            }
+        })
+        .collect();
+    scene.set_nodes(nodes).expect("unique IDs");
+    for n in 0..40 {
+        let ok = scene.set_node_image(&format!("s{n}"), Some(&files[n % 3]), Some(COLORS[n % 6] & 0x7f7f7f), n % 2 == 1);
+        assert_eq!(ok, Some(true));
+    }
+    let band = |rect, top, bottom| Backdrop { rect, top, bottom };
+    scene.backdrop = vec![
+        band([-1e6, -1e6, 1e6, 450.0], 0x93c5fd, 0xe0f2fe),
+        band([-1e6, 450.0, 1e6, 1e6], 0x86b46b, 0x4d7c3a),
+        band([1000.0, 0.0, 2000.0, 450.0], 0xa5b4fc, 0xede9fe),
+    ];
+    scene.hud = vec![HudItem { text: "Mardi 8 octobre".into(), fx: 0.5, py: 16.0, align: 0.5, size: 18.0, color: None }];
     scene
 }
 
@@ -109,6 +145,13 @@ fn main() {
         }
         println!();
     }
+
+    // Image nodes: the view moves 2 pixels at each frame, the sprites come from the raster cache.
+    let mut sprites = sprite_scene();
+    let pan = |i: usize| View { x: -100.0 + 2.0 * i as f64, y: 0.0, zoom: 1.0 };
+    frame(&mut sprites, pan(0)); // warm-up
+    let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut sprites, pan(i))).collect::<Vec<_>>());
+    println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "j sprites", sprites.drawn);
 
     scene.set_minimap(false);
     std::fs::create_dir_all("out").expect("out dir");

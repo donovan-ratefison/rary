@@ -1,0 +1,306 @@
+//! Node images: a cache of the SVG and PNG files for the process, and the draw of one image.
+//! This module does not use the `emacs` crate.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use cairo::{Context, Format, ImageSurface, Matrix, SurfacePattern};
+use resvg::{tiny_skia, usvg};
+
+enum Data {
+    Svg(usvg::Tree),
+    Png(ImageSurface),
+}
+
+/// A file that was read and parsed.
+pub struct Image {
+    /// Unique for each load. The rasters of a file that changed have a new key.
+    id: u64,
+    data: Data,
+    /// Size in image units: SVG user units or PNG pixels.
+    w: f64,
+    h: f64,
+}
+
+/// The image of a node.
+#[derive(Clone)]
+pub struct NodeImage {
+    pub image: Rc<Image>,
+    /// Fill color of the alpha of the image, None for the colors of the image.
+    pub tint: Option<u32>,
+    /// Horizontal mirror.
+    pub flip: bool,
+}
+
+#[derive(Default)]
+struct Cache {
+    /// Files by path, with the modification time of the load.
+    files: HashMap<PathBuf, (SystemTime, Rc<Image>)>,
+    /// SVG rasters by (image ID, width, height) in pixels.
+    rasters: HashMap<(u64, i32, i32), ImageSurface>,
+    /// Pixels in `rasters`.
+    pixels: i64,
+    next: u64,
+}
+
+// Cairo surfaces are not `Send`. Emacs calls modules on its main thread, so one cache for the thread is one for the process.
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+/// Largest side of an SVG raster in pixels. A larger image scales its raster up.
+const RASTER_MAX_PX: f64 = 2048.0;
+// ponytail: the raster cache is cleared when it has more than 256 rasters or 16 M pixels
+// (64 MB); keep the rasters of the last frames (like the halos) if a zoom on many sprites gets slow.
+const RASTERS_MAX: usize = 256;
+const RASTER_PIXELS_MAX: i64 = 16 << 20;
+
+/// The image of the file at PATH (`.svg`, else PNG), or None when it cannot be read or parsed.
+/// The cache gives the same image to two calls, and reads the file again when its
+/// modification time changes.
+pub fn load(path: &Path) -> Option<Rc<Image>> {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((t, img)) = c.files.get(path) {
+            if *t == mtime {
+                return Some(img.clone());
+            }
+        }
+        c.files.remove(path);
+        let (data, w, h) = parse(path)?;
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        c.next += 1;
+        let img = Rc::new(Image { id: c.next, data, w, h });
+        c.files.insert(path.to_path_buf(), (mtime, img.clone()));
+        Some(img)
+    })
+}
+
+fn parse(path: &Path) -> Option<(Data, f64, f64)> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        let tree = usvg::Tree::from_data(&std::fs::read(path).ok()?, &usvg::Options::default()).ok()?;
+        let size = tree.size();
+        Some((Data::Svg(tree), size.width() as f64, size.height() as f64))
+    } else {
+        let s = ImageSurface::create_from_png(&mut std::fs::File::open(path).ok()?).ok()?;
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        Some((Data::Png(s), w, h))
+    }
+}
+
+/// SVG raster of W x H pixels, from the cache.
+fn raster(img: &Image, tree: &usvg::Tree, w: i32, h: i32) -> Result<ImageSurface, cairo::Error> {
+    let key = (img.id, w, h);
+    if let Some(s) = CACHE.with(|c| c.borrow().rasters.get(&key).cloned()) {
+        return Ok(s);
+    }
+    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(cairo::Error::InvalidSize)?;
+    let t = tiny_skia::Transform::from_scale(w as f32 / img.w as f32, h as f32 / img.h as f32);
+    resvg::render(tree, t, &mut pm.as_mut());
+    let mut s = ImageSurface::create(Format::ARgb32, w, h)?;
+    let stride = s.stride() as usize;
+    {
+        let mut d = s.data().map_err(|_| cairo::Error::SurfaceTypeMismatch)?;
+        // resvg gives premultiplied RGBA bytes. Cairo ARGB32 is a premultiplied native-endian u32.
+        for (y, row) in pm.data().chunks_exact(w as usize * 4).enumerate() {
+            for (x, p) in row.chunks_exact(4).enumerate() {
+                let v = u32::from_be_bytes([p[3], p[0], p[1], p[2]]);
+                d[y * stride + x * 4..][..4].copy_from_slice(&v.to_ne_bytes());
+            }
+        }
+    }
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.rasters.len() >= RASTERS_MAX || c.pixels > RASTER_PIXELS_MAX {
+            c.rasters.clear();
+            c.pixels = 0;
+        }
+        c.pixels += w as i64 * h as i64;
+        c.rasters.insert(key, s.clone());
+    });
+    Ok(s)
+}
+
+/// Draws the image of N in the box [X Y W H] in pixels. CR has the identity matrix.
+/// The image keeps its proportions, is centered on x and is on the bottom of the box.
+pub fn draw(cr: &Context, n: &NodeImage, [bx, by, bw, bh]: [f64; 4]) -> Result<(), cairo::Error> {
+    let img = &n.image;
+    let k = (bw / img.w).min(bh / img.h);
+    let (mut x0, mut y0, mut tw, mut th) = (bx + (bw - img.w * k) / 2.0, by + bh - img.h * k, img.w * k, img.h * k);
+    if tw < 0.5 || th < 0.5 {
+        return Ok(());
+    }
+    let surface = match &img.data {
+        Data::Png(s) => s.clone(),
+        Data::Svg(tree) => {
+            // Whole pixels, so that the raster copies one to one.
+            (tw, th) = (tw.round(), th.round());
+            (x0, y0) = ((bx + (bw - tw) / 2.0).round(), (by + bh).round() - th);
+            let f = (RASTER_MAX_PX / tw.max(th)).min(1.0);
+            raster(img, tree, (tw * f).round().max(1.0) as i32, (th * f).round().max(1.0) as i32)?
+        }
+    };
+    let (kx, ky) = (surface.width() as f64 / tw, surface.height() as f64 / th);
+    let p = SurfacePattern::create(&surface);
+    p.set_filter(cairo::Filter::Good);
+    // The pattern matrix goes from the canvas to the image.
+    p.set_matrix(match n.flip {
+        true => Matrix::new(-kx, 0.0, 0.0, ky, (x0 + tw) * kx, -y0 * ky),
+        false => Matrix::new(kx, 0.0, 0.0, ky, -x0 * kx, -y0 * ky),
+    });
+    match n.tint {
+        Some(c) => {
+            let f = |s: u32| ((c >> s) & 0xff) as f64 / 255.0;
+            cr.set_source_rgb(f(16), f(8), f(0));
+            cr.mask(&p)
+        }
+        None => {
+            cr.set_source(&p)?;
+            cr.rectangle(x0, y0, tw, th);
+            cr.fill()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::{Backdrop, Node, NodeKind, Scene, View};
+
+    const BG: u32 = 0xffffff;
+
+    /// A file in the temporary directory, unique for the test process.
+    fn file(name: &str, data: &[u8]) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("rary-test-{}-{name}", std::process::id()));
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+
+    fn svg(name: &str, w: u32, h: u32, body: &str) -> PathBuf {
+        let s = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{body}</svg>"#);
+        file(name, s.as_bytes())
+    }
+
+    /// A scene with one image node "a" at X Y W H on a plain white backdrop (no grid).
+    fn scene(x: f64, y: f64, w: f64, h: f64) -> Scene {
+        let mut s = Scene::default();
+        let n = Node {
+            id: "a".into(), x, y, w, h, title: String::new(), markup: "ignored".into(),
+            kind: NodeKind::Image, color: None,
+        };
+        s.set_nodes(vec![n]).unwrap();
+        s.backdrop = vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: BG, bottom: BG }];
+        s
+    }
+
+    fn render(s: &mut Scene, w: i32, h: i32) -> Vec<u32> {
+        let mut px = vec![0u32; (w * h) as usize];
+        unsafe { s.render(px.as_mut_ptr(), w, h, View { x: 0.0, y: 0.0, zoom: 1.0 }) }.unwrap();
+        px
+    }
+
+    #[test]
+    fn tinted_svg() {
+        let path = svg("tint.svg", 10, 20, r#"<rect width="10" height="20"/>"#);
+        let mut s = scene(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(s.set_node_image("a", Some(&path), Some(0x2563eb), false), Some(true));
+        assert_eq!(s.set_node_image("zz", Some(&path), None, false), None);
+        // The image is 50 x 100, centered: x 25 to 75.
+        let px = render(&mut s, 120, 100);
+        assert_eq!(px[50 * 120 + 50], 0xff2563eb);
+        assert_eq!(px[50 * 120 + 26], 0xff2563eb);
+        assert_eq!(px[50 * 120 + 24], 0xff000000 | BG);
+        // The cache gives the same image. set_nodes keeps the image of an ID that stays.
+        assert!(Rc::ptr_eq(&load(&path).unwrap(), &load(&path).unwrap()));
+        let n = s.node("a").unwrap().clone();
+        s.set_nodes(vec![n.clone()]).unwrap();
+        assert_eq!(render(&mut s, 120, 100), px);
+        assert_eq!(s.text_height("a"), Some(100.0));
+        // Without a tint: the colors of the image (black).
+        s.set_node_image("a", Some(&path), None, false);
+        assert_eq!(render(&mut s, 120, 100)[50 * 120 + 50], 0xff000000);
+        // remove_node drops the image: a new node with the same ID has none.
+        s.remove_node("a");
+        s.put_node(n);
+        assert_ne!(render(&mut s, 120, 100)[50 * 120 + 50], 0xff000000);
+    }
+
+    #[test]
+    fn image_is_on_the_bottom_of_the_box() {
+        // A wide image (100 x 50) in a 100 x 100 box at (10, 10): y 60 to 110.
+        let path = svg("bottom.svg", 20, 10, r#"<rect width="20" height="10"/>"#);
+        let mut s = scene(10.0, 10.0, 100.0, 100.0);
+        assert_eq!(s.set_node_image("a", Some(&path), Some(0xff0000), false), Some(true));
+        let px = render(&mut s, 120, 120);
+        assert_eq!(px[109 * 120 + 60], 0xffff0000, "the last row of the box");
+        assert_eq!(px[110 * 120 + 60], 0xff000000 | BG);
+        assert_eq!(px[59 * 120 + 60], 0xff000000 | BG);
+    }
+
+    #[test]
+    fn flip_mirrors_the_image() {
+        // A triangle in the left part: its anti-aliased side shows a bad mirror.
+        let path = svg("flip.svg", 20, 20, r#"<path d="M0 0L9 3L2 20Z"/>"#);
+        let mut s = scene(0.0, 0.0, 100.0, 100.0);
+        s.set_node_image("a", Some(&path), None, false);
+        let plain = render(&mut s, 100, 100);
+        s.set_node_image("a", Some(&path), None, true);
+        let flipped = render(&mut s, 100, 100);
+        assert_ne!(plain, flipped);
+        for y in 0..100 {
+            for x in 0..100 {
+                assert_eq!(flipped[y * 100 + x], plain[y * 100 + 99 - x], "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_file_draws_a_placeholder() {
+        let mut s = scene(10.0, 10.0, 80.0, 80.0);
+        let empty = {
+            let mut e = scene(10.0, 10.0, 80.0, 80.0);
+            e.remove_node("a");
+            render(&mut e, 100, 100)
+        };
+        assert_eq!(s.set_node_image("a", Some(Path::new("/nonexistent/rary.svg")), None, false), Some(false));
+        let bad = file("bad.svg", b"<svg not closed");
+        assert_eq!(s.set_node_image("a", Some(&bad), None, false), Some(false));
+        let px = render(&mut s, 100, 100);
+        let changed = |x0: usize, x1: usize, y0: usize, y1: usize| {
+            (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * 100 + x)).filter(|&i| px[i] != empty[i]).count()
+        };
+        // The dashed border, and the "?" in the middle.
+        assert!(changed(0, 100, 8, 14) > 20);
+        assert!(changed(35, 65, 35, 65) > 20);
+        // No file: the same placeholder.
+        assert_eq!(s.set_node_image("a", None, None, false), Some(false));
+        assert_eq!(render(&mut s, 100, 100), px);
+    }
+
+    #[test]
+    fn png_file() {
+        let img = ImageSurface::create(Format::ARgb32, 4, 2).unwrap();
+        {
+            let c = Context::new(&img).unwrap();
+            c.set_source_rgb(0.0, 1.0, 0.0);
+            c.paint().unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("rary-test-{}-image.png", std::process::id()));
+        img.write_to_png(&mut std::fs::File::create(&path).unwrap()).unwrap();
+        let mut s = scene(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(s.set_node_image("a", Some(&path), None, false), Some(true));
+        // 100 x 50 at the bottom.
+        let px = render(&mut s, 100, 100);
+        assert_eq!(px[75 * 100 + 50], 0xff00ff00);
+        assert_eq!(px[25 * 100 + 50], 0xff000000 | BG);
+        // A tint fills the alpha.
+        s.set_node_image("a", Some(&path), Some(0x123456), false);
+        assert_eq!(render(&mut s, 100, 100)[75 * 100 + 50], 0xff123456);
+    }
+}

@@ -33,3 +33,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Minimap (`m`, `rary-toggle-minimap`, option `rary-minimap`): a press centers the view, a drag moves it.
 - Auto layout (`L`, `rary-layout`): a force-directed layout without overlaps, animated, one undo step, stopped by any input.
 - `rary-showcase` and `make showcase`: a film in which rary draws the call graph of its own source code.
+- Image nodes (kind `"image"`, `rary-core-set-node-image`): an SVG or PNG file with a tint and a mirror, on the bottom of the node box, with a label below; a dashed box with a "?" when the file cannot be read.
+- Backdrop (`rary-core-set-backdrop`): world rectangles with vertical gradients below the scene, in place of the dots.
+- HUD (`rary-core-set-hud`): texts at fixed places on the canvas, with an outline in the background color.
+- Example `sprites` (`out/sprites.png`) and a sprite case in the renderer benchmark.

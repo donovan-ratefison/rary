@@ -13,6 +13,8 @@ emacs = { version = "0.23", features = ["emacs-32-experimental"] }
 cairo-rs = { version = "0.22", features = ["png"] }
 pango = { version = "0.22", features = ["v1_44"] }
 pangocairo = "0.22"
+# SVG node images. No text, no system fonts, no raster images in the SVG: sprites are shapes.
+resvg = { version = "0.50", default-features = false }
 
 [profile.release]
 opt-level = 3

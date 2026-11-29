@@ -30,7 +30,8 @@ Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
 - `MARKUP`: Pango markup string (the body). If the markup is not valid, the
   module shows it as plain text.
 - `KIND`: string. `"card"` (default look), `"text"` (text only, no fill, no
-  border), `"frame"` (a titled region for other nodes). An unknown kind is
+  border), `"frame"` (a titled region for other nodes), `"image"` (the image
+  of `rary-core-set-node-image` and a label below it). An unknown kind is
   drawn as `"card"`.
 
 Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
@@ -59,6 +60,9 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-node-opacity BOARD ID ALPHA)` | Set the opacity of node ID, a number from 0.0 to 1.0 (default 1.0). The node and its text draw with this opacity. An edge draws with the smaller opacity of its two nodes. A node at 0.0 does not draw, but the hit test still finds it. `put-node` keeps the opacity, `set-nodes` sets it back to 1.0. For fade-in animations. |
 | `(rary-core-set-time BOARD SECONDS)` | Set the board clock (a float). It sets the phase of the dashes of `"flow"` edges. A render without a clock change draws the same frame. |
 | `(rary-core-set-minimap BOARD FLAG)` | When FLAG is non-nil, each render draws a minimap in the bottom right corner. Nil removes it. |
+| `(rary-core-set-node-image BOARD ID FILE TINT FLIP)` | Set the image of node ID. See "Images" below. Return t when the file is read, else nil. |
+| `(rary-core-set-backdrop BOARD RECTS)` | Replace the backdrop. See "Backdrop" below. Return the count. |
+| `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
 
@@ -66,6 +70,60 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 - `FONT` is a Pango font description string, for example `"Sans 10"`. The
   title uses the semibold variant of this font (bold when the font has no
   semibold face).
+
+## Images
+
+`(rary-core-set-node-image BOARD ID FILE TINT FLIP)`
+
+- `FILE`: the absolute path of a `.svg` or `.png` file, or nil to remove the
+  image. A file name that does not end with `.svg` is read as PNG. The SVG
+  text, fonts and raster images in an SVG are not drawn.
+- `TINT`: a color or nil. With a color, the alpha of the image is filled with
+  this color. With nil, the image keeps its colors.
+- `FLIP`: non-nil draws a horizontal mirror of the image.
+- Return t when the file is read and parsed, nil when it is not (or when FILE
+  is nil). An unknown ID is an error.
+- The image is a part of the node. `put-node`, `move-node` and `raise-node`
+  keep it. `set-nodes` keeps the image of an ID that stays. `remove-node`
+  removes it.
+- Only a node of kind `"image"` draws its image. A node of another kind keeps
+  the image and does not draw it.
+- The module keeps the parsed files of the process by path, so two nodes with
+  the same file share it. A call reads the file again when its modification
+  time changed. The drawn nodes keep the image of their last call.
+
+## Backdrop
+
+`(rary-core-set-backdrop BOARD RECTS)`
+
+- RECTS: a vector of `[X0 Y0 X1 Y1 TOP BOTTOM]`. Each rectangle is in world
+  coordinates, filled with a vertical gradient from the color TOP (at Y0) to
+  the color BOTTOM (at Y1). The same color gives a plain fill. The
+  coordinates can be very large (for example +-1e6) for "infinite" bands.
+- The rectangles draw in order, on the background color, below the edges and
+  the nodes. The sides of a rectangle are on whole pixels, so two rectangles
+  with a common side have no seam.
+- When RECTS is not empty, the background dots are not drawn. An empty
+  vector removes the backdrop, and the dots come back.
+- The minimap and `rary-core-bounds` do not use the backdrop.
+
+## HUD
+
+`(rary-core-set-hud BOARD ITEMS)`
+
+- ITEMS: a vector of `[TEXT FX PY ALIGN SIZE COLOR]`. Each item is a text at
+  a fixed place on the canvas. The view and the zoom do not move it.
+- `FX`: the anchor x, a fraction from 0.0 to 1.0 of the canvas width.
+- `PY`: logical pixels from the top of the canvas to the top of the text.
+  A negative PY is from the bottom of the canvas to the bottom of the text.
+- `ALIGN`: `"left"`, `"center"` or `"right"`: the left side, the middle or
+  the right side of the text is on the anchor.
+- `SIZE`: the font size in logical points (a number, 0 to 1000). The font is
+  the semibold variant of the theme font family.
+- `COLOR`: a color, or nil for the theme title color.
+- The text has an outline of 3 logical pixels in the background color, so it
+  stays readable on the scene. The HUD draws above all, but below the
+  minimap.
 
 ## Drawing
 
@@ -93,7 +151,16 @@ Look (all colors come from the theme, so light and dark themes both work):
   title color mixed with the fill.
 - `"frame"`: thin rounded border, very light fill of COLOR or of the theme
   border color, title above the top left corner in the text color.
-- A selected node has a 2 pixel border in the selection color, a soft glow
+- `"image"`: no fill, no border, no shadow. The image fits in the box W x H
+  and keeps its proportions. It is centered on x and on the bottom of the box
+  (sprites stand on a ground). An SVG draws at its size on the screen (zoom
+  and pixel scale), a PNG is scaled. The node opacity applies. The TITLE
+  (when not empty) is one line centered below the box, 4 logical pixels
+  under its bottom, in the look of an edge label. It ends with an ellipsis
+  after max(W, 160) world units. MARKUP and COLOR are not drawn. A node
+  without an image (never set, nil, or a file that cannot be read) draws a
+  dashed rounded box in the edge color with a "?" in the middle.
+- A selected node (all kinds) has a 2 pixel border in the selection color, a soft glow
   in the selection color around it, a port (disc at the middle of the right
   side) and a resize handle (square centered on the bottom right corner).
   They have a constant size in pixels.
@@ -113,16 +180,17 @@ Look (all colors come from the theme, so light and dark themes both work):
   line that is wider than the node at a character, also in a `<tt>` table
   line or an `allow_breaks="false"` span (tested with Pango 1.56): make the
   node wide enough for a table.
-- Text smaller than 7 logical pixels shows as placeholder bars. The text
-  draws at a zoom of sqrt(1.1)^k, the largest step that is not larger than
-  ZOOM (at most 4.9 % smaller). The zoom steps of x 1.1 are exact.
+- Text smaller than 7 logical pixels shows as placeholder bars. An edge
+  label does not show, an image label shows as one bar. The text draws at
+  a zoom of sqrt(1.1)^k, the largest step that is not larger than ZOOM (at
+  most 4.9 % smaller). The zoom steps of x 1.1 are exact.
 
 ## Geometry questions
 
 | Function | Result |
 |---|---|
 | `(rary-core-hit BOARD X Y TOLERANCE)` | The top element at the world point X, Y, or nil. See below. |
-| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. |
+| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. |
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |

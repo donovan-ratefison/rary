@@ -1,5 +1,6 @@
 //! Emacs glue for `rary-core`: the functions of docs/module-api.md.
 
+pub mod image;
 pub mod render;
 
 use std::cell::{Cell, RefCell};
@@ -7,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use emacs::{defun, Env, Error, Result, Value, Vector};
-use render::{Edge, EdgeKind, Node, NodeKind, Scene, Theme, View};
+use render::{Backdrop, Edge, EdgeKind, HudItem, Node, NodeKind, Scene, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -87,6 +88,33 @@ fn edge(v: Vector<'_>) -> Result<Edge> {
         label: v.get(3)?,
         kind: EdgeKind::parse(&v.get::<String>(4)?),
     })
+}
+
+/// [X0 Y0 X1 Y1 TOP BOTTOM]
+fn backdrop(v: Vector<'_>) -> Result<Backdrop> {
+    let v = sized(v, 6, "Backdrop")?;
+    let rect = [num(v.get(0)?)?, num(v.get(1)?)?, num(v.get(2)?)?, num(v.get(3)?)?];
+    if !rect.iter().all(|c| c.is_finite()) {
+        return Err(Error::msg(format!("Bad backdrop rectangle {rect:?}")));
+    }
+    Ok(Backdrop { rect, top: color(v.get(4)?)?, bottom: color(v.get(5)?)? })
+}
+
+/// [TEXT FX PY ALIGN SIZE COLOR]
+fn hud_item(v: Vector<'_>) -> Result<HudItem> {
+    let v = sized(v, 6, "HUD item")?;
+    let align = match v.get::<String>(3)?.as_str() {
+        "left" => 0.0,
+        "center" => 0.5,
+        "right" => 1.0,
+        a => return Err(Error::msg(format!("Bad HUD align {a}"))),
+    };
+    let (fx, py, size) = (num(v.get(1)?)?, num(v.get(2)?)?, num(v.get(4)?)?);
+    if !((0.0..=1.0).contains(&fx) && py.is_finite() && size > 0.0 && size <= 1000.0) {
+        return Err(Error::msg(format!("Bad HUD item: FX {fx}, PY {py}, SIZE {size}")));
+    }
+    let color = v.get::<Option<Value>>(5)?.map(color).transpose()?;
+    Ok(HudItem { text: v.get(0)?, fx, py, align, size, color })
 }
 
 fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
@@ -311,4 +339,37 @@ fn set_node_opacity(board: i64, id: String, alpha: Value<'_>) -> Result<()> {
 fn bounds<'e>(env: &'e Env, board: i64) -> Result<Option<Value<'e>>> {
     let b = with_board(board, |s| Ok(s.bounds()))?;
     b.map(|[x, y, w, h]| env.vector((x, y, w, h))).transpose()
+}
+
+/// Set the image of node ID: FILE (`.svg` or `.png`) or nil, TINT color or nil, FLIP non-nil
+/// for a mirror. Return t when the file is read.
+#[defun]
+fn set_node_image(board: i64, id: String, file: Option<String>, tint: Option<Value<'_>>, flip: Value<'_>) -> Result<bool> {
+    let tint = tint.map(color).transpose()?;
+    let flip = flip.is_not_nil();
+    with_board(board, |s| {
+        s.set_node_image(&id, file.as_deref().map(std::path::Path::new), tint, flip).ok_or_else(|| unknown("node", &id))
+    })
+}
+
+/// Replace the backdrop with RECTS, a vector of [X0 Y0 X1 Y1 TOP BOTTOM]. Return the count.
+#[defun]
+fn set_backdrop(board: i64, rects: Vector<'_>) -> Result<usize> {
+    let out = (0..rects.len()).map(|i| backdrop(rects.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| {
+        s.backdrop = out;
+        Ok(count)
+    })
+}
+
+/// Replace the HUD with ITEMS, a vector of [TEXT FX PY ALIGN SIZE COLOR]. Return the count.
+#[defun]
+fn set_hud(board: i64, items: Vector<'_>) -> Result<usize> {
+    let out = (0..items.len()).map(|i| hud_item(items.get(i)?)).collect::<Result<Vec<_>>>()?;
+    let count = out.len();
+    with_board(board, |s| {
+        s.hud = out;
+        Ok(count)
+    })
 }
