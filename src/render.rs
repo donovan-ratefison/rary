@@ -12,6 +12,10 @@ use crate::image::{self, Image, NodeImage};
 use crate::stroke::Mask;
 use crate::tone;
 
+#[path = "route.rs"]
+pub mod route;
+use route::Route;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
     Card,
@@ -43,6 +47,8 @@ pub enum EdgeKind {
     Dashed,
     /// An arrow with dashes that move from the source to the target with the board clock.
     Flow,
+    /// An arrow on a rounded orthogonal path (see `route::step`).
+    Step,
 }
 
 impl EdgeKind {
@@ -52,6 +58,7 @@ impl EdgeKind {
             "line" => EdgeKind::Line,
             "dashed" => EdgeKind::Dashed,
             "flow" => EdgeKind::Flow,
+            "step" => EdgeKind::Step,
             _ => EdgeKind::Arrow,
         }
     }
@@ -346,6 +353,12 @@ pub struct Scene {
     pub overlay_rect: Option<[f64; 4]>,
     /// Edge in creation [X0 Y0 X1 Y1].
     pub overlay_line: Option<[f64; 4]>,
+    /// Edge in creation with its target (`rary-core-set-link`).
+    pub link: Option<route::Link>,
+    /// The source side that the user chose, by edge ID. `set_edges` empties it.
+    pub edge_sides: HashMap<String, Side>,
+    /// True when the `flow` edges draw a pulse in place of the dashes.
+    pub flow_pulse: bool,
     /// Rectangles below the edges and nodes, in order. When there are some, the dots are not drawn.
     pub backdrop: Vec<Backdrop>,
     /// Texts above the scene, below the minimap.
@@ -622,7 +635,7 @@ fn inner_width(n: &Node) -> f64 {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Side {
+pub enum Side {
     Left,
     Right,
     Top,
@@ -1052,7 +1065,7 @@ pub(crate) fn mix(a: u32, b: u32, t: f64) -> u32 {
 
 /// One edge to draw in a frame.
 struct Visible<'a> {
-    p: [(f64, f64); 4],
+    p: Route,
     e: &'a Edge,
     /// The edge or one of its nodes is selected.
     sel: bool,
@@ -1098,7 +1111,7 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
     if len <= 0.0 {
         return Ok(());
     }
-    let part = |v: &Visible| if len < 1.0 { sub_curve(&v.p, len) } else { v.p };
+    let part = |v: &Visible| if len < 1.0 { v.p.part(len) } else { v.p };
     let head_alpha = if len < 1.0 { ((len - 0.7) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
     let cut = head_alpha >= 1.0;
     if dash_style(g[0].e.kind) == 0 {
@@ -1106,8 +1119,8 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
         let m = cr.matrix();
         for v in g {
             let q = part(v);
-            let p = if v.e.kind == EdgeKind::Line || !cut { q } else { cut_end(&q, head * 0.7) };
-            mask.curve(&p.map(|(x, y)| m.transform_point(x, y)), width * m.xx() / 2.0);
+            let p = if v.e.kind == EdgeKind::Line || !cut { q } else { q.cut_end(head * 0.7) };
+            p.to_mask(mask, &m, width * m.xx() / 2.0);
         }
         let f = |s: u32| ((color >> s) & 0xff) as f64 / 255.0;
         mask.paint(cr, (f(16), f(8), f(0), alpha))?;
@@ -1115,13 +1128,13 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
             return Ok(());
         }
         for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
-            add_head(cr, &part(v), head);
+            part(v).add_head(cr, head);
         }
         rgba(cr, color, alpha * head_alpha);
         return cr.fill();
     }
     for v in g {
-        add_curve(cr, &part(v), (v.e.kind != EdgeKind::Line && cut).then_some(head));
+        part(v).add(cr, (v.e.kind != EdgeKind::Line && cut).then_some(head));
     }
     cr.set_line_width(width);
     match dash_style(g[0].e.kind) {
@@ -1143,7 +1156,7 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
         return Ok(());
     }
     for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
-        add_head(cr, &part(v), head);
+        part(v).add_head(cr, head);
     }
     rgba(cr, color, alpha * head_alpha);
     cr.fill()
@@ -1168,6 +1181,9 @@ impl Default for Scene {
             selected_edges: HashSet::new(),
             overlay_rect: None,
             overlay_line: None,
+            link: None,
+            edge_sides: HashMap::new(),
+            flow_pulse: false,
             backdrop: Vec::new(),
             hud: Vec::new(),
             hud_style: None,
@@ -1618,7 +1634,7 @@ impl Scene {
             let port = selected || (fx.port >= 0.5 && matches!(n.kind, NodeKind::Card | NodeKind::Text));
             if n.kind != NodeKind::Image
                 && port
-                && ((x - nx - w).powi(2) + (y - ny - h / 2.0).powi(2)).sqrt() <= PORT_PX * (1.0 + PORT_GROW * fx.grow) * px + tol
+                && route::port_at(nx, ny, w, h, (x, y), PORT_PX * (1.0 + PORT_GROW * fx.grow) * px + tol)
             {
                 return Some(("node", n.id.clone(), "port"));
             }
@@ -1646,7 +1662,9 @@ impl Scene {
         let mut best: Option<(f64, &Edge)> = None;
         for e in &self.edges {
             let (Some(a), Some(b)) = (self.node(&e.from), self.node(&e.to)) else { continue };
-            let d = curve_distance((x, y), &curve(a, b));
+            let p = route::edge_path(a, b, e.kind, self.edge_sides.get(&e.id).copied());
+            let on_label = self.label_box(e, &p).is_some_and(|[lx, ly, lw, lh]| inside(x, y, lx, ly, lw, lh));
+            let Some(d) = (if on_label { Some(0.0) } else { p.distance((x, y), tol) }) else { continue };
             if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, e));
             }
@@ -2143,15 +2161,13 @@ impl Scene {
             if alpha <= 0.0 {
                 continue;
             }
+            let side = if self.edge_sides.is_empty() { None } else { self.edge_sides.get(&e.id).copied() };
             let p = match (a.fx.lift, b.fx.lift) {
-                (0.0, 0.0) => curve(&a.node, &b.node),
-                _ => curve(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px)),
+                (0.0, 0.0) => route::edge_path(&a.node, &b.node, e.kind, side),
+                _ => route::edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, side),
             };
-            let xs = p.map(|q| q.0);
-            let ys = p.map(|q| q.1);
-            let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
-            let max = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-            if !outside(min(xs), min(ys), max(xs), max(ys)) {
+            let [bx0, by0, bx1, by1] = p.bbox();
+            if !outside(bx0, by0, bx1, by1) {
                 let sel = self.selected_edges.contains(&e.id)
                     || (!self.selected_nodes.is_empty()
                         && (self.selected_nodes.contains(&e.from) || self.selected_nodes.contains(&e.to)));
@@ -2184,14 +2200,20 @@ impl Scene {
                         .iter()
                         .filter(|v| (v.dim > 0.0) == dimmed && v.sel == sel && plain(v) && dash_style(v.e.kind) == style)
                         .collect();
-                    if !g.is_empty() {
+                    if !g.is_empty() && style == 2 && self.flow_pulse {
+                        route::pulse_group(cr, &mut mask, &g, color(g[0]), t.selection, 1.0, px, self.time)?;
+                    } else if !g.is_empty() {
                         edge_group(cr, &mut mask, &g, color(g[0]), 1.0, px, self.time)?;
                     }
                 }
             }
         }
         for v in visible.iter().filter(|v| !plain(v)) {
-            edge_group(cr, &mut mask, &[v], color(v), v.alpha, px, self.time)?;
+            if self.flow_pulse && dash_style(v.e.kind) == 2 {
+                route::pulse_group(cr, &mut mask, &[v], color(v), t.selection, v.alpha, px, self.time)?;
+            } else {
+                edge_group(cr, &mut mask, &[v], color(v), v.alpha, px, self.time)?;
+            }
         }
         self.mask = Some(mask);
         if draw_text {
@@ -2209,7 +2231,7 @@ impl Scene {
                 // Centered lines start at the logical x, not at 0.
                 let r = l.extents().1;
                 let (lx, lw, lh) = (units(r.x()), units(r.width()), units(r.height()));
-                let (mx, my) = bezier(&v.p, 0.5);
+                let (mx, my) = v.p.middle();
                 let radius = if l.line_count() > 1 { LABEL_RADIUS } else { (lh + 4.0) / 2.0 };
                 rounded(cr, mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, lw + 12.0, lh + 4.0, radius);
                 // A growing edge shows its label with the part of the curve that it draws.
@@ -2468,7 +2490,7 @@ impl Scene {
                 }
             }
 
-            // The port of a selected node, or the port hint of a card that is not selected.
+            // The ports of a selected node, or the port hint of a card that is not selected.
             let port = match tools {
                 true => fx.select,
                 false if matches!(kind, NodeKind::Card | NodeKind::Text) => fx.port,
@@ -2476,15 +2498,9 @@ impl Scene {
             };
             let ink = |c: u32, a: f64| if a >= 1.0 { rgb(cr, c) } else { rgba(cr, c, a) };
             if port > 0.0 {
-                // Port: a disc with a ring in the background color.
-                let (cx, cy) = (x + w, y + h / 2.0);
+                // Ports: discs in the middle of the sides, with a ring in the background color.
                 let k = 1.0 + PORT_GROW * fx.grow;
-                ink(t.background, port);
-                cr.arc(cx, cy, (PORT_PX * k + 1.5) * px, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                ink(t.selection, port);
-                cr.arc(cx, cy, PORT_PX * k * px, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
+                route::draw_ports(cr, [x, y, w, h], PORT_PX * k * px, 1.5 * px, t.background, t.selection, port)?;
             }
             if tools {
                 // Resize handle: a hollow square centered on the corner, on pixel edges.
@@ -2535,6 +2551,7 @@ impl Scene {
             add_head(cr, &p, head);
             cr.fill()?;
         }
+        self.draw_link(cr, view, px)?;
         cr.identity_matrix();
         self.draw_popover(cr, width, height, view)?;
         self.draw_hud(cr, width, height)?;

@@ -1,0 +1,283 @@
+;;; rary-link-test.el --- Tests for linking and edge styles  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; The magnetic link drag, the ports, the source side of an edge, the
+;; default edge kind, the `step' kind and the flow style.  Run in
+;; batch: no window shows the board, the zoom is 1 and a canvas pixel
+;; is a world unit.
+
+;;; Code:
+
+(require 'ert)
+(require 'rary-file)
+
+(declare-function rary-core-hit "rary-core" (board x y tolerance))
+(declare-function rary-core-edge-ends "rary-core" (board from to side))
+(declare-function rary-core-set-edge-side "rary-core" (board id side))
+(declare-function rary-core-set-link "rary-core" (board link))
+(declare-function rary-core-set-flow-style "rary-core" (board style))
+
+(defmacro rary-link-test--with-board (&rest body)
+  "Run BODY in a new board with the nodes a, b and c, then kill it.
+A is at 0, 0, B at the right of A and C below A, all 100 x 50."
+  (declare (indent 0))
+  `(let ((buf (rary-board-create "*rary-link-test*")))
+     (unwind-protect
+         (with-current-buffer buf
+           (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+           (rary-add-node :id "b" :x 300 :y 0 :w 100 :h 50)
+           (rary-add-node :id "c" :x 0 :y 200 :w 100 :h 50)
+           (setq rary--undo nil)
+           ,@body)
+       (kill-buffer buf))))
+
+(defun rary-link-test--start (from x y)
+  "Start a link drag from the port of FROM nearest to world X, Y."
+  (rary-select (list from))
+  (rary--link-start from x y))
+
+(ert-deftest rary-link-test-ports-on-four-sides ()
+  (rary-link-test--with-board
+    (rary-select '("a"))
+    (pcase-dolist (`(,side ,x . ,y) (rary--ports (rary-node "a")))
+      (should (equal (rary-hit x y) '(node "a" port)))
+      (should (equal (car (rary--port-at (rary-node "a") (+ x 2) (- y 1))) side)))
+    (should (equal (mapcar #'car (rary--ports (rary-node "a"))) '("right" "left" "top" "bottom")))
+    (should (equal (rary-hit 50 25) '(node "a" body)))
+    ;; A node that is not selected has no port.
+    (rary-select nil)
+    (should (equal (rary-hit 0 25) '(node "a" body)))
+    (let ((link (rary-link-test--start "a" 49 1)))
+      (should (equal (rary--link-side link) "top"))
+      (should (equal (list (rary--link-x0 link) (rary--link-y0 link)) '(50.0 0)))
+      (should (equal (rary--link-end link) '(50.0 . 0))))))
+
+(ert-deftest rary-link-test-magnetic-target ()
+  (rary-link-test--with-board
+    (rary-add-edge "a" "c" :id "ac")
+    (rary-add-node :id "cap" :x 600 :y 0 :w 100 :h 50 :kind 'caption)
+    ;; On B, and up to 24 pixels from its box.
+    (should (equal (rary--link-candidate "a" 350 25) '("b" . t)))
+    (should (equal (rary--link-candidate "a" 280 25) '("b" . t)))
+    (should (equal (rary--link-candidate "a" 277 25) '("b" . t)))
+    (should-not (rary--link-candidate "a" 275 25))
+    (should (equal (rary--link-candidate "a" 290 -15) '("b" . t)))
+    ;; The threshold is in pixels: at zoom 2 it is 12 world units.
+    (let ((rary--zoom 2.0))
+      (should-not (rary--link-candidate "a" 570 50))
+      (should (equal (rary--link-candidate "a" 580 50) '("b" . t))))
+    ;; C has an edge from A already: it is a target that does not take the edge.
+    (should (equal (rary--link-candidate "a" 50 210) '("c" . nil)))
+    (should (equal (rary--link-candidate "a" 50 190) '("c" . nil)))
+    ;; The edge goes the other way: C to A is new.
+    (should (equal (rary--link-candidate "c" 50 25) '("a" . t)))
+    ;; The source: only deep inside it, and it does not take the edge.
+    (should-not (rary--link-candidate "a" 100 25))
+    (should-not (rary--link-candidate "a" 110 25))
+    (should (equal (rary--link-candidate "a" 50 25) '("a" . nil)))
+    ;; A caption never takes an edge.
+    (should-not (rary--link-candidate "a" 650 25))
+    ;; The nearest of two near cards.
+    (rary-add-node :id "d" :x 300 :y 70 :w 100 :h 50)
+    (should (equal (rary--link-candidate "a" 290 30) '("b" . t)))
+    (should (equal (rary--link-candidate "a" 290 66) '("d" . t)))))
+
+(ert-deftest rary-link-test-snap-animation ()
+  (rary-link-test--with-board
+    (let ((rary-animate t)
+          (link (rary-link-test--start "a" 100 25)))
+      ;; Free: the end is at the pointer, nothing moves.
+      (should-not (rary--link-step link 200 30 10.0))
+      (should (equal (rary--link-end link) '(200.0 . 30.0)))
+      (should (null (rary--link-target link)))
+      ;; Near B: the end moves to the anchor of the final edge, the left side of B.
+      (should (rary--link-step link 285 30 11.0))
+      (should (equal (rary--link-target link) "b"))
+      (should (equal (rary--link-end link) '(200.0 . 30.0)))
+      (should (equal (rary--link-amount link) 0.0))
+      (should (equal (butlast (rary--link-anchor link)) '(300.0 25.0 "left")))
+      (should (rary--link-step link 285 30 11.04))
+      (let ((e (rary--link-end link)))
+        (should (< 280 (car e) 300))
+        (should (< 25 (cdr e) 30))
+        (should (< 0.8 (rary--link-amount link) 0.9)))
+      (should-not (rary--link-step link 285 30 11.08))
+      (should (equal (rary--link-end link) '(300.0 . 25.0)))
+      (should (equal (rary--link-amount link) 1.0))
+      ;; Away from B: back to the pointer in the same time.
+      (should (rary--link-step link 200 100 12.0))
+      (should (equal (rary--link-end link) '(300.0 . 25.0)))
+      (should-not (rary--link-step link 200 100 12.1))
+      (should (equal (rary--link-end link) '(200.0 . 100.0)))
+      ;; Near C, which has no edge from A yet: valid.  With an edge: not valid,
+      ;; no anchor, the end stays at the pointer.
+      (rary-add-edge "a" "c" :id "ac")
+      (rary--link-step link 50 195 13.0)
+      (should (equal (rary--link-target link) "c"))
+      (should-not (rary--link-valid link))
+      (should-not (rary--link-anchor link))
+      (rary--link-step link 50 195 13.2)
+      (should (equal (rary--link-end link) '(50.0 . 195.0)))
+      (should (equal (rary--link-amount link) 1.0)))
+    ;; Without animation: the end is at the anchor at once.
+    (let ((rary-animate nil)
+          (link (rary-link-test--start "a" 100 25)))
+      (should-not (rary--link-step link 285 30 20.0))
+      (should (equal (rary--link-end link) '(300.0 . 25.0))))))
+
+(ert-deftest rary-link-test-release-and-retract ()
+  (rary-link-test--with-board
+    (let ((link (rary-link-test--start "a" 100 25)))
+      (rary--link-step link 285 30 1.0)
+      ;; A release on B adds the edge, with the default kind and no label.
+      (let ((id (rary--link-release link 285 30 nil)))
+        (should (equal (list (rary-edge-from (rary-edge id)) (rary-edge-to (rary-edge id))
+                             (rary-edge-kind (rary-edge id)) (rary-edge-label (rary-edge id))
+                             (rary-edge-data (rary-edge id)))
+                       '("a" "b" arrow nil nil))))
+      ;; A second release on B adds nothing: the edge exists.
+      (should-not (rary--link-release link 285 30 nil))
+      (should (= (length (rary-edges)) 1)))
+    ;; A release on nothing: the end goes back to the port, with an ease-in motion.
+    (let ((link (rary-link-test--start "a" 100 25))
+          (rary-animate t)
+          fn)
+      (rary--link-step link 200 120 1.0)
+      (cl-letf (((symbol-function 'rary--visible-p) #'always)
+                ((symbol-function 'rary--clock) #'ignore))
+        (should-not (rary--link-release link 200 120 nil))
+        (setq fn (cdr (assoc 'link rary--anims))))
+      (should fn)
+      (should (= (length (rary-edges)) 1))
+      (let ((t0 (float-time)))
+        (should (funcall fn (+ t0 0.075)))
+        ;; Ease-in: a quarter of the way at the half of the time.
+        (let ((e (rary--link-end link)))
+          (should (< 172 (car e) 177))
+          (should (< 92 (cdr e) 97)))
+        (should-not (funcall fn (+ t0 0.2)))
+        (should (equal (rary--link-end link) '(100 . 25.0)))))
+    ;; Without a window, the retract ends at once.
+    (let ((link (rary-link-test--start "a" 100 25)))
+      (rary--link-step link 200 120 1.0)
+      (rary--link-release link 200 120 nil)
+      (should-not (assoc 'link rary--anims)))))
+
+(ert-deftest rary-link-test-control-release-adds-a-node ()
+  (rary-link-test--with-board
+    (let ((link (rary-link-test--start "a" 100 25))
+          (rary-default-edge-kind 'step))
+      (rary--link-step link 600 300 1.0)
+      (let* ((id (rary--link-release link 600 300 t))
+             (e (rary-edge id))
+             (n (rary-node (rary-edge-to e))))
+        (should (equal (rary-edge-from e) "a"))
+        (should (eq (rary-edge-kind e) 'step))
+        ;; The new node is centered on the drop point, and selected.
+        (should (= (+ (rary-node-x n) (/ (rary-node-w n) 2.0)) 600))
+        (should (= (+ (rary-node-y n) (/ (rary-node-h n) 2.0)) 300))
+        (should (equal (rary-selected-nodes) (list (rary-node-id n))))
+        (should (= (length (rary-nodes)) 4))
+        ;; One undo step removes the node and the edge.
+        (rary-undo)
+        (should (= (length (rary-nodes)) 3))
+        (should (null (rary-edges)))))
+    ;; With Control near a card: the card takes the edge, no new node.
+    (let ((link (rary-link-test--start "a" 100 25)))
+      (rary--link-release link 290 25 t)
+      (should (= (length (rary-nodes)) 3))
+      (should (equal (mapcar #'rary-edge-to (rary-edges)) '("b"))))
+    ;; The menu command adds a node at the right and an edge, one undo step.
+    (rary-select '("c"))
+    (let* ((id (rary-link-new-node)) (n (rary-node id)))
+      (should (= (rary-node-x n) 180))
+      (should (= (+ (rary-node-y n) (/ (rary-node-h n) 2.0)) 225))
+      (should (rary--edge-between "c" id))
+      (rary-undo)
+      (should-not (rary-node id)))
+    (rary-select '("a" "b"))
+    (should-error (rary-link-new-node) :type 'user-error)))
+
+(ert-deftest rary-link-test-from-side ()
+  (rary-link-test--with-board
+    ;; From the right port to B at the right: the facing sides, no :from-side.
+    (let ((link (rary-link-test--start "a" 100 25)))
+      (should (equal (rary-edge-data (rary-edge (rary--link-release link 290 25 nil))) nil)))
+    ;; From the top port to C below: the edge keeps the top side.
+    (let* ((link (rary-link-test--start "a" 50 0))
+           (id (progn (rary--link-step link 50 190 1.0)
+                      (rary--link-release link 50 190 nil))))
+      (should (equal (rary-edge-data (rary-edge id)) '(:from-side "top")))
+      (rary-select nil)
+      (should (equal (rary-core-edge-ends rary--board "a" "c" "top")
+                     [50.0 0.0 "top" 0.0 225.0 "left"]))
+      ;; The module draws the edge from the top: the path goes up from A.
+      (should (equal (rary-hit 50 -10) (list 'edge id)))
+      (rary-update-edge id :data nil)
+      (should-not (rary-hit 50 -10))
+      (rary-undo)
+      (should (equal (rary-hit 50 -10) (list 'edge id)))
+      ;; A bad side is no side.
+      (rary-update-edge id :data '(:from-side "nowhere"))
+      (should-not (rary-hit 50 -10)))
+    (should-error (rary-core-set-edge-side rary--board "nope" nil))
+    (should-error (rary-core-edge-ends rary--board "a" "b" "middle"))))
+
+(ert-deftest rary-link-test-file-keeps-side-and-step ()
+  (let* ((dir (make-temp-file "rary-link-test-" t))
+         (file (expand-file-name "b.rary" dir)))
+    (unwind-protect
+        (progn
+          (rary-link-test--with-board
+            (rary-add-edge "a" "b" :id "ab" :kind 'step)
+            (rary-add-edge "a" "c" :id "ac" :data '(:from-side "top"))
+            (rary-file-write file))
+          (should (string-match-p "\"kind\":\"step\"" (with-temp-buffer
+                                                         (insert-file-contents file)
+                                                         (buffer-string))))
+          (let ((buf (rary-board-create "*rary-link-test-2*")))
+            (unwind-protect
+                (with-current-buffer buf
+                  (rary-file-read file)
+                  (should (eq (rary-edge-kind (rary-edge "ab")) 'step))
+                  (should (equal (rary-edge-data (rary-edge "ac")) '(:from-side "top")))
+                  ;; The read sends the side to the module (`rary--sync').
+                  (should (equal (rary-hit 50 -10) '(edge "ac")))
+                  ;; The step path of AB is straight at y = 25.
+                  (should (equal (rary-hit 200 25) '(edge "ab"))))
+              (kill-buffer buf))))
+      (delete-directory dir t))))
+
+(ert-deftest rary-link-test-default-kind-and-flow-style ()
+  (rary-link-test--with-board
+    (setq-local rary-default-edge-kind 'step)
+    (rary-select '("a" "b"))
+    (should (eq (rary-edge-kind (rary-edge (rary-link))) 'step))
+    ;; The API default stays `arrow'.
+    (should (eq (rary-edge-kind (rary-edge (rary-add-edge "b" "c"))) 'arrow))
+    ;; The flow style goes to the module with the theme.
+    (let ((rary-flow-style 'pulse))
+      (rary-refresh-theme))
+    (rary-refresh-theme)
+    (should-error (rary-core-set-flow-style rary--board "sparkle"))
+    ;; The step kind is in the Kind menu of an edge.
+    (let* ((e (car (rary-edges)))
+           (m (progn (rary-select nil (list (rary-edge-id e)))
+                     (rary-context-menu (list 'edge (rary-edge-id e)) 0 0)))
+           (kinds (nth 3 (assq 'kind (cdr m)))))
+      (should (assq 'step (cdr kinds))))))
+
+(ert-deftest rary-link-test-double-click-edits-a-label ()
+  (rary-link-test--with-board
+    (rary-add-edge "a" "b" :id "ab")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "  uses ")))
+      (rary-activate (list 'double-mouse-1 (list (selected-window) 1 '(200 . 25) 0
+                                                 nil 1 '(200 . 25) nil '(200 . 25) '(1 . 1)))))
+    (should (equal (rary-edge-label (rary-edge "ab")) "uses"))
+    (should (equal (rary-selected-edges) '("ab")))))
+
+(provide 'rary-link-test)
+;;; rary-link-test.el ends here

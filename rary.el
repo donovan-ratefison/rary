@@ -78,6 +78,10 @@
 (declare-function rary-core-layout-start "rary-core" (board nodes links params))
 (declare-function rary-core-layout-step "rary-core" (board n))
 (declare-function rary-core-layout-stop "rary-core" (board end))
+(declare-function rary-core-set-edge-side "rary-core" (board id side))
+(declare-function rary-core-edge-ends "rary-core" (board from to side))
+(declare-function rary-core-set-link "rary-core" (board link))
+(declare-function rary-core-set-flow-style "rary-core" (board style))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -266,9 +270,12 @@ applications; the framework does not read it."
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
-LABEL is plain text.  KIND is `arrow', `line', `dashed' or `flow' (an
-arrow with dashes that move from FROM to TO, see `rary-animate').  DATA is a
-free plist for client applications; the framework does not read it."
+LABEL is plain text.  KIND is `arrow', `line', `dashed', `flow' (an
+arrow with dashes that move from FROM to TO, see `rary-animate' and
+`rary-flow-style') or `step' (an arrow on a rounded orthogonal path).
+DATA is a free plist for client applications; the framework reads only
+its key :from-side, the side of FROM where the edge starts (\"left\",
+\"right\", \"top\" or \"bottom\"; without it, the facing sides)."
   id from to label kind data)
 
 ;;; Options and hooks
@@ -409,6 +416,24 @@ the grid off for one drag."
   "Face of the drag guides: the foreground is the color of the guide
 lines, of their end ticks and of the gap labels.  The defaults have a
 contrast of 4.5 or more with a white and with a black background.")
+
+(defcustom rary-default-edge-kind 'arrow
+  "Kind of the edges that the user adds: a link drag, `rary-link',
+a Ctrl release on the background and `rary-link-new-node'.  Set it
+with `setq-local' for one board.  `rary-add-edge' keeps `arrow' as
+its default."
+  :type '(choice (const arrow) (const line) (const dashed) (const flow) (const step)))
+
+(defcustom rary-flow-style 'dashes
+  "Look of the `flow' edges: `dashes' that move from the source to the
+target, or `pulse', a short bright segment in the selection color that
+goes from the source to the target again and again.  After a `setq',
+call `rary-refresh-theme' in the open boards."
+  :type '(choice (const dashes) (const pulse))
+  :set (lambda (sym val)
+         (set-default sym val)
+         (when (fboundp 'rary--theme-changed)
+           (rary--theme-changed))))
 
 (defcustom rary-minimap nil
   "Non-nil means that a new board shows the minimap.
@@ -592,6 +617,14 @@ Do nothing when `rary--bulk' is non-nil."
   (unless rary--bulk
     (apply fn rary--board args)))
 
+(defun rary--send-side (edge)
+  "Send the source side of EDGE, its data key :from-side, to the module.
+A value that is not a side name is no side.  Do nothing when
+`rary--bulk' is non-nil."
+  (let ((side (plist-get (rary-edge-data edge) :from-side)))
+    (rary--send #'rary-core-set-edge-side (rary-edge-id edge)
+                (car (member side '("left" "right" "top" "bottom"))))))
+
 (defun rary--send-image (node)
   "Send the image, the tint and the flip of NODE to the module.
 Do nothing when `rary--bulk' is non-nil."
@@ -607,6 +640,10 @@ Do nothing when `rary--bulk' is non-nil."
       (when (rary-node-image n)
         (rary--send-image n))))
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
+  (let ((rary--bulk nil))
+    (dolist (e (rary-edges))
+      (when (plist-get (rary-edge-data e) :from-side)
+        (rary--send-side e))))
   (rary-core-set-selection rary--board (vconcat rary--selected-nodes)
                            (vconcat rary--selected-edges))
   (rary--schedule)
@@ -786,13 +823,14 @@ graphic display, return the default theme of the module."
 
 (defun rary-refresh-theme ()
   "Send the theme of `rary-theme-function' to the module and redraw.
-Call it after a change of `rary-theme-function' or `rary-exact-colors',
-for example a buffer-local theme function in a mode derived from
-`rary-mode'."
+Call it after a change of `rary-theme-function', `rary-exact-colors'
+or `rary-flow-style', for example a buffer-local theme function in a
+mode derived from `rary-mode'."
   (interactive)
   (rary--check)
   (rary-core-set-theme rary--board (funcall rary-theme-function))
   (rary-core-set-exact-colors rary--board rary-exact-colors)
+  (rary-core-set-flow-style rary--board (if (eq rary-flow-style 'pulse) "pulse" "dashes"))
   (rary--schedule))
 
 (defalias 'rary--send-theme #'rary-refresh-theme)
@@ -939,6 +977,7 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
     (setf (rary-edge-id edge) id)
     (puthash id edge rary--edges)
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
+    (rary--send-side edge)
     (rary--record (list #'rary-delete-edge id))
     (rary--changed 'add 'edge id)
     (when (eq (rary-edge-kind edge) 'flow)
@@ -951,6 +990,7 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
   (let* ((edge (rary--get-edge id))
          (old (rary--set 'rary-edge edge rary--edge-keys plist)))
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
+    (rary--send-side edge)
     (rary--record (cl-list* #'rary-update-edge id old))
     (rary--changed 'update 'edge id)
     (when (eq (rary-edge-kind edge) 'flow)
@@ -2222,6 +2262,216 @@ buffer as modified."
     (with-silent-modifications
       (put-text-property (point-min) (1+ (point-min)) 'pointer shape))))
 
+;;; Linking
+
+(defconst rary--link-magnet-px 24.0
+  "Distance in logical pixels at which a card takes the edge in creation.")
+(defconst rary--link-snap-time 0.08
+  "Seconds of the snap of the edge in creation to the anchor of its target.")
+(defconst rary--link-retract-time 0.15
+  "Seconds of the return of the edge in creation to its port.")
+
+(cl-defstruct (rary--link (:constructor rary--link-make) (:copier nil))
+  "State of a link drag.
+FROM is the source node ID, SIDE the side name of the port of the
+press, X0 and Y0 the world point of that port.  TARGET is the node ID
+near the pointer or nil, VALID non-nil when it can take the edge.
+ANCHOR is (X Y SIDE FIXED) of a valid target: the end of the final
+edge, the side of TARGET that takes it, and FIXED non-nil when the
+edge keeps SIDE as its :from-side.  T0 is the time of the last change
+of TARGET, ORIGIN the end point (X . Y) at that time, END the end
+point on the screen and AMOUNT the progress of the ring, of the dot or
+of the dim, from 0.0 to 1.0."
+  from side x0 y0 target valid anchor (t0 0.0) origin end (amount 0.0))
+
+(defun rary--ease-in (u)
+  "Return the ease-in value of U for a motion from 0 to 1.
+U is clamped to 0..1.  The curve is a square, slow at the start and
+fast at the end.  It gives exactly 0.0 for 0 and exactly 1.0 for 1."
+  (let ((u (min 1.0 (max 0.0 (float u)))))
+    (* u u)))
+
+(defun rary--ports (node)
+  "Return the ports of NODE: a list of (SIDE X . Y), SIDE a side name.
+A port is in the middle of each side.  A drag from a port of a selected
+node adds an edge."
+  (let ((x (rary-node-x node)) (y (rary-node-y node))
+        (w (rary-node-w node)) (h (rary-node-h node)))
+    `(("right" ,(+ x w) . ,(+ y (/ h 2.0))) ("left" ,x . ,(+ y (/ h 2.0)))
+      ("top" ,(+ x (/ w 2.0)) . ,y) ("bottom" ,(+ x (/ w 2.0)) . ,(+ y h)))))
+
+(defun rary--port-at (node x y)
+  "Return the port (SIDE X . Y) of NODE that is nearest to world X, Y."
+  (cl-loop with best and bd
+           for port in (rary--ports node)
+           for d = (+ (expt (- (cadr port) x) 2) (expt (- (cddr port) y) 2))
+           when (or (null bd) (< d bd)) do (setq best port bd d)
+           finally return best))
+
+(defun rary--box-distance (node x y)
+  "Return the distance from world X, Y to the box of NODE.
+It is negative inside the box: minus the distance to the nearest side.
+For a frame, it is the distance to the border, never negative."
+  (let* ((x0 (rary-node-x node)) (y0 (rary-node-y node))
+         (x1 (+ x0 (rary-node-w node))) (y1 (+ y0 (rary-node-h node)))
+         (dx (max (- x0 x) 0 (- x x1)))
+         (dy (max (- y0 y) 0 (- y y1)))
+         (d (if (and (= dx 0) (= dy 0))
+                (- (min (- x x0) (- x1 x) (- y y0) (- y1 y)))
+              (sqrt (+ (* dx dx) (* dy dy))))))
+    (if (eq (rary-node-kind node) 'frame) (abs d) d)))
+
+(defun rary--link-candidate (from px py)
+  "Return (ID . VALID) for the node that takes an edge from FROM, or nil.
+PX, PY is the pointer, a canvas pixel.  The node is the top node under
+the pointer, else the nearest node at `rary--link-magnet-px' logical
+pixels or less.  A node of kind `caption' never takes an edge.  The
+node FROM is a candidate only when the pointer is that far inside it.
+VALID is nil for FROM and for a node that has an edge from FROM
+already."
+  (let* ((w (rary-pixel-to-world px py))
+         (r (/ rary--link-magnet-px rary--zoom))
+         (hit (rary-hit px py))
+         (id (and (eq (car hit) 'node) (cadr hit))))
+    (when (equal id from)
+      (setq id nil))
+    (unless id
+      (cl-loop with bd
+               for n in rary--order
+               for d = (and (not (eq (rary-node-kind n) 'caption))
+                            (rary--box-distance n (car w) (cdr w)))
+               when (and d (if (equal (rary-node-id n) from) (<= d (- r)) (<= d r))
+                         (or (null bd) (< d bd)))
+               do (setq id (rary-node-id n) bd d)))
+    (and id (cons id (not (or (equal id from) (rary--edge-between from id)))))))
+
+(defun rary--link-start (from x y)
+  "Return the state of a link drag from node FROM.
+X, Y is the world point of the press, on a port: the nearest port is
+the start."
+  (let ((port (rary--port-at (rary-node from) x y)))
+    (rary-core-set-link rary--board nil)
+    (rary--stop 'link)
+    (rary--link-make :from from :side (car port) :x0 (cadr port) :y0 (cddr port)
+                     :origin (cdr port) :end (cdr port))))
+
+(defun rary--link-anchor-to (link to)
+  "Return (X Y SIDE FIXED) of an edge of LINK to node TO.
+X, Y is the end of the edge and SIDE the side of TO.  FIXED is non-nil
+when the side of the port is not the side of the facing sides: the edge
+keeps it as its :from-side."
+  (let* ((from (rary--link-from link))
+         (auto (rary-core-edge-ends rary--board from to nil))
+         (fixed (not (equal (aref auto 2) (rary--link-side link))))
+         (v (if fixed (rary-core-edge-ends rary--board from to (rary--link-side link)) auto)))
+    (list (aref v 3) (aref v 4) (aref v 5) fixed)))
+
+(defun rary--link-send (link)
+  "Send the edge in creation of LINK to the module."
+  (let ((target (rary--link-target link)))
+    (rary-core-set-link
+     rary--board
+     (vector (rary--link-x0 link) (rary--link-y0 link) (rary--link-side link)
+             (car (rary--link-end link)) (cdr (rary--link-end link))
+             (nth 2 (rary--link-anchor link)) (symbol-name rary-default-edge-kind)
+             target (rary--link-valid link) (rary--link-amount link)))))
+
+(defun rary--link-step (link px py now)
+  "Move the edge in creation of LINK to the pointer at canvas pixel PX, PY.
+NOW is the time in seconds.  Near a card that takes the edge, the end
+moves to the anchor of the final edge in `rary--link-snap-time' with an
+ease-out motion, and the card shows a ring; a card that cannot take it
+shows a dim.  Send the result to the module.  Return non-nil while the
+end moves: the drag loop then draws a frame without an event."
+  (pcase-let ((`(,id . ,valid) (rary--link-candidate (rary--link-from link) px py))
+              (w (rary-pixel-to-world px py)))
+    (unless (equal id (rary--link-target link))
+      (setf (rary--link-target link) id
+            (rary--link-valid link) valid
+            (rary--link-anchor link) (and id valid (rary--link-anchor-to link id))
+            (rary--link-t0 link) now
+            (rary--link-origin link) (rary--link-end link)))
+    (let* ((anchor (rary--link-anchor link))
+           (goal (if anchor (cons (nth 0 anchor) (nth 1 anchor)) w))
+           (u (if rary-animate (/ (- now (rary--link-t0 link)) rary--link-snap-time) 1.0))
+           (k (rary--ease-out u))
+           (o (rary--link-origin link)))
+      (setf (rary--link-end link) (if (>= u 1.0) goal
+                                    (cons (+ (car o) (* k (- (car goal) (car o))))
+                                          (+ (cdr o) (* k (- (cdr goal) (cdr o))))))
+            (rary--link-amount link) (if id k 0.0))
+      (rary--link-send link)
+      (< u 1.0))))
+
+(defun rary--link-add (link to)
+  "Add the edge of LINK to node TO and return its ID.
+The edge has the kind `rary-default-edge-kind' and no label."
+  (let ((anchor (rary--link-anchor-to link to)))
+    (rary-add-edge (rary--link-from link) to :kind rary-default-edge-kind
+                   :data (and (nth 3 anchor) (list :from-side (rary--link-side link))))))
+
+(defun rary--link-release (link px py control)
+  "End the link drag of LINK at canvas pixel PX, PY.
+On a node that takes the edge, add the edge.  With CONTROL non-nil and
+no node near the pointer, add a node there with `rary-new-node' and
+an edge to it.  Else the edge in creation goes back to its port in
+`rary--link-retract-time' with an ease-in motion.  Return the new
+edge ID, or nil."
+  (pcase-let ((`(,id . ,valid) (rary--link-candidate (rary--link-from link) px py))
+              (w (rary-pixel-to-world px py)))
+    (cond ((and id valid)
+           (rary-core-set-link rary--board nil)
+           ;; The edge in creation is on the final edge already: no
+           ;; `rary-fx' growth of the new edge, which starts at its source.
+           (let ((this-command nil))
+             (rary--link-add link id)))
+          ((and control (not id))
+           (rary-core-set-link rary--board nil)
+           (rary-undo-group
+             (rary--link-add link (rary-new-node (car w) (cdr w)))))
+          (t (rary--link-retract link) nil))))
+
+(defun rary--link-retract (link)
+  "Move the edge in creation of LINK back to its port, then remove it."
+  (let ((t0 (float-time))
+        (from (rary--link-end link))
+        (port (cons (rary--link-x0 link) (rary--link-y0 link))))
+    (setf (rary--link-target link) nil (rary--link-anchor link) nil (rary--link-amount link) 0.0)
+    (rary--link-send link)
+    (rary--animate
+     'link
+     (lambda (now)
+       (let ((u (if (numberp now) (/ (- now t0) rary--link-retract-time) 1.0)))
+         (if (or (null now) (>= u 1.0))
+             (progn (setf (rary--link-end link) port)
+                    (rary-core-set-link rary--board nil)
+                    nil)
+           (let ((k (rary--ease-in u)))
+             (setf (rary--link-end link)
+                   (cons (+ (car from) (* k (- (car port) (car from))))
+                         (+ (cdr from) (* k (- (cdr port) (cdr from))))))
+             (rary--link-send link)
+             t)))))))
+
+(defun rary-link-new-node ()
+  "Add a node at the right of the single selected node and an edge to it.
+The two changes are one undo step.  The edge has the kind
+`rary-default-edge-kind'.  Return the new node ID."
+  (interactive)
+  (rary--check)
+  (pcase rary--selected-nodes
+    (`(,from)
+     (let* ((n (rary-node from))
+            (cy (+ (rary-node-y n) (/ (rary-node-h n) 2.0))))
+       (rary-undo-group
+         (let* ((id (rary-new-node (+ (rary-node-x n) (rary-node-w n) 200) cy))
+                (m (rary-node id)))
+           (rary-move-node id (+ (rary-node-x n) (rary-node-w n) 80)
+                           (- cy (/ (rary-node-h m) 2.0)))
+           (rary-add-edge from id :kind rary-default-edge-kind)
+           id))))
+    (_ (user-error "Select one node"))))
+
 (defun rary-mouse-down (event)
   "Handle the mouse press EVENT and the drag that follows it.
 The element under the pointer and the Shift key choose the action.
@@ -2267,7 +2517,7 @@ except with Alt (Meta) at the press."
            ;; LDX, LDY: the drag offset of the last frame.
            (samples nil) (cx 0.0) (cy 0.0) (tx 0.0) (ty 0.0) (ldx 0.0) (ldy 0.0) (pending nil)
            (last-frame (float-time))
-           starts moved ev index box0 sstate guides)
+           starts moved ev index box0 sstate guides link)
       (pcase mode
         ('edge (let ((edge (cadr hit)))
                  (if shift
@@ -2277,6 +2527,7 @@ except with Alt (Meta) at the press."
         ('minimap (rary--minimap-center map 0 0))
         ('pan (rary--set-pointer 'hand))
         ('resize (setq starts (cons (rary-node-w node) (rary-node-h node))))
+        ('link (setq link (rary--link-start id (car w0) (cdr w0))))
         ('move (unless (member id rary--selected-nodes)
                  (rary-select (list id)))
                (unless (eq (car rary--order) node)
@@ -2344,12 +2595,12 @@ except with Alt (Meta) at the press."
                                (vector (min (car w0) (car w)) (min (cdr w0) (cdr w))
                                        (abs (- (car w) (car w0))) (abs (- (cdr w) (cdr w0))))
                                nil)))
-                    ('link (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
-                             (rary-core-set-overlay
-                              rary--board nil (vector (car w0) (cdr w0) (car w) (cdr w))))))
+                    ('link (setq pending (rary--link-step link (car xy) (cdr xy) (float-time)))))
                   (rary-redraw)
                   (redisplay)))))
-        (rary-core-set-overlay rary--board nil nil))
+        (rary-core-set-overlay rary--board nil nil)
+        (when link
+          (rary-core-set-link rary--board nil)))
       (when (mouse-event-p ev)
         (setq xy (rary--event-xy ev)))
       (let ((double (memq 'double (event-modifiers ev)))
@@ -2384,10 +2635,9 @@ except with Alt (Meta) at the press."
                                           (rary--nodes-in-rect (rary--selectable-nodes) (car w0) (cdr w0)
                                                                (car w) (cdr w))))
                                  rary--selected-edges)))
-          ('link (let ((to (rary-hit (car xy) (cdr xy))))
-                   (when (and (eq (car to) 'node) (not (equal (cadr to) id))
-                              (not (rary--edge-between id (cadr to))))
-                     (rary-add-edge id (cadr to)))))
+          ('link (when moved
+                   (rary--link-release link (car xy) (cdr xy)
+                                       (memq 'control (event-modifiers ev)))))
           ('popover (when (and (nth 2 hit) (not (or moved double)))
                       (run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))
@@ -2418,8 +2668,9 @@ except with Alt (Meta) at the press."
 (defun rary-activate (&optional event)
   "Activate the element under the pointer, or the selected element.
 For a mouse EVENT: on a node, run `rary-node-activate-functions' with
-its ID; on the background, add a node there with `rary-new-node'; on
-the minimap, do nothing.
+its ID; on an edge or its label, select it and run
+`rary-edit-edge-label'; on the background, add a node there with
+`rary-new-node'; on the minimap, do nothing.
 Else: with exactly one selected node, run the hook with its ID; with
 one selected edge and no selected node, run `rary-edit-edge-label'.
 When the hook is empty, load `rary-text' first: it gives the editor."
@@ -2433,6 +2684,8 @@ When the hook is empty, load `rary-text' first: it gives the editor."
                        (or (rary-hit (car xy) (cdr xy)) 'background))))
         (pcase hit
           (`(node ,id ,_) (run-hook-with-args 'rary-node-activate-functions id))
+          (`(edge ,id) (rary-select nil (list id))
+                       (rary-edit-edge-label))
           ('background (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
                   (rary-new-node (car w) (cdr w))))))
     (pcase (list rary--selected-nodes rary--selected-edges)
@@ -2484,7 +2737,7 @@ same direction between them.  Return the new edge ID, or nil."
   (pcase rary--selected-nodes
     (`(,from ,to) (if (rary--edge-between from to)
                       (progn (message "The edge exists already") nil)
-                    (rary-add-edge from to)))
+                    (rary-add-edge from to :kind rary-default-edge-kind)))
     (_ (message "Select exactly two nodes") nil)))
 
 (defun rary-edit-edge-label ()
@@ -2695,6 +2948,7 @@ not change the board."
     (pcase hit
       (`(node ,id . ,_)
        (rary--item map 'rename "Rename..." #'rary-rename one-node)
+       (rary--item map 'link-new "Link to a new node" #'rary-link-new-node one-node)
        (define-key-after map [color]
          `(menu-item "Color" ,(rary--color-menu (rary-node-color (rary-node id)))))
        (rary--item map 'sep-edit "--" nil)
@@ -2708,7 +2962,7 @@ not change the board."
       (`(edge ,id)
        (let ((kinds (make-sparse-keymap))
              (current (rary-edge-kind (rary-edge id))))
-         (dolist (kind '(arrow line dashed flow))
+         (dolist (kind '(arrow line dashed flow step))
            (rary--item kinds kind (capitalize (symbol-name kind))
                        (lambda () (interactive) (rary--set-edge-kind kind))
                        t `(:button (:radio . ,(eq kind current)))))
@@ -3029,9 +3283,11 @@ Mouse:
 - Click a node or an edge to select only it.  Shift+click adds it to
   the selection or removes it.  Click the background to clear the
   selection.
-- Drag a node to move the selected nodes.  Drag the port (right side
-  of a selected node) to another node to add an edge.  Drag the handle
-  (bottom right corner of a selected node) to resize it.
+- Drag a node to move the selected nodes.  Drag a port (the middle of
+  a side of a selected node) to another node to add an edge: near a
+  card that takes it, the end snaps to its anchor.  Hold Ctrl at the
+  release on the background to add a node there with the edge.  Drag
+  the handle (bottom right corner of a selected node) to resize it.
 - Drag the background, or drag with the middle button, to pan.  A
   fast drag glides on after the release; any press, key or wheel
   stops it.  Shift+drag the background to select the nodes in a frame.

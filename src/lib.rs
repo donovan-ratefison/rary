@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use emacs::{defun, Env, Error, IntoLisp, Result, Value, Vector};
-use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
+use render::route::Link;
+use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Side, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -253,7 +254,10 @@ fn set_nodes(board: i64, nodes: Vector<'_>) -> Result<usize> {
 fn set_edges(board: i64, edges: Vector<'_>) -> Result<usize> {
     let out = (0..edges.len()).map(|i| edge(edges.get(i)?)).collect::<Result<Vec<_>>>()?;
     let count = out.len();
-    with_board(board, |s| Ok(s.set_edges(out)))?;
+    with_board(board, |s| {
+        s.edge_sides.clear();
+        Ok(s.set_edges(out))
+    })?;
     Ok(count)
 }
 
@@ -744,4 +748,86 @@ fn key_tracking_stop() -> Result<()> {
 fn keys_down(env: &Env) -> Result<Value<'_>> {
     let names = keys::down().into_iter().map(|k| k.into_lisp(env)).collect::<Result<Vec<_>>>()?;
     env.list(&names)
+}
+
+/// A side name or nil: "left", "right", "top" or "bottom".
+fn side(v: Value<'_>) -> Result<Option<Side>> {
+    match v.into_rust::<Option<String>>()? {
+        None => Ok(None),
+        Some(s) => Side::parse(&s).map(Some).ok_or_else(|| Error::msg(format!("Bad side {s}"))),
+    }
+}
+
+/// Set the source side of edge ID: SIDE "left", "right", "top", "bottom", or nil for the
+/// facing sides. `set-edges` sets all edges back to nil.
+#[defun]
+fn set_edge_side(board: i64, id: String, side: Value<'_>) -> Result<()> {
+    let side = self::side(side)?;
+    with_board(board, |s| {
+        if !s.edges.iter().any(|e| e.id == id) {
+            return Err(unknown("edge", &id));
+        }
+        match side {
+            Some(d) => s.edge_sides.insert(id, d),
+            None => s.edge_sides.remove(&id),
+        };
+        Ok(())
+    })
+}
+
+/// Return [X0 Y0 SIDE0 X1 Y1 SIDE1]: the anchors and sides of an edge from node FROM to
+/// node TO, with the source side SIDE (a side name or nil for the facing sides).
+#[defun]
+fn edge_ends<'e>(env: &'e Env, board: i64, from: String, to: String, side: Value<'e>) -> Result<Value<'e>> {
+    let side = self::side(side)?;
+    let (a, b, sa, sb) = with_board(board, |s| {
+        let a = s.node(&from).ok_or_else(|| unknown("node", &from))?;
+        let b = s.node(&to).ok_or_else(|| unknown("node", &to))?;
+        let (sa, sb) = render::route::ends(a, b, side);
+        Ok((render::route::anchor_of(a, sa), render::route::anchor_of(b, sb), sa, sb))
+    })?;
+    env.vector((a.0, a.1, sa.name(), b.0, b.1, sb.name()))
+}
+
+/// Set the edge in creation LINK [X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT], or
+/// remove it with nil.
+#[defun]
+fn set_link(board: i64, link: Option<Vector<'_>>) -> Result<()> {
+    let l = link
+        .map(|v| {
+            let v = sized(v, 10, "Link")?;
+            let p = [num(v.get(0)?)?, num(v.get(1)?)?, num(v.get(3)?)?, num(v.get(4)?)?, num(v.get(9)?)?];
+            if !p.iter().all(|c| c.is_finite()) {
+                return Err(Error::msg(format!("Bad link numbers {p:?}")));
+            }
+            Ok(Link {
+                from: (p[0], p[1]),
+                side0: side(v.get(2)?)?.ok_or_else(|| Error::msg("Link without a start side"))?,
+                to: (p[2], p[3]),
+                side1: side(v.get(5)?)?,
+                kind: EdgeKind::parse(&v.get::<String>(6)?),
+                target: v.get::<Option<String>>(7)?,
+                valid: v.get::<Value>(8)?.is_not_nil(),
+                amount: p[4].clamp(0.0, 1.0),
+            })
+        })
+        .transpose()?;
+    with_board(board, |s| {
+        s.link = l;
+        Ok(())
+    })
+}
+
+/// Set the look of the `flow` edges: STYLE "dashes" (default) or "pulse".
+#[defun]
+fn set_flow_style(board: i64, style: String) -> Result<()> {
+    let pulse = match style.as_str() {
+        "dashes" => false,
+        "pulse" => true,
+        s => return Err(Error::msg(format!("Bad flow style {s}"))),
+    };
+    with_board(board, |s| {
+        s.flow_pulse = pulse;
+        Ok(())
+    })
 }
