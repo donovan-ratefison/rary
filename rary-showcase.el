@@ -340,7 +340,7 @@ The value is a list (TIME . FUNCTION) sorted by TIME."
           (lambda ()
             (pcase-let ((`[,x ,y ,w ,_] (rary-core-bounds rary--board)))
               (rary-showcase--card "hints" (+ x (/ w 2.0)) (- y 160) "Your turn"
-                                   "Drag a node to move it.\nRight click for the menu.\nPress L to lay out again."))
+                                   "Drag a node to move it.\nRight click for the menu.\nPress L to lay out again.\n\nMore: make live-demo, make org-demo\nYour notes: M-x rary-org-graph"))
             (apply #'rary-animate-view (append (rary--fit-target 60) '(1.6)))))
       (at (+ end-walk 9.8) (lambda () (rary-fade-node "hints" 0.0 1.0 0.8)))
       ;; Come near the card, so that its text can be read.
