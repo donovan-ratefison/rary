@@ -547,7 +547,9 @@ Other text.
              (side (lambda () (window-parameter (get-buffer-window ed) 'window-side))))
         (with-current-buffer ed
           (should (equal (substring-no-properties header-line-format)
-                         "  Save  C-c C-c   Cancel  C-c C-k   Move  C-c C-d   Edit: a"))
+                         "  Save    Cancel    Move    Edit: a"))
+          (should (equal (get-text-property 2 'help-echo header-line-format)
+                         "Save the text and close the editor (C-c C-c)"))
           (should (eq (key-binding (kbd "C-c C-d")) #'rary-text-edit-cycle-display))
           (goto-char (point-max))
           (undo-boundary)

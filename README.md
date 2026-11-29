@@ -152,9 +152,9 @@ The editor child frame has the size of the node on the screen, at
 least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
 stays in the frame of the board. Its header line has the buttons
 Save (save and close, also on an Org check box), Cancel and Move (the
-next place), each with its key, then the node title. Drag the header
-line outside the buttons to move the child frame, drag its border to
-resize it. A press on the board outside a child frame editor saves
+next place), then the node title. The tooltip of each button shows its
+key. Drag the title part of the header line to move the child frame,
+drag its border to resize it. A press on the board outside a child frame editor saves
 and closes the editor, as in other canvas applications. A side window
 editor stays open: drag its divider to make it larger.
 

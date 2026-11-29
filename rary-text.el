@@ -980,9 +980,9 @@ The header line has the buttons Save, Cancel and Move.
 
 (defun rary-text--button (label command help &optional key-command)
   "Return LABEL as a header line button that runs COMMAND on a click.
-HELP is the tooltip.  The key of KEY-COMMAND (default COMMAND) follows
-the button.  A press on the button does not start a drag of the child
-frame, and a drag that starts on the button does nothing."
+HELP is the tooltip.  The tooltip also shows the key of KEY-COMMAND
+\(default COMMAND).  A press on the button does not start a drag of
+the child frame, and a drag that starts on the button does nothing."
   (let ((map (make-sparse-keymap))
         (key (where-is-internal (or key-command command) rary-text-edit-mode-map t)))
     (keymap-set map "<header-line> <down-mouse-1>" #'ignore)
@@ -994,17 +994,16 @@ frame, and a drag that starts on the button does nothing."
                   ;; A click on a header line does not select its window.
                   (select-window (posn-window (event-start event)))
                   (call-interactively command)))
-    (concat (propertize (concat " " label " ")
-                        'face '(:box (:line-width (1 . -1) :style released-button))
-                        'mouse-face 'header-line-highlight
-                        'help-echo help
-                        'keymap map)
-            (and key (propertize (concat " " (key-description key)) 'face 'shadow)))))
+    (propertize (concat " " label " ")
+                'face '(:box (:line-width (1 . -1) :style released-button))
+                'mouse-face 'header-line-highlight
+                'help-echo (if key (format "%s (%s)" help (key-description key)) help)
+                'keymap map)))
 
 (defun rary-text--header (title)
   "Return the header line of an editor of the node with TITLE.
-The buttons come first: a narrow window cuts the end.  The rest of
-the header line is the handle to move the child frame."
+The buttons come first: a narrow window cuts the end.  The title
+part is the handle to move the child frame."
   (concat " "
           ;; The button always saves, also on an Org check box.
           (rary-text--button "Save" #'rary-text-edit-finish
