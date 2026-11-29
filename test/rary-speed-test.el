@@ -4,8 +4,8 @@
 
 ;;; Commentary:
 
-;; Run with `make test'.  The clock, the overlap pass of the layout
-;; and the dark colors option.
+;; Run with `make test'.  The clock, the overlap pass of the layout,
+;; the garbage of a layout step and the dark colors option.
 
 ;;; Code:
 
@@ -74,6 +74,36 @@
       (cl-loop for j from (1+ i) below 4 do
                (should (or (>= (abs (- (aref cx i) (aref cx j))) 110.0)
                            (>= (abs (- (aref cy i) (aref cy j))) 50.0)))))))
+
+;; The layout step of float math made about 290 KB of garbage on this
+;; board, the fixnum step about 11 KB.
+(ert-deftest rary-speed-test-layout-step-memory ()
+  ;; One step of the animated layout on 150 nodes and 259 edges makes
+  ;; little garbage: the garbage collection does not stop the motion.
+  (rary-speed-test--with-shown-board
+    (dotimes (i 150)
+      (rary-add-node :id (format "n%d" i) :x (* 220 (% i 15)) :y (* 100 (/ i 15)) :w 200 :h 80))
+    (dotimes (i 149)
+      (rary-add-edge (format "n%d" i) (format "n%d" (1+ i))))
+    (dotimes (i 110)
+      (rary-add-edge (format "n%d" i) (format "n%d" (+ i 40))))
+    ;; `make test' loads the source: measure the compiled code, without
+    ;; the change hooks of other files.
+    (mapc #'byte-compile '(rary-layout rary--changed rary--schedule))
+    (let ((rary-change-functions nil)
+          (rary-animate t))
+      (rary-layout)
+      (let ((step (cdr (assq 'layout rary--anims))))
+        (should step)
+        (funcall step (float-time))
+        (let* ((m0 (memory-use-counts))
+               (_ (funcall step (float-time)))
+               (d (cl-mapcar #'- (memory-use-counts) m0))
+               (bytes (+ (* 16 (nth 0 d)) (* 16 (nth 1 d)) (* 8 (nth 2 d))
+                         (nth 4 d) (* 32 (nth 6 d)))))
+          (message "Bytes of one layout step: %d" bytes)
+          (should (< bytes 40000))))
+      (rary-stop-animation 'layout))))
 
 (ert-deftest rary-speed-test-exact-colors ()
   ;; The option goes to the module with the theme.
