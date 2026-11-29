@@ -227,6 +227,29 @@ Return non-nil while tweens run."
         (rary-fx-test--run)
         (should (cl-every (lambda (i) (= (rary-fx-test--v i 'scale) 1.0)) ids))))))
 
+(ert-deftest rary-fx-test-no-ghost-of-a-hidden-node ()
+  (rary-fx-test--with-board
+    (rary-fx-test--three)
+    (rary-fx-test--run)
+    ;; A node that `rary-fade-node' fades to 0 has no ghost, nor its edges.
+    (rary-fade-node "b" 1.0 0.0)
+    (rary-delete-node "b")
+    (should (= (hash-table-count rary-fx--ghosts) 0))
+    ;; No ghost under `rary-inhibit-change-hooks'.
+    (let ((rary-inhibit-change-hooks t))
+      (rary-delete-node "c"))
+    (should (= (hash-table-count rary-fx--ghosts) 0))
+    ;; A node back with the same ID has its ghost again.
+    (rary-add-node :id "b" :x 400 :y 0)
+    (rary-fx-test--run)
+    (rary-delete-node "b")
+    (should (gethash "rary-fx-ghost:b" rary-fx--ghosts))
+    ;; A fade to 0.5 keeps the ghost.
+    (rary-fx-test--run)
+    (rary-fade-node "a" 1.0 0.5)
+    (rary-delete-node "a")
+    (should (gethash "rary-fx-ghost:a" rary-fx--ghosts))))
+
 (ert-deftest rary-fx-test-leave-and-undo-in-the-fade ()
   (rary-fx-test--with-board
     (rary-fx-test--three)

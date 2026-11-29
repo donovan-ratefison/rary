@@ -66,6 +66,7 @@
 (declare-function rary-core-set-minimap "rary-core" (board flag))
 (declare-function rary-core-minimap-hit "rary-core" (board px py))
 (declare-function rary-core-set-node-opacity "rary-core" (board id alpha))
+(declare-function rary-core-set-node-box "rary-core" (board id x y w h))
 (declare-function rary-core-bounds "rary-core" (board))
 (declare-function rary-core-set-node-image "rary-core" (board id file tint flip))
 (declare-function rary-core-set-backdrop "rary-core" (board rects))
@@ -316,7 +317,8 @@ OP is `add', `update' or `delete'.  TYPE is `node' or `edge'.  For
 Bind it around changes that no other package must see, for example a
 game that moves a player node at each frame.  It applies to the node
 and edge functions (add, update, move, raise and delete, one or many)
-and to `rary-clear'.  The changes still draw and still record undo.")
+and to `rary-clear'.  The changes still draw and still record undo.
+A node or an edge that goes then has no ghost of `rary-fx'.")
 
 (defvar rary-selection-changed-hook nil
   "Normal hook run after the selection changes.")
@@ -582,6 +584,8 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--image-label-style nil "Plist of `rary-set-image-label-style', or nil.")
 (defvar-local rary--text-min-px nil "Value of `rary-set-text-min-px', or nil.")
 (defvar-local rary--decor nil "Items of `rary-set-decor'.")
+(defvar-local rary--opacity nil
+  "Hash table from node ID to the end opacity of its last `rary-fade-node', or nil.")
 (defvar-local rary--popover nil "Node ID of the popover, or nil.")
 (defvar-local rary--toolbar nil "List (PLACE BUTTONS) of `rary-set-toolbar', or nil.")
 (defvar-local rary--toolbar-hover nil "Key of the hovered toolbar button, or nil.")
@@ -672,19 +676,25 @@ Bind it around many mutations, then call `rary--sync'.")
 
 (defun rary--slot (key)
   "Return the slot name for KEY, a keyword."
-  (intern (substring (symbol-name key) 1)))
+  (or (get key 'rary--slot)
+      (put key 'rary--slot (intern (substring (symbol-name key) 1)))))
 
-(defun rary--set (type obj keys plist)
+(defun rary--offset (type key)
+  "Return the index for `aref' of the slot of KEY in a struct of TYPE."
+  (or (get key type)
+      (put key type (cl-struct-slot-offset type (rary--slot key)))))
+
+(defun rary--set (type obj keys plist &optional no-old)
   "Set the slots of OBJ, a struct of TYPE, from PLIST.
 KEYS is an alist (KEY . PREDICATE).  Check all values before the first change.
-Return the old values as a plist."
+Return the old values as a plist, or nil when NO-OLD is non-nil."
   (cl-loop for (key val) on plist by #'cddr
            for pred = (or (alist-get key keys) (error "Unknown key: %S" key))
            unless (funcall pred val) do (signal 'wrong-type-argument (list pred val key)))
   (cl-loop for (key val) on plist by #'cddr
-           for slot = (rary--slot key)
-           nconc (list key (cl-struct-slot-value type slot obj))
-           do (setf (cl-struct-slot-value type slot obj) val)))
+           for i = (rary--offset type key)
+           unless no-old nconc (list key (aref obj i))
+           do (aset obj i val)))
 
 (defun rary--plist (type obj keys)
   "Return the slots of OBJ, a struct of TYPE, as a plist.
@@ -758,6 +768,8 @@ Do nothing when `rary--bulk' is non-nil."
 
 (defun rary--sync ()
   "Send the whole model to the module."
+  ;; The module puts the opacity of all the nodes back to 1.0.
+  (setq rary--opacity nil)
   (rary-core-set-nodes rary--board (vconcat (mapcar #'rary--node-vector (rary-nodes))))
   ;; The module keeps the image of an ID that stays, but a new ID needs it.
   (let ((rary--bulk nil))
@@ -776,10 +788,15 @@ Do nothing when `rary--bulk' is non-nil."
   (rary--schedule)
   (rary--clock))
 
+(defvar rary--in-tick nil
+  "The board buffer while `rary--tick' runs its animations, else nil.
+The tick draws this board after the animations.")
+
 (defun rary--schedule ()
-  "Mark the board dirty and start one redraw timer if none is pending."
+  "Mark the board dirty and start one redraw timer if none is pending.
+In `rary--tick', no timer: the tick draws after the animations."
   (setq rary--dirty t)
-  (unless rary--timer
+  (unless (or rary--timer (eq rary--in-tick (current-buffer)))
     (setq rary--timer (run-with-timer 0 nil #'rary--timer-redraw (current-buffer)))))
 
 (defun rary--timer-redraw (buffer)
@@ -1155,17 +1172,31 @@ A duplicate ID signals an error."
     (rary--changed 'add 'node id)
     id))
 
+(defconst rary--box-keys '(:x :y :w :h :image :tint :flip :data)
+  "Keys of `rary-update-node' that do not change the node text.")
+
+(defconst rary--box-formats '(plain org markdown)
+  "Formats whose markup does not depend on the size of the node.")
+
 (defun rary-update-node (id &rest plist)
   "Change node ID from PLIST.  Keys are those of `rary-add-node' except :id."
   (rary--check)
   (let* ((node (rary--get-node id))
          (had-image (rary-node-image node))
-         (old (rary--set 'rary-node node rary--node-keys plist)))
-    (rary--send #'rary-core-put-node (rary--node-vector node))
+         (undo (not (or rary--bulk rary-inhibit-undo)))
+         (old (rary--set 'rary-node node rary--node-keys plist (not undo))))
+    ;; A change of the box only: no new markup (see `rary--box-keys').
+    (if (and (memq (rary-node-format node) rary--box-formats)
+             (cl-loop for key in plist by #'cddr always (memq key rary--box-keys)))
+        (rary--send #'rary-core-set-node-box id (rary-node-x node) (rary-node-y node)
+                    (rary-node-w node) (rary-node-h node))
+      (rary--send #'rary-core-put-node (rary--node-vector node)))
     (when (and (or had-image (rary-node-image node))
-               (cl-some (lambda (key) (plist-member plist key)) '(:image :tint :flip)))
+               (or (plist-member plist :image) (plist-member plist :tint)
+                   (plist-member plist :flip)))
       (rary--send-image node))
-    (rary--record (cl-list* #'rary-update-node id old))
+    ;; Without UNDO, `rary--record' only empties the stacks in bulk mode.
+    (rary--record (and undo (cl-list* #'rary-update-node id old)))
     (rary--changed 'update 'node id)))
 
 (defun rary-move-node (id x y)
@@ -1222,6 +1253,8 @@ Undo puts the node back at its place in the z-order, with its edges."
       (let ((plist (rary--plist 'rary-node node rary--node-keys))
             (index (cl-position node rary--order)))
         (remhash id rary--nodes)
+        (when rary--opacity
+          (remhash id rary--opacity))
         (setq rary--order (delq node rary--order))
         (rary--send #'rary-core-remove-node id)
         (rary--set-selection (remove id rary--selected-nodes) rary--selected-edges)
@@ -1295,7 +1328,9 @@ list of node IDs."
                do (push (cl-list* i (rary-node-id node) (rary--plist 'rary-node node rary--node-keys))
                         items))
       (dolist (id ids)
-        (remhash id rary--nodes))
+        (remhash id rary--nodes)
+        (when rary--opacity
+          (remhash id rary--opacity)))
       (dolist (id edge-ids)
         (remhash id rary--edges)
         (rary--send #'rary-core-remove-edge id))
@@ -1429,7 +1464,7 @@ Keep the backdrop, the decor, the HUD and the popover: they are not nodes."
         (nodes (rary-nodes)))
     (clrhash rary--edges)
     (clrhash rary--nodes)
-    (setq rary--order nil)
+    (setq rary--order nil rary--opacity nil)
     (rary--reset-undo)
     (rary--set-selection nil nil)
     (unless rary--bulk
@@ -2023,9 +2058,10 @@ animations at their end state and stop the clock."
         (if (not (and rary-animate (rary--visible-p)))
             (while rary--anims
               (rary--stop (caar rary--anims) t))
-          (dolist (a rary--anims)
-            (unless (funcall (cdr a) now)
-              (setq rary--anims (delq a rary--anims))))
+          (let ((rary--in-tick buffer))
+            (dolist (a rary--anims)
+              (unless (funcall (cdr a) now)
+                (setq rary--anims (delq a rary--anims)))))
           (rary-core-set-time rary--board now)
           (rary-redraw)
           ;; An animation that started in this tick started a clock:
@@ -2137,6 +2173,8 @@ opacity TO at once."
   (let ((start (float-time))
         (seconds (or seconds 0.15)))
     (rary--send #'rary-core-set-node-opacity id (min 1.0 (max 0.0 (float from))))
+    (puthash id (min 1.0 (max 0.0 (float to)))
+             (or rary--opacity (setq rary--opacity (make-hash-table :test #'equal))))
     (rary--animate
      (cons 'fade id)
      (lambda (now)

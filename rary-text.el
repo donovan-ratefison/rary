@@ -885,9 +885,15 @@ Ask for the board when there are several."
   (unless rary-text--watch-timer
     (setq rary-text--watch-timer (run-with-timer 0 nil #'rary-text--watch))))
 
-(defun rary-text--model-changed (op type _id)
-  "Update the watched buffers when a node is added or deleted (OP and TYPE)."
-  (when (and (eq type 'node) (memq op '(add delete)))
+(defun rary-text--model-changed (op type id)
+  "Update the watched buffers after the change OP of element ID of TYPE.
+Only the add of a node with a reference, or the delete of a node when a
+buffer is watched, can change them."
+  (when (and (eq type 'node)
+             (pcase op
+               ('add (when-let* ((node (gethash id rary--nodes)))
+                       (plist-get (rary-node-data node) :ref-type)))
+               ('delete rary-text--watched)))
     (rary-text--schedule-watch)))
 
 (defun rary-text--board-setup ()

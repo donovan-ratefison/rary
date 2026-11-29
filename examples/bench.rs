@@ -314,6 +314,10 @@ fn main() {
         film_profile();
         return;
     }
+    if std::env::args().any(|a| a == "decor") {
+        decor_profile();
+        return;
+    }
     let mut scene = demo_scene();
     let mut px = vec![0u32; (W * H) as usize];
     let mut frame = |scene: &mut Scene, view: View| {
@@ -367,11 +371,7 @@ fn main() {
     frame(&mut sprites, pan(0)); // warm-up
     let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut sprites, pan(i))).collect::<Vec<_>>());
     println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "j sprites", sprites.drawn);
-    // The same pan with the decor.
-    let mut decor = decor_scene();
-    frame(&mut decor, pan(0)); // warm-up
-    let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut decor, pan(i))).collect::<Vec<_>>());
-    println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "k decor", decor.drawn);
+    decor_profile();
 
     scene.set_minimap(false);
     std::fs::create_dir_all("out").expect("out dir");
@@ -385,6 +385,45 @@ fn main() {
         let path = format!("out/zoom-{zoom}.png");
         img.write_to_png(&mut std::fs::File::create(&path).expect("png file")).expect("png");
         println!("wrote {path}");
+    }
+}
+
+/// The cases k (`bench decor` runs only them): the decor scene with a static view, a view
+/// that slides as the camera of a running player (6.1 world units to the right and a slow
+/// motion in y at each frame), a zoom ramp, and the slide on a canvas of twice the size at
+/// the pixel scale 2 (a HiDPI screen). "k no decor" gives the cost of the scene without
+/// its decor. The times are CPU times of the thread (`cpu_ms`), the fastest of three passes
+/// for each frame: the other loads of the machine make a frame slower, never faster.
+fn decor_profile() {
+    let slide = |i: usize| View { x: -100.0 + 6.1 * i as f64, y: 30.0 * (i as f64 / 25.0).sin(), zoom: 1.0 };
+    let zoom = |i: usize| View { x: -100.0, y: 0.0, zoom: 0.8 + 0.4 * i as f64 / FRAMES as f64 };
+    let still = |_| View { x: -100.0, y: 0.0, zoom: 1.0 };
+    let cases = [("k no decor", &still as &dyn Fn(usize) -> View, 1), ("k decor", &still, 1), ("k decor pan", &slide, 1), ("k decor zoom", &zoom, 1), ("k decor pan x2", &slide, 2)];
+    for (name, view, k) in cases {
+        let (w, h) = (W * k, H * k);
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut best = vec![f64::INFINITY; FRAMES];
+        let mut drawn = 0;
+        for _ in 0..3 {
+            let mut decor = decor_scene();
+            decor.pixel_scale = k as f64;
+            if name == "k no decor" {
+                decor.decor.clear();
+            }
+            for i in 0..=FRAMES {
+                // The frame 0 is the warm-up.
+                let v = view(i.saturating_sub(1));
+                let t = cpu_ms();
+                unsafe { decor.render(px.as_mut_ptr(), w, h, View { zoom: v.zoom * k as f64, ..v }) }.expect("render");
+                if i > 0 {
+                    best[i - 1] = best[i - 1].min(cpu_ms() - t);
+                }
+            }
+            drawn = decor.drawn;
+        }
+        let max = best.iter().cloned().fold(0.0, f64::max);
+        let (med, p95) = stats(&mut best);
+        println!("{name:<22} {med:>8.2} {p95:>8.2} {drawn:>6}   CPU, best of 3, max {max:.2}");
     }
 }
 

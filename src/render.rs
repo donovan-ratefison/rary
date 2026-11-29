@@ -202,7 +202,7 @@ pub struct ImageLabel {
 pub type Ink = (u32, f64);
 
 /// The shape of a decor item, in world units.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     /// [X0 Y0 X1 Y1 R]: a rectangle with corners of radius R.
     Rect([f64; 5]),
@@ -215,7 +215,7 @@ pub enum Shape {
 }
 
 /// The fill of a decor item. The points are world points.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
     Solid(Ink),
     /// From the first ink at (X0, Y0) to the second ink at (X1, Y1).
@@ -225,7 +225,7 @@ pub enum Fill {
 }
 
 /// A shape that is not a node: no hit test, no selection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Decor {
     /// True: above the nodes. False: below the edges.
     pub front: bool,
@@ -250,6 +250,66 @@ impl Decor {
                 [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]
             }),
         }
+    }
+}
+
+/// A run of decor items of one layer (back or front) with the same parallax, in draw
+/// order, without an item with the saturation operator. The run draws once into an image,
+/// and each frame copies the image with a translation of whole pixels.
+struct DecorLayer {
+    front: bool,
+    parallax: f64,
+    /// Indices in `DecorCache::decor`.
+    items: Vec<usize>,
+    /// False: the items draw at each frame (an item with the saturation operator, or no
+    /// space left in `DECOR_CACHE_CANVASES`).
+    cache: bool,
+    /// Bounding box [X0 Y0 X1 Y1] of the items, in world units.
+    bbox: [f64; 4],
+    /// The box [X0 Y0 X1 Y1] of layer pixels that the image is good for, None before the
+    /// first image. A layer pixel is a world unit times the zoom; the view of the layer is
+    /// (PARALLAX * VIEW-X, VIEW-Y), rounded to a whole pixel.
+    region: Option<[f64; 4]>,
+    /// The image of the part of the region with items, and the layer pixel of its corner.
+    image: Option<(ImageSurface, f64, f64)>,
+}
+
+/// The images of the decor layers for one decor, canvas size, zoom and pixel scale.
+struct DecorCache {
+    decor: Vec<Decor>,
+    /// Canvas width, canvas height, zoom and pixel scale, as bits.
+    key: [u64; 4],
+    /// True from the second frame with the same decor and key. Before that, all the items
+    /// draw at each frame: a decor or a zoom that changes at each frame never makes images.
+    warm: bool,
+    layers: Vec<DecorLayer>,
+}
+
+impl DecorCache {
+    /// The layers of DECOR. PX is world units per logical pixel (for the line widths).
+    fn new(decor: &[Decor], key: [u64; 4], px: f64) -> DecorCache {
+        let mut layers: Vec<DecorLayer> = Vec::new();
+        for front in [false, true] {
+            for (i, d) in decor.iter().enumerate().filter(|(_, d)| d.front == front) {
+                let b = d.bbox(px);
+                match layers.last_mut() {
+                    Some(l) if l.cache && !d.saturation && l.front == front && l.parallax == d.parallax => {
+                        l.items.push(i);
+                        l.bbox = [l.bbox[0].min(b[0]), l.bbox[1].min(b[1]), l.bbox[2].max(b[2]), l.bbox[3].max(b[3])];
+                    }
+                    _ => layers.push(DecorLayer {
+                        front,
+                        parallax: d.parallax,
+                        items: vec![i],
+                        cache: !d.saturation,
+                        bbox: b,
+                        region: None,
+                        image: None,
+                    }),
+                }
+            }
+        }
+        DecorCache { decor: decor.to_vec(), key, warm: false, layers }
     }
 }
 
@@ -458,6 +518,8 @@ pub struct Scene {
     pub pattern: Pattern,
     /// The colors of the edges by edge ID. An edge without an entry has the theme edge color.
     pub edge_colors: HashMap<String, u32>,
+    /// Images of the decor layers. Each frame compares the decor with its copy here.
+    decor_cache: Option<DecorCache>,
 }
 
 const PAD: f64 = 10.0;
@@ -515,6 +577,11 @@ const IMAGE_LABEL_OUTLINE_PX: f64 = 2.0;
 /// Dash and gap of a `Flow` edge, and the speed of its dashes in logical pixels per second.
 const FLOW_DASH_PX: f64 = 6.0;
 const FLOW_SPEED_PX: f64 = 40.0;
+/// Margin of the image of a decor layer on each side, as a part of the canvas size.
+const DECOR_MARGIN: f64 = 0.25;
+/// Largest pixel count of all the images of the decor layers, in canvases. A layer
+/// that does not fit draws at each frame.
+const DECOR_CACHE_CANVASES: f64 = 6.0;
 /// Background dots: smallest spacing on screen, and the dot radius.
 const GRID_MIN_PX: f64 = 12.0;
 const DOT_PX: f64 = 1.0;
@@ -927,6 +994,97 @@ fn desaturate(cr: &Context, [x0, y0, x1, y1]: [i32; 4], a: f64) -> Result<(), ca
     Ok(())
 }
 
+/// Draws the decor ITEMS with the matrix M from item units to pixels: no rotation, the same
+/// zoom on the two axes, and no parallax shift (the caller puts it in M). VIS is the box of
+/// the target [X0 Y0 X1 Y1] in item units. PX is world units per logical pixel. Rectangles
+/// and lines are cut to VIS, so that very large ones stay in the coordinate range of Cairo.
+fn draw_items<'a>(cr: &Context, items: impl Iterator<Item = &'a Decor>, m: Matrix, vis: [f64; 4], px: f64) -> Result<(), cairo::Error> {
+    let z = m.xx();
+    for d in items {
+        let [x0, y0, x1, y1] = d.bbox(px);
+        if x1 < vis[0] || x0 > vis[2] || y1 < vis[1] || y0 > vis[3] {
+            continue;
+        }
+        // The visible box with a margin E.
+        let cut = |e: f64| [vis[0] - e, vis[1] - e, vis[2] + e, vis[3] + e];
+        // Fast path: a gray rectangle with the saturation operator.
+        if let (true, Shape::Rect([x0, y0, x1, y1, 0.0]), &Fill::Solid((c, a))) = (d.saturation, &d.shape, &d.fill) {
+            if c >> 16 == (c >> 8) & 0xff && c >> 16 == c & 0xff {
+                let to_px = |v: f64, lo: f64, hi: f64, o: f64| (v.clamp(lo, hi) * z + o).round() as i32;
+                let (px0, px1) = (to_px(x0.min(*x1), vis[0], vis[2], m.x0()), to_px(x0.max(*x1), vis[0], vis[2], m.x0()));
+                let (py0, py1) = (to_px(y0.min(*y1), vis[1], vis[3], m.y0()), to_px(y0.max(*y1), vis[1], vis[3], m.y0()));
+                desaturate(cr, [px0, py0, px1, py1], a)?;
+                continue;
+            }
+        }
+        cr.set_matrix(m);
+        match &d.shape {
+            Shape::Rect([x0, y0, x1, y1, r]) => {
+                // The radius of the whole rectangle, and a cut 2 R away: the cut part stays
+                // 2 R high and wide, so that `rounded` keeps the radius.
+                let r = r.min((x1 - x0).abs() / 2.0).min((y1 - y0).abs() / 2.0);
+                let [l, t, rr, b] = cut(2.0 * r + px);
+                let (x0, x1) = (x0.min(*x1).max(l), x0.max(*x1).min(rr));
+                let (y0, y1) = (y0.min(*y1).max(t), y0.max(*y1).min(b));
+                if r > 0.0 {
+                    rounded(cr, x0, y0, x1 - x0, y1 - y0, r);
+                } else {
+                    cr.rectangle(x0, y0, x1 - x0, y1 - y0);
+                }
+            }
+            Shape::Ellipse([cx, cy, rx, ry]) => ellipse(cr, *cx, *cy, *rx, *ry),
+            Shape::Path(p) => {
+                cr.move_to(p[0], p[1]);
+                for q in p[2..].chunks_exact(2) {
+                    cr.line_to(q[0], q[1]);
+                }
+                cr.close_path();
+            }
+            Shape::Line([ax, ay, bx, by, w]) => {
+                let Some([ax, ay, bx, by]) = clip_segment([*ax, *ay, *bx, *by], cut(w * px)) else { continue };
+                cr.move_to(ax, ay);
+                cr.line_to(bx, by);
+                cr.set_line_width(w * px);
+            }
+        }
+        match d.fill {
+            Fill::Solid((c, a)) => rgba(cr, c, a),
+            Fill::Linear([x0, y0, x1, y1], i0, i1) => {
+                let g = cairo::LinearGradient::new(x0, y0, x1, y1);
+                stops(&g, i0, i1);
+                cr.set_source(&g)?;
+            }
+            Fill::Radial([cx, cy, r], i0, i1) => {
+                let g = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, r);
+                stops(&g, i0, i1);
+                cr.set_source(&g)?;
+            }
+        }
+        if d.saturation {
+            cr.set_operator(cairo::Operator::HslSaturation);
+        }
+        if matches!(d.shape, Shape::Line(_)) {
+            cr.stroke()?;
+        } else {
+            cr.fill()?;
+        }
+        cr.set_operator(cairo::Operator::Over);
+    }
+    Ok(())
+}
+
+/// The parts of the box B [X0 Y0 X1 Y1] out of the box O, as boxes.
+fn outside(b: [f64; 4], o: [f64; 4]) -> Vec<[f64; 4]> {
+    let (y0, y1) = (b[1].max(o[1]), b[3].min(o[3]));
+    let parts = [
+        [b[0], b[1], b[2], b[3].min(o[1])],
+        [b[0], b[1].max(o[3]), b[2], b[3]],
+        [b[0], y0, b[2].min(o[0]), y1],
+        [b[0].max(o[2]), y0, b[2], y1],
+    ];
+    parts.into_iter().filter(|p| p[2] > p[0] && p[3] > p[1]).collect()
+}
+
 /// Adds the two color stops INK0 (at 0) and INK1 (at 1) to the gradient G.
 fn stops(g: &cairo::Gradient, ink0: Ink, ink1: Ink) {
     let f = |c: u32, s: u32| ((c >> s) & 0xff) as f64 / 255.0;
@@ -1282,6 +1440,7 @@ impl Default for Scene {
             crossfade: None,
             pattern: Pattern::Dots,
             edge_colors: HashMap::new(),
+            decor_cache: None,
         }
     }
 }
@@ -1376,6 +1535,18 @@ impl Scene {
         let n = &mut self.slots[i].node;
         n.x = x;
         n.y = y;
+        true
+    }
+
+    /// Sets the box [X Y W H] of the node. A new size drops the text layout. Returns false
+    /// when the ID is unknown.
+    pub fn set_node_box(&mut self, id: &str, [x, y, w, h]: [f64; 4]) -> bool {
+        let Some(&i) = self.index.get(id) else { return false };
+        let s = &mut self.slots[i];
+        if (s.node.w, s.node.h) != (w, h) {
+            s.text = None;
+        }
+        (s.node.x, s.node.y, s.node.w, s.node.h) = (x, y, w, h);
         true
     }
 
@@ -2009,82 +2180,87 @@ impl Scene {
         Ok(())
     }
 
-    /// The decor items of the front layer (FRONT true) or of the back layer. WORLD is the world
-    /// matrix, VIS the visible world box [X0 Y0 X1 Y1], and PX is world units per logical pixel.
-    /// Rectangles and lines are cut to the view, so that very large ones stay in the
-    /// coordinate range of Cairo.
-    fn draw_decor(&self, cr: &Context, front: bool, world: Matrix, view: View, vis: [f64; 4], px: f64) -> Result<(), cairo::Error> {
-        for d in self.decor.iter().filter(|d| d.front == front) {
-            let dx = view.x * (1.0 - d.parallax);
-            let [x0, y0, x1, y1] = d.bbox(px);
-            if x1 + dx < vis[0] || x0 + dx > vis[2] || y1 < vis[1] || y0 > vis[3] {
+    /// The decor items of the front layer (FRONT true) or of the back layer, for a canvas of
+    /// WIDTH x HEIGHT. WORLD is the world matrix, set again at the end. Each run of items with the same parallax (see `DecorLayer`) draws at
+    /// the view of its layer rounded to a whole pixel, from its image or directly: the two
+    /// give the same pixels. `prepare_decor` must run first in the frame.
+    fn draw_decor(&mut self, cr: &Context, front: bool, world: Matrix, view: View, width: f64, height: f64) -> Result<(), cairo::Error> {
+        let z = view.zoom;
+        // World units per logical pixel.
+        let px = self.pixel_scale / z;
+        let Some(c) = self.decor_cache.as_mut() else { return Ok(()) };
+        let budget = DECOR_CACHE_CANVASES * width * height;
+        for i in 0..c.layers.len() {
+            if c.layers[i].front != front {
                 continue;
             }
-            // The visible box in the coordinates of the item, with a margin M.
-            let cut = |m: f64| [vis[0] - dx - m, vis[1] - m, vis[2] - dx + m, vis[3] + m];
-            // Fast path: a gray rectangle with the saturation operator.
-            if let (true, Shape::Rect([x0, y0, x1, y1, 0.0]), &Fill::Solid((c, a))) = (d.saturation, &d.shape, &d.fill) {
-                if c >> 16 == (c >> 8) & 0xff && c >> 16 == c & 0xff {
-                    let to_px = |v: f64, o: f64, lo: f64, hi: f64| ((v.clamp(lo, hi) - o) * view.zoom).round() as i32;
-                    let (px0, px1) = (to_px(x0.min(*x1) + dx, view.x, vis[0], vis[2]), to_px(x0.max(*x1) + dx, view.x, vis[0], vis[2]));
-                    let (py0, py1) = (to_px(y0.min(*y1), view.y, vis[1], vis[3]), to_px(y0.max(*y1), view.y, vis[1], vis[3]));
-                    desaturate(cr, [px0, py0, px1, py1], a)?;
-                    continue;
-                }
-            }
-            cr.set_matrix(world);
-            cr.translate(dx, 0.0);
-            match &d.shape {
-                Shape::Rect([x0, y0, x1, y1, r]) => {
-                    let [l, t, rr, b] = cut(r + px);
-                    let (x0, x1) = (x0.min(*x1).max(l), x0.max(*x1).min(rr));
-                    let (y0, y1) = (y0.min(*y1).max(t), y0.max(*y1).min(b));
-                    if *r > 0.0 {
-                        rounded(cr, x0, y0, x1 - x0, y1 - y0, *r);
+            let used: f64 = c.layers.iter().enumerate().filter(|&(k, _)| k != i).filter_map(|(_, l)| l.image.as_ref()).map(|(s, _, _)| s.width() as f64 * s.height() as f64).sum();
+            let l = &mut c.layers[i];
+            let (sx, sy) = ((l.parallax * view.x * z).round(), (view.y * z).round());
+            if c.warm && l.cache && !l.region.is_some_and(|r| r[0] <= sx && r[1] <= sy && r[2] >= sx + width && r[3] >= sy + height) {
+                // A new image around the view, cut to the box of the items.
+                let (mw, mh) = ((width * DECOR_MARGIN).round(), (height * DECOR_MARGIN).round());
+                let r = [sx - mw, sy - mh, sx + width + mw, sy + height + mh];
+                let b = l.bbox;
+                let [x0, y0, x1, y1] = [r[0].max((b[0] * z).floor() - 2.0), r[1].max((b[1] * z).floor() - 2.0), r[2].min((b[2] * z).ceil() + 2.0), r[3].min((b[3] * z).ceil() + 2.0)];
+                let (old_region, old_image) = (l.region.replace(r), l.image.take());
+                if x1 > x0 && y1 > y0 {
+                    if used + (x1 - x0) * (y1 - y0) > budget {
+                        // ponytail: the first layers in draw order get the space; choose by
+                        // the draw cost if a decor has more large layers than the budget.
+                        l.cache = false;
+                        l.region = None;
                     } else {
-                        cr.rectangle(x0, y0, x1 - x0, y1 - y0);
+                        let image = ImageSurface::create(Format::ARgb32, (x1 - x0) as i32, (y1 - y0) as i32)?;
+                        let icr = Context::new(&image)?;
+                        icr.set_line_join(cairo::LineJoin::Round);
+                        // Keep the pixels of the old image, and draw the items only out of
+                        // the old region: a slide of the view draws a strip, not the image.
+                        let mut parts = vec![[x0, y0, x1, y1]];
+                        if let Some(o) = old_region {
+                            if let Some((old, ox, oy)) = &old_image {
+                                icr.set_source_surface(old, ox - x0, oy - y0)?;
+                                icr.paint()?;
+                            }
+                            parts = outside([x0, y0, x1, y1], o);
+                        }
+                        let items = l.items.iter().map(|&k| &c.decor[k]);
+                        for [ax, ay, bx, by] in parts {
+                            icr.save()?;
+                            icr.identity_matrix();
+                            icr.rectangle(ax - x0, ay - y0, bx - ax, by - ay);
+                            icr.clip();
+                            draw_items(&icr, items.clone(), Matrix::new(z, 0.0, 0.0, z, -x0, -y0), [ax / z, ay / z, bx / z, by / z], px)?;
+                            icr.restore()?;
+                        }
+                        drop(icr);
+                        image.flush();
+                        l.image = Some((image, x0, y0));
                     }
                 }
-                Shape::Ellipse([cx, cy, rx, ry]) => ellipse(cr, *cx, *cy, *rx, *ry),
-                Shape::Path(p) => {
-                    cr.move_to(p[0], p[1]);
-                    for q in p[2..].chunks_exact(2) {
-                        cr.line_to(q[0], q[1]);
-                    }
-                    cr.close_path();
-                }
-                Shape::Line([ax, ay, bx, by, w]) => {
-                    let Some([ax, ay, bx, by]) = clip_segment([*ax, *ay, *bx, *by], cut(w * px)) else { continue };
-                    cr.move_to(ax, ay);
-                    cr.line_to(bx, by);
-                    cr.set_line_width(w * px);
-                }
             }
-            match d.fill {
-                Fill::Solid((c, a)) => rgba(cr, c, a),
-                Fill::Linear([x0, y0, x1, y1], i0, i1) => {
-                    let g = cairo::LinearGradient::new(x0, y0, x1, y1);
-                    stops(&g, i0, i1);
-                    cr.set_source(&g)?;
+            if c.warm && l.cache {
+                if let Some((image, x0, y0)) = &l.image {
+                    cr.identity_matrix();
+                    cr.set_source_surface(image, x0 - sx, y0 - sy)?;
+                    cr.paint()?;
                 }
-                Fill::Radial([cx, cy, r], i0, i1) => {
-                    let g = cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, r);
-                    stops(&g, i0, i1);
-                    cr.set_source(&g)?;
-                }
+                continue;
             }
-            if d.saturation {
-                cr.set_operator(cairo::Operator::HslSaturation);
-            }
-            if matches!(d.shape, Shape::Line(_)) {
-                cr.stroke()?;
-            } else {
-                cr.fill()?;
-            }
-            cr.set_operator(cairo::Operator::Over);
+            let items = l.items.iter().map(|&k| &c.decor[k]);
+            draw_items(cr, items, Matrix::new(z, 0.0, 0.0, z, -sx, -sy), [sx / z, sy / z, (sx + width) / z, (sy + height) / z], px)?;
         }
         cr.set_matrix(world);
         Ok(())
+    }
+
+    /// Make the decor layers for this frame, or keep them: see `DecorCache`.
+    fn prepare_decor(&mut self, width: f64, height: f64, view: View) {
+        let key = [width.to_bits(), height.to_bits(), view.zoom.to_bits(), self.pixel_scale.to_bits()];
+        match &mut self.decor_cache {
+            Some(c) if c.key == key && c.decor == self.decor => c.warm = true,
+            _ => self.decor_cache = Some(DecorCache::new(&self.decor, key, self.pixel_scale / view.zoom)),
+        }
     }
 
     /// The popover in pixel coordinates (identity matrix), and its map for the hit test.
@@ -2301,8 +2477,8 @@ impl Scene {
         let (label, label_px) = (self.image_label, self.image_label_px());
         let label_text = label_px / px >= self.text_min_px;
         let label_bars = !label_text && label_px / px >= MIN_BAR_PX;
-        let vis = [vx0, vy0, vx1, vy1];
-        self.draw_decor(cr, false, world, view, vis, px)?;
+        self.prepare_decor(width, height, view);
+        self.draw_decor(cr, false, world, view, width, height)?;
 
         // Edges: one stroke and one fill for each group (selected, dash style) of opaque
         // edges (the faded edges of the focus first), then one for each faded edge or edge
@@ -2722,7 +2898,7 @@ impl Scene {
             }
         }
 
-        self.draw_decor(cr, true, world, view, vis, px)?;
+        self.draw_decor(cr, true, world, view, width, height)?;
         if let Some([x, y, w, h]) = self.overlay_rect {
             cr.rectangle(x, y, w, h);
             rgba(cr, t.selection, 0.08);
@@ -2816,6 +2992,15 @@ mod tests {
         assert_eq!(ids(&s), ["c", "a"]);
         assert!(s.move_node("a", 7.0, 8.0));
         assert_eq!((s.node("a").unwrap().x, s.node("a").unwrap().y), (7.0, 8.0));
+        // A new box keeps the text, and drops its layout only for a new size.
+        s.text_height("a");
+        assert!(s.set_node_box("a", [1.0, 2.0, 100.0, 50.0]));
+        assert!(s.slots[s.index["a"]].text.is_some());
+        assert!(s.set_node_box("a", [7.0, 8.0, 120.0, 40.0]));
+        let a = s.node("a").unwrap();
+        assert_eq!((a.x, a.y, a.w, a.h, a.title.as_str()), (7.0, 8.0, 120.0, 40.0, "new"));
+        assert!(s.slots[s.index["a"]].text.is_none());
+        assert!(!s.set_node_box("zz", [0.0; 4]));
         assert!(!s.remove_node("b"));
         assert!(!s.move_node("zz", 0.0, 0.0));
         assert!(!s.raise_node("zz"));
@@ -3349,6 +3534,102 @@ mod tests {
         let slow = render(&mut s, 200, 100, v);
         for i in [25 * 200 + 50, 80 * 200 + 150] {
             assert!(near(fast[i], slow[i], 2) && fast[i] != px[i], "{:x} {:x}", fast[i], slow[i]);
+        }
+    }
+
+    /// Layers at three parallax values with gradients, a line, a gray item with the
+    /// saturation operator between two runs, and a front layer.
+    fn layered_decor() -> Vec<Decor> {
+        let solid = |shape, c: u32, a: f64, parallax: f64| Decor { parallax, ..item(shape, Fill::Solid((c, a))) };
+        vec![
+            item(Shape::Rect([-1e6, -1e6, 1e6, 0.0, 0.0]), Fill::Linear([0.0, 0.0, 300.0, 0.0], (0xff8800, 1.0), (0xff8800, 0.0))),
+            solid(Shape::Ellipse([120.0, -40.0, 30.0, 20.0]), 0xffffff, 0.7, 0.35),
+            solid(Shape::Ellipse([380.0, -30.0, 25.0, 25.0]), 0xffffff, 0.7, 0.35),
+            solid(Shape::Path(vec![-400.0, 0.0, 100.0, -60.0, 600.0, 0.0, 600.0, 80.0, -400.0, 80.0]), 0x4060a0, 0.6, 0.5),
+            item(Shape::Rect([-1e6, 0.0, 1e6, 1e6, 0.0]), Fill::Solid((0x806040, 1.0))),
+            item(Shape::Ellipse([200.0, 10.0, 60.0, 8.0]), Fill::Radial([200.0, 10.0, 60.0], (0x000000, 0.4), (0x000000, 0.0))),
+            item(Shape::Line([250.0, -80.0, 250.0, 0.0, 1.5]), Fill::Solid((0x202020, 0.3))),
+            Decor { saturation: true, ..item(Shape::Rect([-1e6, -1e6, 150.0, 1e6, 0.0]), Fill::Solid((0x808080, 0.4))) },
+            item(Shape::Rect([20.0, 2.0, 60.0, 9.0, 3.0]), Fill::Solid((0xd0a000, 1.0))),
+            Decor { front: true, ..item(Shape::Ellipse([300.0, -50.0, 40.0, 40.0]), Fill::Radial([300.0, -50.0, 40.0], (0xffd000, 0.5), (0xffd000, 0.0))) },
+        ]
+    }
+
+    fn decor_scene(decor: Vec<Decor>) -> Scene {
+        let backdrop = vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: 0x88aaff, bottom: 0xffffff }];
+        let mut s = Scene { backdrop, decor, ..Scene::default() };
+        s.put_node(Node { color: Some(0x00aa00), ..node("a", 100.0, -30.0) });
+        s
+    }
+
+    /// A and B differ by 2 or less on each channel. The scan converter of Cairo gives some
+    /// edge pixels a coverage that changes with the size of the target (also without a
+    /// cache, for a larger canvas): 0.1 % of the pixels can differ by 8 or less.
+    fn assert_near(a: &[u32], b: &[u32], what: &str) {
+        let bad = a.iter().zip(b).filter(|(p, q)| !near(**p, **q, 2)).count();
+        let far = a.iter().zip(b).filter(|(p, q)| !near(**p, **q, 8)).count();
+        assert!(far == 0 && bad * 1000 <= a.len(), "{what}: {bad} pixels differ, {far} by more than 8");
+    }
+
+    fn images(s: &Scene) -> usize {
+        s.decor_cache.as_ref().map_or(0, |c| c.layers.iter().filter(|l| l.image.is_some()).count())
+    }
+
+    #[test]
+    fn decor_cache_draws_as_the_items() {
+        let (w, h) = (240, 120);
+        for zoom in [1.0, 0.7, 1.6] {
+            for (x, y) in [(-20.0, -60.0), (13.3, -71.6), (-147.45, -52.2), (310.7, -90.01)] {
+                let v = View { x, y, zoom };
+                // The first frame of a decor draws the items.
+                let direct = render(&mut decor_scene(layered_decor()), w, h, v);
+                // The images made at V, a translation of images made near V, images
+                // that move when the view leaves the margin, and new images.
+                for from in [v, View { x: x - 21.7, y: y + 9.4, zoom }, View { x: x - 70.0, y: y + 25.0, zoom }, View { x: x + 900.0, ..v }] {
+                    let mut s = decor_scene(layered_decor());
+                    render(&mut s, w, h, from);
+                    render(&mut s, w, h, from);
+                    let cached = render(&mut s, w, h, v);
+                    assert!(images(&s) >= 4, "{}", images(&s));
+                    assert_near(&direct, &cached, &format!("view {x} {y} {zoom} from {} {}", from.x, from.y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decor_cache_invalidation() {
+        let (w, h) = (240, 120);
+        let v = View { x: -20.0, y: -60.0, zoom: 1.0 };
+        let fresh = |s: &Scene, w: i32, h: i32, v: View| {
+            let mut f = decor_scene(s.decor.clone());
+            f.pixel_scale = s.pixel_scale;
+            render(&mut f, w, h, v)
+        };
+        let mut s = decor_scene(layered_decor());
+        render(&mut s, w, h, v);
+        render(&mut s, w, h, v);
+        assert!(images(&s) > 0);
+        // A new decor, a new zoom, size or pixel scale: the first frame draws the items.
+        s.decor[4] = item(Shape::Rect([-1e6, 0.0, 1e6, 1e6, 0.0]), Fill::Solid((0x20a040, 1.0)));
+        assert_near(&render(&mut s, w, h, v), &fresh(&s, w, h, v), "decor");
+        assert_eq!(images(&s), 0);
+        assert_near(&render(&mut s, w, h, v), &fresh(&s, w, h, v), "decor, cached");
+        let z = View { zoom: 1.25, ..v };
+        assert_near(&render(&mut s, w, h, z), &fresh(&s, w, h, z), "zoom");
+        assert_eq!(images(&s), 0);
+        assert_near(&render(&mut s, 300, 90, v), &fresh(&s, 300, 90, v), "size");
+        assert_near(&render(&mut s, 300, 90, v), &fresh(&s, 300, 90, v), "size, cached");
+        s.pixel_scale = 2.0;
+        s.decor[6] = item(Shape::Line([250.0, -80.0, 250.0, 0.0, 3.0]), Fill::Solid((0x202020, 0.8)));
+        render(&mut s, w, h, v);
+        assert_near(&render(&mut s, w, h, v), &fresh(&s, w, h, v), "pixel scale");
+        assert!(images(&s) > 0);
+        // A decor that changes at each frame never makes images.
+        for k in 0..4 {
+            s.decor[1] = Decor { parallax: 0.35, ..item(Shape::Ellipse([121.0 + k as f64, -40.0, 30.0, 20.0]), Fill::Solid((0xffffff, 0.7))) };
+            render(&mut s, w, h, v);
+            assert_eq!(images(&s), 0);
         }
     }
 

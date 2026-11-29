@@ -520,8 +520,16 @@ The ghost edges of node ID go to the ghost."
 
 (defun rary-fx--deleting (type id)
   "Make the ghost of element ID of TYPE before it leaves the board.
+No ghost under `rary-inhibit-change-hooks', and no ghost of a node
+that `rary-fade-node' fades to 0 or of its edges: they do not show.
 This is in `rary-delete-functions'."
-  (when (and rary-fx rary--board (not rary--bulk))
+  (when (and rary-fx rary--board (not rary--bulk) (not rary-inhibit-change-hooks)
+             (not (and rary--opacity
+                       (cl-some (lambda (n) (eql 0.0 (gethash n rary--opacity)))
+                                (if (eq type 'node)
+                                    (list id)
+                                  (let ((e (gethash id rary--edges)))
+                                    (and e (list (rary-edge-from e) (rary-edge-to e)))))))))
     (rary-fx--init)
     (when (and (rary-fx--running-p) (< (hash-table-count rary-fx--ghosts) rary-fx--limit))
       (if (eq type 'node) (rary-fx--leave-node id) (rary-fx--leave-edge id)))))

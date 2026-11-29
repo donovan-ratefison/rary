@@ -56,6 +56,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-put-nodes BOARD NODES)` | `put-node` for each node vector of the vector NODES, in order. Return the count. A bad node vector is an error, and no node changes then. |
 | `(rary-core-remove-nodes BOARD IDS)` | Remove the nodes of the vector of IDs IDS in one pass (the cost does not grow with each ID). Edges are not removed. An unknown ID is an error, and no node is removed then. Return the count. |
 | `(rary-core-move-node BOARD ID X Y)` | Set the position of a node. This is the fast path for a drag. |
+| `(rary-core-set-node-box BOARD ID X Y W H)` | Set the position and the size of a node, and keep its other fields: `put-node` without a new title, markup, kind or color. A new size lays out the text again. |
 | `(rary-core-raise-node BOARD ID)` | Move the node to the top of the z-order. |
 | `(rary-core-put-edge BOARD EDGE)` | Add the edge, or replace the edge with the same ID. |
 | `(rary-core-remove-edge BOARD ID)` | Remove the edge. |
@@ -293,6 +294,18 @@ no group and no extra surface.
   in +-1e5 world units: Cairo has a coordinate limit of about 8 M pixels.
 - An item outside the view (its bounding box after the parallax) does not
   draw.
+- The items of one LAYER with the same PARALLAX that follow each other
+  (without a `"saturation"` item between them) are a run. Each run draws at
+  its view rounded to a whole pixel: PARALLAX * VIEW-X and VIEW-Y. From the
+  second frame with the same decor, zoom, canvas size and pixel scale, a run
+  draws once into an image with a margin of a quarter of the canvas on each
+  side, and each frame copies the image. When the view leaves the margin,
+  the image moves and only the new strip draws. A `"saturation"` item draws
+  at each frame, after the runs before it. The images of all runs use at
+  most 6 canvases of pixels; a run that does not fit draws at each frame.
+  The pixels are the same as without the image, with a difference of 2 or
+  less on each channel (and up to 8 on some edge pixels, as for a change of
+  the canvas size).
 
 ## Popover
 

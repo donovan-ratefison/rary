@@ -336,6 +336,13 @@ fn move_node(board: i64, id: String, x: Value<'_>, y: Value<'_>) -> Result<()> {
     with_board(board, |s| if s.move_node(&id, x, y) { Ok(()) } else { Err(unknown("node", &id)) })
 }
 
+/// Set the box X Y W H of node ID: `put-node` without the other fields.
+#[defun]
+fn set_node_box(board: i64, id: String, x: Value<'_>, y: Value<'_>, w: Value<'_>, h: Value<'_>) -> Result<()> {
+    let b = [num(x)?, num(y)?, num(w)?, num(h)?];
+    with_board(board, |s| if s.set_node_box(&id, b) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
 /// Move node ID to the top of the z-order.
 #[defun]
 fn raise_node(board: i64, id: String) -> Result<()> {

@@ -12,6 +12,7 @@
 (require 'rary)
 
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
+(declare-function rary-core-text-height "rary-core" (board id))
 (defvar rary-fx)
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
@@ -55,6 +56,30 @@
     (should-error (rary-update-node "b" :title "ok" :x "bad") :type 'wrong-type-argument)
     (should (null (rary-node-title (rary-node "b"))))
     (should-error (rary-update-node "b" :nope 1))))
+
+(ert-deftest rary-test-update-node-box ()
+  "A change of the box goes to the module and keeps the text; undo is right."
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 200 :h 50 :text "one two three four five six seven")
+    (rary-add-node :id "b" :x 0 :y 400 :w 120 :h 50 :text "one two three four five six seven")
+    (let ((s0 (rary-test--state)))
+      (rary-update-node "a" :x 500 :y 10 :w 120 :data '(:k 1))
+      (should (equal (aref (rary-core-hit rary--board 510 20 0) 1) "a"))
+      (should-not (rary-core-hit rary--board 5 5 0))
+      ;; The module text of "a" wraps as the same text at the same width.
+      (should (= (rary-core-text-height rary--board "a") (rary-core-text-height rary--board "b")))
+      (rary-undo)
+      (should (equal (rary-test--state) s0))
+      (should (equal (aref (rary-core-hit rary--board 5 5 0) 1) "a"))
+      ;; Without undo, no step.
+      (let ((undo rary--undo))
+        (let ((rary-inhibit-undo t))
+          (rary-update-node "a" :x 30 :h 80))
+        (should (eq rary--undo undo))
+        (should (equal (list (rary-node-x (rary-node "a")) (rary-node-h (rary-node "a"))) '(30 80))))
+      ;; A change of the text sends the new text.
+      (rary-update-node "a" :w 120 :text "one")
+      (should (< (rary-core-text-height rary--board "a") (rary-core-text-height rary--board "b"))))))
 
 (ert-deftest rary-test-edge-add-update-delete ()
   (rary-test--with-board
@@ -645,6 +670,34 @@ In batch, the selected window is on a visible frame, so the clock can run."
   (let ((end (+ (float-time) (or seconds 0.1))))
     (while (< (float-time) end)
       (accept-process-output nil 0.01))))
+
+(ert-deftest rary-test-tick-makes-no-redraw-timer ()
+  "A change in an animation of the tick draws in the tick: no redraw timer."
+  (rary-test--with-shown-board
+    (rary-add-node :id "a")
+    (rary-test--frames)
+    (let* ((board (current-buffer))
+           (other (rary-board-create "*rary-test-other*"))
+           (made nil)
+           (count (lambda (_time _repeat fn &rest args)
+                    (when (eq fn #'rary--timer-redraw)
+                      (push (car args) made)))))
+      (rary-test--frames)
+      (advice-add 'run-with-timer :before count)
+      (unwind-protect
+          (progn
+            (rary--animate 'test (lambda (_now)
+                                   (rary-move-node "a" 5 5)
+                                   ;; Another board still gets its timer.
+                                   (with-current-buffer other
+                                     (rary-add-node :id "o"))
+                                   nil))
+            (rary--tick board)
+            (should (equal (rary-node-x (rary-node "a")) 5))
+            (should-not rary--dirty)
+            (should (equal made (list other))))
+        (advice-remove 'run-with-timer count)
+        (kill-buffer other)))))
 
 (ert-deftest rary-test-flow-clock ()
   (rary-test--with-shown-board

@@ -147,9 +147,16 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The card stays lifted while the pointer is on its action bar.
 - The toolbar draws with shared bar code (same pixels).
 - The README documents the action bar, the images, the groups, the appearance and the background, with two new images (`docs/action-bar.png`, `docs/dark-grid.png`).
+- The decor draws each run of items with the same layer and parallax once into an image, and each frame copies it with a whole pixel translation. The image has a margin of a quarter of the canvas on each side, and a slide of the view out of it draws only the new strip. Items with the saturation operator draw at each frame. A new decor, zoom, canvas size or pixel scale draws the items for one frame, so a decor or a zoom that changes at each frame makes no image. Tadidy at 1933 x 1042: the module draw goes from 11.4 to 13.5 ms to 7.0 to 7.3 ms (median, on a loaded machine). The images use at most 6 canvases of memory.
+- Each layer of the decor draws at its view rounded to a whole pixel, with and without its image: a decor item stays on the same pixel as a node box.
+- `rary-update-node` with only `:x`, `:y`, `:w`, `:h`, `:image`, `:tint`, `:flip` or `:data` on a node in format `plain`, `org` or `markdown` sends the box with the new `rary-core-set-node-box`: no new markup. With `rary-inhibit-undo` it makes no undo entry. The slot names and slot indices of the keys are cached.
+- A change in an animation of the clock (`rary--tick`) makes no redraw timer: the tick draws after its animations.
+- `rary-text` arms its watch of source buffers only for the add of a node with a reference, or for a delete when a buffer is watched.
 
 ### Fixed
 
+- `rary-fx` makes no ghost for a node that `rary-fade-node` faded to 0 or for its edges (the node came back at full opacity, then faded out), and no ghost under `rary-inhibit-change-hooks`.
+- A decor rectangle with round corners that the view cuts keeps its corner radius near the canvas edges.
 - An animation that starts inside an animation frame no longer starts a second clock, so a frame is drawn once.
 - The Org conversion no longer removes the last done keyword from `org-todo-keywords-1` of an Org buffer (a `delete-dups` on a shared list): `org-todo` refused "DONE" after a node showed a heading of that buffer.
 - A long drag (longer than `echo-keystrokes`) no longer shows its mouse events ("down-mouse-1 drag-mouse-1") in the echo area: `rary-mouse-down` binds `echo-keystrokes` to 0.

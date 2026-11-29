@@ -284,6 +284,26 @@ Other text.
         (kill-buffer src))
       (delete-directory dir t))))
 
+(ert-deftest rary-text-test-watch-only-for-references ()
+  "Only a node with a reference, or a delete when a buffer is watched, arms the watch."
+  (rary-text-test--with-board
+    (let ((rary-text--watched nil))
+      (when rary-text--watch-timer
+        (cancel-timer rary-text--watch-timer)
+        (setq rary-text--watch-timer nil))
+      (rary-add-node :id "a")
+      (rary-delete-node "a")
+      (should-not rary-text--watch-timer)
+      (rary-add-node :id "r" :data '(:ref-type "file" :ref "/tmp/none.md"))
+      (should rary-text--watch-timer)
+      (cancel-timer rary-text--watch-timer)
+      (setq rary-text--watch-timer nil
+            rary-text--watched (list (current-buffer)))
+      (rary-delete-node "r")
+      (should rary-text--watch-timer)
+      (cancel-timer rary-text--watch-timer)
+      (setq rary-text--watch-timer nil))))
+
 (ert-deftest rary-text-test-live-sync ()
   (let* ((dir (make-temp-file "rary-text-test-" t))
          (md (expand-file-name "live.md" dir))
