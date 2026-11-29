@@ -237,7 +237,7 @@ Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
   (let ((kws (bound-and-true-p org-todo-keywords-1)))
     (unless (and rary-text--todo-cache (eq (car rary-text--todo-cache) kws))
       (setq rary-text--todo-cache
-            (cons kws (concat "\\`" (regexp-opt (delete-dups (append '("TODO" "DONE") kws)) t)
+            (cons kws (concat "\\`" (regexp-opt (delete-dups (append '("TODO" "DONE") kws nil)) t)
                               "\\(?: +\\|\\'\\)"))))
     (cdr rary-text--todo-cache)))
 
@@ -659,11 +659,25 @@ returned DATA has a new :ref-file when the Org ID moved to another file."
                      data
                    (plist-put (copy-sequence data) :ref-file (rary-text--file-name file))))))))))
 
+(defvar rary-text-view-functions nil
+  "Alist (VIEW . FUNCTION) of the node views of client packages.
+A referenced node with the string VIEW as :view in its data shows its
+source through FUNCTION.  FUNCTION takes the read result (TITLE TEXT
+FORMAT DATA) of `rary-text--read' and returns a new result of the same
+form.  A view that is not in the alist shows the source as it is.")
+
+(defun rary-text--source (data)
+  "Read the source of the reference DATA through the view of DATA.
+Return (TITLE TEXT FORMAT DATA), or nil when the source is missing."
+  (let ((src (rary-text--read data))
+        (view (cdr (assoc (plist-get data :view) rary-text-view-functions))))
+    (if (and src view) (funcall view src) src)))
+
 (defun rary-text--refresh-node (node)
   "Read the source of NODE again and update NODE.
 Return non-nil when the source exists.  A missing source keeps the text."
   (let* ((id (rary-node-id node))
-         (src (rary-text--read (rary-node-data node)))
+         (src (rary-text--source (rary-node-data node)))
          (was-missing (member id rary-text--missing))
          ;; A refresh is not a user action.
          (rary-inhibit-undo t))
@@ -728,7 +742,7 @@ Defaults: size 300 x 220, at the center of the view."
                          (_ (error "Unknown reference type: %S" type)))
                        ;; The caller data can give a :ref-file hint.
                        (plist-get plist :data)))
-         (src (or (rary-text--read data) (user-error "Source not found: %s" ref)))
+         (src (or (rary-text--source data) (user-error "Source not found: %s" ref)))
          (w (or (plist-get plist :w) 300))
          (h (or (plist-get plist :h) 220))
          (xy (if (plist-member plist :x)

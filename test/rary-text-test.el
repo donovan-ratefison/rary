@@ -686,5 +686,28 @@ Other text.
         (should-not (buffer-live-p ed))
         (should (equal (rary-node-text (rary-node "a")) "one two"))))))
 
+;; A heading parse in an Org buffer must not change its keywords.
+(ert-deftest rary-text-test-todo-keywords-kept ()
+  (with-temp-buffer
+    (setq-local org-todo-keywords-1 (list "TODO" "NEXT" "DONE"))
+    (should (equal (rary-text--split-heading "NEXT Task") '("NEXT" "Task" nil)))
+    (should (equal org-todo-keywords-1 '("TODO" "NEXT" "DONE")))))
+
+(ert-deftest rary-text-test-view-functions ()
+  (let* ((file (make-temp-file "rary-view-" nil ".org" "text\n"))
+         (rary-text-view-functions
+          (list (cons "upper" (lambda (src) (cons (upcase (car src)) (cdr src)))))))
+    (unwind-protect
+        (rary-text-test--with-board
+          (let ((id (rary-text-add-ref-node "file" file :data '(:view "upper"))))
+            (should (equal (rary-node-title (rary-node id))
+                           (upcase (file-name-nondirectory file))))
+            ;; An unknown view shows the source as it is.
+            (rary-update-node id :data (plist-put (copy-sequence (rary-node-data (rary-node id)))
+                                                  :view "other"))
+            (rary-text-refresh)
+            (should (equal (rary-node-title (rary-node id)) (file-name-nondirectory file)))))
+      (delete-file file))))
+
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here
