@@ -9,6 +9,7 @@ use cairo::{Context, Format, ImageSurface, Matrix, SurfacePattern};
 use pango::prelude::*;
 
 use crate::image::{self, Image, NodeImage};
+use crate::stroke::Mask;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
@@ -301,6 +302,8 @@ pub struct Scene {
     minimap_map: Option<MiniMap>,
     /// Cached halos (shadows and glows).
     halos: Vec<Halo>,
+    /// Coverage mask of the solid edges, the size of the last canvas.
+    mask: Option<Mask>,
     /// Frame counter. The halos drop the images that the last frame did not use.
     frame: u64,
     pango: pango::Context,
@@ -901,13 +904,30 @@ fn dash_style(k: EdgeKind) -> u8 {
 
 /// Strokes the edges of G (one selection state and one dash style) in COLOR with opacity
 /// ALPHA, then fills their arrow heads. PX is world units per logical pixel. TIME is the board clock.
-fn edge_group(cr: &Context, g: &[&Visible], color: u32, alpha: f64, px: f64, time: f64) -> Result<(), cairo::Error> {
+/// Solid edges go through MASK (see stroke.rs): Cairo strokes many long edges much slower.
+fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: f64, px: f64, time: f64) -> Result<(), cairo::Error> {
     let sel = g[0].sel;
     let head = HEAD_PX * px * if sel { 1.15 } else { 1.0 };
+    let width = (if sel { EDGE_SEL_PX } else { EDGE_PX }) * px;
+    if dash_style(g[0].e.kind) == 0 {
+        // The same curves as `add_curve`, in pixels.
+        let m = cr.matrix();
+        for v in g {
+            let p = if v.e.kind == EdgeKind::Line { v.p } else { cut_end(&v.p, head * 0.7) };
+            mask.curve(&p.map(|(x, y)| m.transform_point(x, y)), width * m.xx() / 2.0);
+        }
+        let f = |s: u32| ((color >> s) & 0xff) as f64 / 255.0;
+        mask.paint(cr, (f(16), f(8), f(0), alpha))?;
+        for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
+            add_head(cr, &v.p, head);
+        }
+        rgba(cr, color, alpha);
+        return cr.fill();
+    }
     for v in g {
         add_curve(cr, &v.p, (v.e.kind != EdgeKind::Line).then_some(head));
     }
-    cr.set_line_width((if sel { EDGE_SEL_PX } else { EDGE_PX }) * px);
+    cr.set_line_width(width);
     match dash_style(g[0].e.kind) {
         1 => cr.set_dash(&[5.0 * px, 4.0 * px], 0.0),
         2 => {
@@ -964,6 +984,7 @@ impl Default for Scene {
             minimap: false,
             minimap_map: None,
             halos: Vec::new(),
+            mask: None,
             frame: 0,
             pango,
         }
@@ -1771,6 +1792,8 @@ impl Scene {
             }
         }
         let color = |sel: bool| if sel { t.selection } else { t.edge };
+        let size = (width as i32, height as i32);
+        let mut mask = self.mask.take().filter(|m| m.size() == size).unwrap_or_else(|| Mask::new(size.0, size.1));
         for sel in [false, true] {
             for style in 0..3 {
                 let g: Vec<_> = visible
@@ -1778,13 +1801,14 @@ impl Scene {
                     .filter(|v| v.sel == sel && v.alpha >= 1.0 && dash_style(v.e.kind) == style)
                     .collect();
                 if !g.is_empty() {
-                    edge_group(cr, &g, color(sel), 1.0, px, self.time)?;
+                    edge_group(cr, &mut mask, &g, color(sel), 1.0, px, self.time)?;
                 }
             }
         }
         for v in visible.iter().filter(|v| v.alpha < 1.0) {
-            edge_group(cr, &[v], color(v.sel), v.alpha, px, self.time)?;
+            edge_group(cr, &mut mask, &[v], color(v.sel), v.alpha, px, self.time)?;
         }
+        self.mask = Some(mask);
         if draw_text {
             for v in visible.iter().filter(|v| !v.e.label.is_empty()) {
                 let l = self.labels.entry(v.e.label.clone()).or_insert_with(|| {

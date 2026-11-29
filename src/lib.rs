@@ -2,6 +2,7 @@
 
 pub mod image;
 pub mod render;
+pub mod stroke;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
