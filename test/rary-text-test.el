@@ -392,7 +392,8 @@ Other text.
           (rary-text-add-ref-node "file" md :id "f" :x 0 :y 300)
           (rary-select '("a"))
           (let ((keys (rary-text-test--keys (rary-context-menu '(node "a" body) 0 0))))
-            (should (equal (seq-take keys 3) '(rary-text-edit rary-text-edit-side rename)))
+            (should (equal (seq-take keys 4)
+                           '(rary-text-edit rary-text-edit-side rary-text-edit-bottom rename)))
             (should (equal (last keys 2) '(raise rary-text-fit)))
             (should-not (memq 'rary-text-visit-source keys)))
           (rary-select '("f"))
@@ -531,6 +532,143 @@ Other text.
           (should-not (rary-text--org-action-p))
           (rary-text-edit-ctrl-c-ctrl-c))
         (should-not (buffer-live-p ed))))))
+
+(ert-deftest rary-text-test-edit-cycle ()
+  ;; Batch has no child frame: test the side windows.  The child frame
+  ;; is checked on a graphic display.
+  (let ((rary-text-edit-display 'side-window)
+        (rary-text--edit-place nil))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text "one")
+      (switch-to-buffer (current-buffer))
+      (delete-other-windows)
+      (let* ((board (current-buffer))
+             (ed (rary-text-edit "a"))
+             (side (lambda () (window-parameter (get-buffer-window ed) 'window-side))))
+        (with-current-buffer ed
+          (should (equal (substring-no-properties header-line-format)
+                         "  Save  C-c C-c   Cancel  C-c C-k   Move  C-c C-d   Edit: a"))
+          (should (eq (key-binding (kbd "C-c C-d")) #'rary-text-edit-cycle-display))
+          (goto-char (point-max))
+          (undo-boundary)
+          (insert " two")
+          (should (eq (funcall side) 'right))
+          (should (eq (rary-text--place) 'side-window))
+          ;; A side window is not fixed: the user can drag its divider.
+          (should-not (window-size-fixed-p (get-buffer-window ed) t))
+          (rary-text-edit-cycle-display)
+          (should (eq (selected-window) (get-buffer-window ed)))
+          (should (eq (funcall side) 'bottom))
+          (should (eq rary-text--edit-place 'bottom-window))
+          (should-not (window-size-fixed-p (get-buffer-window ed)))
+          ;; Only one window shows the editor.
+          (should (= (length (get-buffer-window-list ed nil t)) 1))
+          (rary-text-edit-to-side)
+          (should (eq (funcall side) 'right))
+          (rary-text-edit-to-bottom)
+          ;; Same buffer, same text, same undo history, same point.
+          (should (equal (buffer-string) "one two"))
+          (should (= (point) (point-max)))
+          (undo-boundary)
+          (let ((last-command nil))
+            (undo))
+          (should (equal (buffer-string) "one"))
+          (insert " three"))
+        ;; The next editor opens at the place of the last move.
+        (with-current-buffer board
+          (rary-add-node :id "b" :format 'org :text "b")
+          (let ((ed2 (rary-text-edit "b")))
+            (should (eq (window-parameter (get-buffer-window ed2) 'window-side) 'bottom))
+            (with-current-buffer ed2 (rary-text-edit-abort))))
+        ;; Save closes the bottom window.
+        (with-current-buffer ed
+          (let ((win (get-buffer-window ed)))
+            (rary-text-edit-finish)
+            (should-not (window-live-p win))))
+        (should-not (buffer-live-p ed))
+        (should (eq (selected-window) (get-buffer-window board)))
+        (should (equal (rary-node-text (rary-node "a")) "one three"))
+        ;; Cancel after a cycle to the right closes the right window.
+        (setq ed (rary-text-edit "a"))
+        (with-current-buffer ed
+          (rary-text-edit-cycle-display)
+          (rary-text-edit-cycle-display)
+          (should (eq (rary-text--place) 'side-window))
+          (let ((win (get-buffer-window ed)))
+            (rary-text-edit-abort)
+            (should-not (window-live-p win))))
+        (should-not (buffer-live-p ed))
+        (should (= (length (window-list)) 1))))))
+
+(defun rary-text-test--click (label)
+  "Click the header line button LABEL of the editor in the selected window."
+  (let* ((header (buffer-local-value 'header-line-format (window-buffer)))
+         (map (get-text-property (string-search (concat " " label " ") header) 'keymap header))
+         (event (list 'mouse-1 (list (selected-window) 'header-line '(0 . 0) 0))))
+    (should (eq (keymap-lookup map "<header-line> <down-mouse-1>") #'ignore))
+    (should (eq (keymap-lookup map "<header-line> <drag-mouse-1>") #'ignore))
+    (funcall (keymap-lookup map "<header-line> <mouse-1>") event)))
+
+(ert-deftest rary-text-test-header-buttons ()
+  (let ((rary-text-edit-display 'side-window)
+        (rary-text--edit-place nil))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text "- [ ] box")
+      (switch-to-buffer (current-buffer))
+      (delete-other-windows)
+      (let ((board (current-buffer))
+            (ed (rary-text-edit "a")))
+        ;; Move: the next place.  The click selects the editor window first.
+        (select-window (get-buffer-window board))
+        (select-window (get-buffer-window ed))
+        (rary-text-test--click "Move")
+        (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'bottom))
+        ;; Save on an Org check box saves: the button never runs the Org action.
+        (with-current-buffer ed
+          (goto-char (point-max))
+          (insert " done")
+          (goto-char 4))
+        (rary-text-test--click "Save")
+        (should-not (buffer-live-p ed))
+        (should (equal (rary-node-text (rary-node "a")) "- [ ] box done"))
+        ;; Cancel drops the change and closes the window.
+        (setq ed (rary-text-edit "a"))
+        (with-current-buffer ed (insert "dropped "))
+        (let ((win (get-buffer-window ed)))
+          (select-window win)
+          (rary-text-test--click "Cancel")
+          (should-not (window-live-p win)))
+        (should-not (buffer-live-p ed))
+        (should (equal (rary-node-text (rary-node "a")) "- [ ] box done"))))))
+
+(ert-deftest rary-text-test-click-outside ()
+  ;; Batch has no child frame: the selected frame stands for it.
+  (let ((rary-text-edit-display 'side-window)
+        (rary-text--edit-place nil))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text "one")
+      (switch-to-buffer (current-buffer))
+      (delete-other-windows)
+      (let* ((board (current-buffer))
+             (bwin (get-buffer-window board))
+             (ed (rary-text-edit "a"))
+             (press (lambda (win)
+                      (let ((last-input-event (list 'down-mouse-1 (list win 1 '(5 . 5) 0))))
+                        (rary-text--click-outside)))))
+        (with-current-buffer ed (goto-char (point-max)) (insert " two"))
+        ;; A side window editor stays open after a press on the board.
+        (funcall press bwin)
+        (should (buffer-live-p ed))
+        (cl-letf (((symbol-function 'delete-frame) #'ignore))
+          (with-current-buffer ed
+            (setq rary-text--edit-frame (selected-frame)))
+          ;; A press in the editor itself keeps it.
+          (funcall press (get-buffer-window ed))
+          (should (buffer-live-p ed))
+          ;; A press on the board saves and closes a child frame editor.
+          (funcall press bwin))
+        (should-not (buffer-live-p ed))
+        (should (equal (rary-node-text (rary-node "a")) "one two"))))))
 
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

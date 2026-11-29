@@ -16,7 +16,9 @@
 ;;   line-based converter makes Pango markup for the two syntaxes.
 ;; - Links in a node are clickable (`rary-node-click-functions') and
 ;;   `rary-text-follow-link' follows them from the keyboard.
-;; - A double click or RET opens an editor over the node.
+;; - A double click or RET opens an editor over the node, in a child
+;;   frame.  C-c C-d moves it to a side window at the right or at the
+;;   bottom of the frame.
 ;; - A node can reference a source: an Org heading by ID, or a file.
 ;;   The source stays the source of truth.  The node text is a cache.
 ;;   The board follows the changes of the source buffers.
@@ -40,11 +42,27 @@
 (defcustom rary-text-edit-display 'child-frame
   "How to show the editor of a node.
 `child-frame' shows it in a child frame over the node.
-`side-window' shows it in a side window at the right of the frame;
-the next editor uses the same side window.  `window' shows it in a
-normal window.  Without a graphic display, a child frame is a window."
-  :type '(choice (const child-frame) (const side-window) (const window))
+`side-window' shows it in a side window at the right of the frame,
+`bottom-window' in a side window at the bottom of the frame; the next
+editor uses the same side window.  `window' shows it in a normal
+window.  Without a graphic display, a child frame is a window.
+\\<rary-text-edit-mode-map>\\[rary-text-edit-cycle-display] in an editor moves it to the next place, and the next
+editors of the session open at that place."
+  :type '(choice (const child-frame) (const side-window) (const bottom-window)
+                 (const window))
   :group 'rary)
+
+(defcustom rary-text-edit-min-size '(520 . 320)
+  "Smallest size (WIDTH . HEIGHT) of the editor child frame, in pixels.
+The child frame has the size of the node on the screen, at least this
+size, and at most the size of the parent frame."
+  :type '(cons natnum natnum)
+  :group 'rary)
+
+(defvar rary-text--edit-place nil
+  "Place of the next editor that the user chose in an editor, or nil.
+`rary-text-edit-cycle-display' and the commands `rary-text-edit-to-...'
+set it.  Nil means `rary-text-edit-display'.")
 
 ;;; Colors
 
@@ -951,17 +969,54 @@ Return non-nil when there was a link."
 (defvar-keymap rary-text-edit-mode-map
   "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
   "C-c C-k" #'rary-text-edit-abort
+  "C-c C-d" #'rary-text-edit-cycle-display
   "C-x C-s" #'rary-text-edit-save)
 
 (define-minor-mode rary-text-edit-mode
   "Minor mode of the editor of a rary node.
+The header line has the buttons Save, Cancel and Move.
 \\{rary-text-edit-mode-map}"
-  :lighter nil
-  (when rary-text-edit-mode
-    (setq-local header-line-format
-                (substitute-command-keys
-                 " \\<rary-text-edit-mode-map>\\[rary-text-edit-ctrl-c-ctrl-c] save and close   \
-\\[rary-text-edit-abort] close   \\[rary-text-edit-save] save"))))
+  :lighter nil)
+
+(defun rary-text--button (label command help &optional key-command)
+  "Return LABEL as a header line button that runs COMMAND on a click.
+HELP is the tooltip.  The key of KEY-COMMAND (default COMMAND) follows
+the button.  A press on the button does not start a drag of the child
+frame, and a drag that starts on the button does nothing."
+  (let ((map (make-sparse-keymap))
+        (key (where-is-internal (or key-command command) rary-text-edit-mode-map t)))
+    (keymap-set map "<header-line> <down-mouse-1>" #'ignore)
+    ;; Else an unbound drag event falls back to the click.
+    (keymap-set map "<header-line> <drag-mouse-1>" #'ignore)
+    (keymap-set map "<header-line> <mouse-1>"
+                (lambda (event)
+                  (interactive "e")
+                  ;; A click on a header line does not select its window.
+                  (select-window (posn-window (event-start event)))
+                  (call-interactively command)))
+    (concat (propertize (concat " " label " ")
+                        'face '(:box (:line-width (1 . -1) :style released-button))
+                        'mouse-face 'header-line-highlight
+                        'help-echo help
+                        'keymap map)
+            (and key (propertize (concat " " (key-description key)) 'face 'shadow)))))
+
+(defun rary-text--header (title)
+  "Return the header line of an editor of the node with TITLE.
+The buttons come first: a narrow window cuts the end.  The rest of
+the header line is the handle to move the child frame."
+  (concat " "
+          ;; The button always saves, also on an Org check box.
+          (rary-text--button "Save" #'rary-text-edit-finish
+                             "Save the text and close the editor"
+                             #'rary-text-edit-ctrl-c-ctrl-c)
+          "  "
+          (rary-text--button "Cancel" #'rary-text-edit-abort
+                             "Close the editor without a save")
+          "  "
+          (rary-text--button "Move" #'rary-text-edit-cycle-display
+                             "Move the editor to its next place")
+          "   Edit: " (string-replace "%" "%%" title)))
 
 (defun rary-text--editor (board id)
   "Return the live editor of node ID of BOARD, or nil."
@@ -1008,6 +1063,8 @@ Return non-nil when there was a link."
         (rary-text--schedule-watch)))
     (with-current-buffer buf
       (rary-text-edit-mode 1)
+      (setq header-line-format
+            (rary-text--header (or (rary-node-title node) (rary-node-id node))))
       (add-hook 'kill-buffer-hook #'rary-text--delete-frame nil t))
     buf))
 
@@ -1019,18 +1076,25 @@ Return non-nil when there was a link."
          ;; Frame positions are in logical pixels.
          (s (nth 2 view))
          (edges (window-inside-pixel-edges win))
-         (w (max 320 (round (* (rary-node-w node) s))))
-         (h (max 160 (round (* (rary-node-h node) s))))
+         ;; Room for the border, the fringes and the header line.
+         (pw (- (frame-pixel-width parent) 48))
+         (ph (- (frame-pixel-height parent) 64))
+         (w (min pw (max (car rary-text-edit-min-size) (round (* (rary-node-w node) s)))))
+         (h (min ph (max (cdr rary-text-edit-min-size) (round (* (rary-node-h node) s)))))
          (x (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s))))
          (y (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s))))
          (frame (make-frame
                  `((parent-frame . ,parent)
                    (minibuffer . ,(minibuffer-window parent))
-                   (left . ,(max 0 (min x (- (frame-pixel-width parent) w 8))))
-                   (top . ,(max 0 (min y (- (frame-pixel-height parent) h 8))))
+                   (left . ,(max 0 (min x (- pw w))))
+                   (top . ,(max 0 (min y (- ph h))))
                    (width . (text-pixels . ,w))
                    (height . (text-pixels . ,h))
-                   (child-frame-border-width . 2)
+                   ;; A drag of the border resizes the frame, a drag of
+                   ;; the header line moves it.
+                   (child-frame-border-width . 6)
+                   (drag-internal-border . t)
+                   (drag-with-header-line . t)
                    (undecorated . t)
                    (no-other-frame . t)
                    (unsplittable . t)
@@ -1059,6 +1123,9 @@ visible already keeps its place.  Call this in the board buffer."
           ((eq display 'side-window)
            (select-window (display-buffer-in-side-window
                            buf '((side . right) (slot . 0) (window-width . 0.33)))))
+          ((eq display 'bottom-window)
+           (select-window (display-buffer-in-side-window
+                           buf '((side . bottom) (slot . 0) (window-height . 0.35)))))
           ((and (eq display 'child-frame) (display-graphic-p))
            (condition-case err
                (let ((frame (rary-text--child-frame buf node)))
@@ -1085,13 +1152,18 @@ is already open.  Do nothing for other formats.  Return the editor."
                   rary-text--edit-id id)))
         ;; The caller keeps its current buffer; the editor gets the focus.
         (save-current-buffer
-          (rary-text--show buf node (or display rary-text-edit-display)))
+          (rary-text--show buf node (or display rary-text--edit-place rary-text-edit-display)))
         buf))))
 
 (defun rary-text-edit-side ()
   "Open the editor of the selected node in the side window."
   (interactive)
   (rary-text-edit (rary-node-id (rary-text--selected)) 'side-window))
+
+(defun rary-text-edit-bottom ()
+  "Open the editor of the selected node in the side window at the bottom."
+  (interactive)
+  (rary-text-edit (rary-node-id (rary-text--selected)) 'bottom-window))
 
 (add-hook 'rary-node-activate-functions #'rary-text-edit)
 
@@ -1127,26 +1199,111 @@ is already open.  Do nothing for other formats.  Return the editor."
       (setq rary-text--edit-frame nil)
       (delete-frame frame))))
 
-(defun rary-text--close ()
-  "Close the editor in the current buffer and give the focus to the board."
-  (let ((buf (current-buffer))
-        (win (and (buffer-live-p rary-text--edit-board)
+(defun rary-text--hide (buf)
+  "Delete the child frame and the windows of the editor BUF.  Keep BUF."
+  (with-current-buffer buf
+    (rary-text--delete-frame))
+  (dolist (w (get-buffer-window-list buf nil t))
+    ;; A side window can show an older editor: delete it.
+    (if (window-parameter w 'window-side)
+        (delete-window w)
+      (quit-window nil w))))
+
+(defun rary-text--focus-board ()
+  "Select the window of the board of the editor in the current buffer."
+  (let ((win (and (buffer-live-p rary-text--edit-board)
                   (get-buffer-window rary-text--edit-board t))))
-    (rary-text--delete-frame)
-    (when-let* ((w (get-buffer-window buf)))
-      ;; A side window can show an older editor: delete it.
-      (if (window-parameter w 'window-side)
-          (delete-window w)
-        (quit-window nil w)))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        ;; Killing an indirect buffer keeps the edits in the source buffer.
-        (set-buffer-modified-p nil)
-        (kill-buffer buf)))
     (when (window-live-p win)
       (when (display-graphic-p (window-frame win))
         (select-frame-set-input-focus (window-frame win)))
       (select-window win))))
+
+(defun rary-text--close ()
+  "Close the editor in the current buffer and give the focus to the board."
+  (let ((buf (current-buffer)))
+    (rary-text--hide buf)
+    (rary-text--focus-board)
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        ;; Killing an indirect buffer keeps the edits in the source buffer.
+        (set-buffer-modified-p nil)
+        (kill-buffer buf)))))
+
+(defun rary-text--place ()
+  "Return the place of the editor in the current buffer.
+The value is `child-frame', `side-window', `bottom-window' or `window'."
+  (if (frame-live-p rary-text--edit-frame)
+      'child-frame
+    (pcase (window-parameter (get-buffer-window nil t) 'window-side)
+      ('right 'side-window)
+      ('bottom 'bottom-window)
+      (_ 'window))))
+
+(defun rary-text--move (place)
+  "Show the editor in the current buffer at PLACE.
+PLACE is a value of `rary-text-edit-display'.  The editor keeps its
+buffer, so the text, the undo history and point stay.  The next
+editors of the session open at PLACE."
+  (rary-text--edit-check)
+  (let* ((buf (current-buffer))
+         (board rary-text--edit-board)
+         (id rary-text--edit-id)
+         (node (or (and (buffer-live-p board) (with-current-buffer board (rary-node id)))
+                   (user-error "Node %s is not on the board any more" id)))
+         (pt (point)))
+    (setq rary-text--edit-place place)
+    ;; The editor stays the current buffer.
+    (save-current-buffer
+      (rary-text--hide buf)
+      (rary-text--focus-board)
+      (set-buffer board)
+      (rary-text--show buf node place))
+    (set-window-point (get-buffer-window buf t) pt)))
+
+(defun rary-text-edit-cycle-display ()
+  "Move the editor to its next place.
+The places are: child frame, side window at the right, side window at
+the bottom, then child frame again.  See `rary-text--move'."
+  (interactive)
+  (rary-text--edit-check)
+  (rary-text--move (pcase (rary-text--place)
+                         ('side-window 'bottom-window)
+                         ('bottom-window 'child-frame)
+                         (_ 'side-window))))
+
+(defun rary-text--click-outside ()
+  "Save and close the child frame editors of a board that gets a mouse press.
+This is in `pre-command-hook'.  A side window editor stays open.  When
+the save fails, the editor stays open and a message says why."
+  (when (and (mouse-event-p last-input-event)
+             (memq 'down (event-modifiers last-input-event)))
+    (let ((win (posn-window (event-start last-input-event))))
+      (when (windowp win)
+        (dolist (b (buffer-list))
+          (when (and (eq (buffer-local-value 'rary-text--edit-board b) (window-buffer win))
+                     (frame-live-p (buffer-local-value 'rary-text--edit-frame b)))
+            (with-current-buffer b
+              ;; An error here would remove the function from the hook.
+              (condition-case err
+                  (rary-text-edit-finish)
+                (error (message "%s" (error-message-string err)))))))))))
+
+(add-hook 'pre-command-hook #'rary-text--click-outside)
+
+(defun rary-text-edit-to-side ()
+  "Move the editor to the side window at the right of the frame."
+  (interactive)
+  (rary-text--move 'side-window))
+
+(defun rary-text-edit-to-bottom ()
+  "Move the editor to the side window at the bottom of the frame."
+  (interactive)
+  (rary-text--move 'bottom-window))
+
+(defun rary-text-edit-to-frame ()
+  "Move the editor to a child frame over its node."
+  (interactive)
+  (rary-text--move 'child-frame))
 
 (defun rary-text-edit-finish ()
   "Save the editor and close it."
@@ -1215,6 +1372,8 @@ A function of `rary-context-menu-functions'."
      (let ((node (rary-node id))
            (one (= (length (rary-selected-nodes)) 1)))
        ;; `define-key' puts an item first: add them in reverse order.
+       (define-key menu [rary-text-edit-bottom]
+         `(menu-item "Edit at the bottom" rary-text-edit-bottom :enable ,one))
        (define-key menu [rary-text-edit-side]
          `(menu-item "Edit in side window" rary-text-edit-side :enable ,one))
        (define-key menu [rary-text-edit] `(menu-item "Edit" rary-text-edit :enable ,one :keys "RET"))

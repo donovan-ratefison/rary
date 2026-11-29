@@ -143,6 +143,20 @@ In the editor of a node:
 | `C-c C-c` | Save the text and close the editor. In an Org editor, on a check box, in a table, on a heading with tags, or on a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, run the Org action of `C-c C-c` instead. On other `#+` lines, Org would restart its mode and turn off the editor, so `C-c C-c` saves there. |
 | `C-c C-k` | Close the editor without a save. |
 | `C-x C-s` | Save the text. The editor stays open. |
+| `C-c C-d` | Move the editor to its next place: child frame, side window at the right, side window at the bottom, child frame again. The text, the undo history and point stay. The next editors of the session open at that place. |
+
+`M-x rary-text-edit-to-side`, `rary-text-edit-to-bottom` and
+`rary-text-edit-to-frame` move the editor to one place.
+
+The editor child frame has the size of the node on the screen, at
+least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
+stays in the frame of the board. Its header line has the buttons
+Save (save and close, also on an Org check box), Cancel and Move (the
+next place), each with its key, then the node title. Drag the header
+line outside the buttons to move the child frame, drag its border to
+resize it. A press on the board outside a child frame editor saves
+and closes the editor, as in other canvas applications. A side window
+editor stays open: drag its divider to make it larger.
 
 ## Context menu and clipboard
 
@@ -152,7 +166,7 @@ click on a node of a multi-selection keeps the selection: the items
 act on all selected nodes. The menu key and `S-<f10>` open the same
 menu for the selection, at the selected node.
 
-- Node: Edit, Edit in side window, Rename..., Color, Copy, Cut,
+- Node: Edit, Edit in side window, Edit at the bottom, Rename..., Color, Copy, Cut,
   Duplicate, Delete, Bring to front, Fit height to text. A node with a
   source adds Visit source and Detach from source. A click on a link
   adds Follow link.
@@ -275,7 +289,9 @@ formats.
   an editor over the node, in Org mode, or in Markdown mode when it is
   installed. `o` opens the editor in a side window at the right of the
   frame. Set `rary-text-edit-display` to `side-window` to use it for
-  all nodes, or to `window` for a normal window.
+  all nodes, to `bottom-window` for a side window at the bottom, or to
+  `window` for a normal window. `C-c C-d` in the editor changes the
+  place for the session.
 - A node can show an Org heading (`M-x rary-text-add-org-heading`, or
   `M-x rary-text-send-heading-to-board` in an Org buffer) or a whole
   file (`M-x rary-text-add-file`). The source stays the source of
