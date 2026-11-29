@@ -1074,14 +1074,18 @@ seconds. You only look:
 2. rary reads its own source files with `read` (it never evaluates
    them). The graph grows from the center: one node for each
    function, colored by file, with the first line of its docstring,
-   and one edge for each call. The layout runs while the graph grows.
+   and one edge for each call. The cards pop in, and the layout runs
+   while the graph grows.
 3. The camera shows the whole graph and the minimap turns on.
 4. The camera walks along a call chain: each edge of the chain becomes
    a flow edge, and the camera glides to the next function at a zoom
-   where you can read the cards.
-5. The board follows a dark theme (`modus-vivendi`) and comes back to
+   where you can read the cards. Each card of the walk lifts as under
+   the pointer, and its connections come into focus.
+5. A link drag joins two cards with a free way between them: the step
+   edge in creation snaps to its target, which shows a ring.
+6. The board follows a dark theme (`modus-vivendi`) and comes back to
    the themes of the session.
-6. The camera shows the whole graph again and a card with hints fades
+7. The camera shows the whole graph again and a card with hints fades
    in. It also names `make live-demo`, `make org-demo` and
    `M-x rary-org-graph`. Then the board is a normal board.
 

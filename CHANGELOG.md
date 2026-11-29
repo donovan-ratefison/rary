@@ -125,7 +125,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-link` (`l`) uses `rary-default-edge-kind`.
 - New, pasted and duplicated nodes, Paste text as node and the undo of a delete pop in with the enter effect (or fade in when `rary-fx` is nil).
 - `rary-core-set-nodes` keeps the effects of an ID that stays.
-- The README and the project page show the visual feedback, the guides and the magnetic linking in a new GIF, a new video and two images; the film of `make showcase` shows the card lift, the focus on the connections, a magnetic link and the flow pulse.
+- The README and the project page show the visual feedback, the guides and the magnetic linking in a new GIF, a new video and two images; the film of `make showcase` shows the pop in of the cards, the card lift and the focus on the connections during the walk, and a magnetic link with a step edge.
 
 ### Fixed
 

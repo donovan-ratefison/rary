@@ -10,6 +10,7 @@
 
 (require 'ert)
 (require 'rary-showcase)
+(require 'rary-fx)
 
 (defvar rary-showcase-test--evaluated nil
   "Set to t by the fixture source if something evaluates it.")
@@ -79,6 +80,38 @@ Second line.\"
     (should (<= 60 (length (car graph)) rary-showcase--limit))
     (should (<= 5 (length chain) 7))
     (should (cl-every (lambda (n) (assq n (car graph))) chain))))
+
+;; The film shows the hover effects and a magnetic link with public
+;; entry points: no real pointer moves.
+(ert-deftest rary-showcase-test-hover-and-link ()
+  (let ((buf (rary-board-create "*rary-showcase-test*")))
+    (unwind-protect
+        (with-current-buffer buf
+          (rary-add-node :id "a" :x 0 :y 0 :w 260 :h 80)
+          (rary-add-node :id "b" :x 600 :y 120 :w 260 :h 80)
+          (rary-add-node :id "c" :x 0 :y 400 :w 260 :h 80)
+          (rary-add-node :id "d" :x 600 :y 520 :w 260 :h 80)
+          ;; A card in the corridor of C and D: that pair is not free.
+          (rary-add-node :id "m" :x 350 :y 450 :w 100 :h 80)
+          (rary-add-edge "a" "c")
+          (should (equal (rary-showcase--link-pair) '("a" . "b")))
+          ;; The hover lifts the card and puts its connections in focus.
+          (rary-showcase--hover "a")
+          (should (= (rary-fx-value '(node "a" . lift)) 1.0))
+          (should (equal rary-fx--focus "a"))
+          (rary-showcase--hover nil)
+          (should (= (rary-fx-value '(node "a" . lift)) 0.0))
+          (should-not rary-fx--focus)
+          ;; The link drag ends on B and adds a step edge.
+          (rary-select '("a"))
+          (let* ((rary-default-edge-kind 'step)
+                 (id (rary-showcase--link-release (rary-showcase--link "a" "b" 1.3) "b")))
+            (should id)
+            (should (equal (rary-edge-from (rary-edge id)) "a"))
+            (should (equal (rary-edge-to (rary-edge id)) "b"))
+            (should (eq (rary-edge-kind (rary-edge id)) 'step)))
+          (should-not (rary-showcase--link-pair)))
+      (kill-buffer buf))))
 
 (provide 'rary-showcase-test)
 ;;; rary-showcase-test.el ends here

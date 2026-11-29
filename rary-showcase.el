@@ -13,7 +13,8 @@
 ;; rary reads its own source files with `read' (it never evaluates
 ;; them), makes one node for each function and one edge for each call,
 ;; and lets the force layout place the graph while it grows.  Then the
-;; camera walks along a call chain, the board follows a dark theme and
+;; camera walks along a call chain with the hover effects of `rary-fx',
+;; a link drag joins two cards, the board follows a dark theme and
 ;; back, and the film ends on a normal board.  Any input stops the film.
 ;;
 ;; The film is a list of timed steps that one timer plays: Emacs stays
@@ -27,6 +28,7 @@
 (declare-function rary-core-bounds "rary-core" (board))
 (declare-function rary-core-set-node-opacity "rary-core" (board id alpha))
 (declare-function rary-core-text-height "rary-core" (board id))
+(declare-function rary-core-set-link "rary-core" (board link))
 
 ;;; Call graph
 
@@ -237,6 +239,77 @@ each frame, so a growing graph stays in view without jumps."
                        (- (+ (rary-node-y n) (/ (rary-node-h n) 2.0)) (/ (rary--height) 2.0 s))
                        zoom seconds)))
 
+(defun rary-showcase--hover (id)
+  "Show the hover effects of node ID as if the pointer were on it.
+ID nil ends them.  The real pointer does not move: the film runs
+`rary-hover-functions', so `rary-fx' lifts the card and shows its
+connections."
+  (run-hook-with-args 'rary-hover-functions (and id (list 'node id 'body)) nil nil))
+
+(defun rary-showcase--link-pair ()
+  "Return (FROM . TO), two card IDs for a new edge in the film, or nil.
+FROM is at the left of TO with a gap of 250 to 600 world units, the
+two cards have no edge between them, and no other card is in the
+corridor between the right side of FROM and the left side of TO.
+The best pair has a vertical offset near 120 units, so that a step
+edge shows its corners."
+  (let ((cards (cl-remove-if-not (lambda (n) (eq (rary-node-kind n) 'card)) rary--order))
+        best score)
+    (dolist (a cards)
+      (dolist (b cards)
+        (let* ((x0 (+ (rary-node-x a) (rary-node-w a)))
+               (x1 (rary-node-x b))
+               (ya (+ (rary-node-y a) (/ (rary-node-h a) 2.0)))
+               (yb (+ (rary-node-y b) (/ (rary-node-h b) 2.0)))
+               (y0 (- (min ya yb) 40))
+               (y1 (+ (max ya yb) 40))
+               (k (abs (- (abs (- yb ya)) 120))))
+          (when (and (<= 250 (- x1 x0) 600) (< k 100)
+                     (or (null score) (< k score))
+                     (not (rary--edge-between (rary-node-id a) (rary-node-id b)))
+                     (not (rary--edge-between (rary-node-id b) (rary-node-id a)))
+                     (not (cl-some (lambda (n)
+                                     (and (< (rary-node-x n) x1) (> (+ (rary-node-x n) (rary-node-w n)) x0)
+                                          (< (rary-node-y n) y1) (> (+ (rary-node-y n) (rary-node-h n)) y0)))
+                                   rary--order)))
+            (setq best (cons (rary-node-id a) (rary-node-id b)) score k)))))
+    best))
+
+(defun rary-showcase--link (from to seconds)
+  "Drag an edge from node FROM toward node TO in SECONDS, as with the mouse.
+The end stops a little before TO, inside the magnet distance, so the
+edge in creation snaps to its anchor.  Return the link state for
+`rary--link-release'."
+  (let* ((tn (rary-node to))
+         (port (rary--port-at (rary-node from) (+ (rary-node-x tn) (/ (rary-node-w tn) 2.0))
+                              (+ (rary-node-y tn) (/ (rary-node-h tn) 2.0))))
+         (link (rary--link-start from (cadr port) (cddr port)))
+         (anchor (rary--link-anchor-to link to))
+         (dx (- (cadr port) (nth 0 anchor)))
+         (dy (- (cddr port) (nth 1 anchor)))
+         (r (/ 16.0 rary--zoom (max 1.0 (sqrt (+ (* dx dx) (* dy dy))))))
+         (x0 (cadr port)) (y0 (cddr port))
+         (x1 (+ (nth 0 anchor) (* r dx))) (y1 (+ (nth 1 anchor) (* r dy)))
+         (t0 (float-time)))
+    (rary--animate
+     'showcase-link
+     (lambda (now)
+       (when now
+         (let* ((k (rary--ease (/ (- (min now (+ t0 seconds 0.3)) t0) seconds)))
+                (s (* rary--zoom rary--scale)))
+           (rary--link-step link (* s (- (+ x0 (* k (- x1 x0))) rary--view-x))
+                            (* s (- (+ y0 (* k (- y1 y0))) rary--view-y))
+                            (min now (+ t0 seconds 0.3)))
+           (< now (+ t0 seconds 0.3))))))
+    link))
+
+(defun rary-showcase--link-release (link to)
+  "End the link drag LINK at the anchor of node TO: add the edge.
+Return the new edge ID, or nil."
+  (pcase-let ((`(,x ,y . ,_) (rary--link-anchor-to link to))
+              (s (* rary--zoom rary--scale)))
+    (rary--link-release link (* s (- x rary--view-x)) (* s (- y rary--view-y)) nil)))
+
 (defun rary-showcase--card (id x y title text)
   "Add the text card ID centered on world X, Y with TITLE and TEXT, at opacity 0.
 The card is as narrow as its longest line, so its text looks centered."
@@ -268,7 +341,9 @@ The value is a list (TIME . FUNCTION) sorted by TIME."
          (t1 (+ t0 grow 2.6))
          (walk (+ t1 2.4))
          (pace 2.4)
-         (end-walk (+ walk (* pace (length chain))))
+         (walk-end (+ walk (* pace (length chain))))
+         ;; The magnetic link takes 4.4 seconds after the walk.
+         (end-walk (+ walk-end 4.4))
          grown steps)
     (dolist (n nodes)
       (puthash (car n) n info))
@@ -304,7 +379,7 @@ The value is a list (TIME . FUNCTION) sorted by TIME."
                                    :color (alist-get (alist-get file rary-showcase--colors nil nil #'equal)
                                                      rary-colors nil nil #'equal))
                     (rary-node-fit-height (id name))
-                    (rary-fade-node (id name) 0.0 1.0 0.5)
+                    (rary--fade-in (list (id name)))
                     (pcase-dolist (`(,a . ,b) edges)
                       (when (and (or (eq a name) (eq b name))
                                  (rary-node (id a)) (rary-node (id b)))
@@ -317,6 +392,7 @@ The value is a list (TIME . FUNCTION) sorted by TIME."
       (at (+ t1 1.0) (lambda () (rary-toggle-minimap)))
       ;; 4. A walk along a call chain.
       (at walk (lambda () (rary-showcase--focus (id (car chain)) 1.15 1.6)))
+      (at (+ walk 1.0) (lambda () (rary-showcase--hover (id (car chain)))))
       (cl-loop
        for (from to) on chain
        for k from 1
@@ -324,7 +400,35 @@ The value is a list (TIME . FUNCTION) sorted by TIME."
        do (let ((from from) (to to) (time (+ walk (* pace k))))
             (at (- time 0.6)
                 (lambda () (rary-update-edge (format "%s>%s" from to) :kind 'flow)))
-            (at time (lambda () (rary-showcase--focus (id to) 1.15 1.2)))))
+            (at time (lambda () (rary-showcase--focus (id to) 1.15 1.2)))
+            (at (+ time 0.7) (lambda () (rary-showcase--hover (id to))))))
+      ;; 4b. A magnetic link between two cards with a free corridor.
+      (let (pair link)
+        (at (+ walk-end 0.1)
+            (lambda ()
+              (rary-showcase--hover nil)
+              (rary-select nil)
+              (setq pair (rary-showcase--link-pair))
+              (when pair
+                (let* ((a (rary-node (car pair))) (b (rary-node (cdr pair)))
+                       (x0 (rary-node-x a)) (x1 (+ (rary-node-x b) (rary-node-w b)))
+                       (y0 (min (rary-node-y a) (rary-node-y b)))
+                       (y1 (max (+ (rary-node-y a) (rary-node-h a)) (+ (rary-node-y b) (rary-node-h b))))
+                       (z 1.1)
+                       (s (* z rary--scale)))
+                  (rary-animate-view (- (/ (+ x0 x1) 2.0) (/ (rary--width) 2.0 s))
+                                     (- (/ (+ y0 y1) 2.0) (/ (rary--height) 2.0 s))
+                                     z 1.4)))))
+        (at (+ walk-end 1.4) (lambda () (when pair (rary-select (list (car pair))))))
+        ;; The edge in creation and the new edge are step paths.
+        (at (+ walk-end 1.8) (lambda ()
+                               (when pair
+                                 (setq-local rary-default-edge-kind 'step)
+                                 (setq link (rary-showcase--link (car pair) (cdr pair) 1.3)))))
+        (at (+ walk-end 3.6) (lambda ()
+                               (when link
+                                 (rary-showcase--link-release link (cdr pair))
+                                 (kill-local-variable 'rary-default-edge-kind)))))
       ;; 5. The board follows the Emacs theme.
       (at (+ end-walk 0.2)
           (lambda ()
@@ -399,6 +503,10 @@ and empty the undo stacks of the film."
       (with-current-buffer rary-showcase--board
         (rary--stop 'view)
         (rary--stop 'layout)
+        (rary--stop 'showcase-link)
+        (rary-core-set-link rary--board nil)
+        (kill-local-variable 'rary-default-edge-kind)
+        (rary-showcase--hover nil)
         (kill-local-variable 'mode-line-format)
         (rary--reset-undo)
         (message "%s" (substitute-command-keys
@@ -410,7 +518,8 @@ and empty the undo stacks of the film."
   "Play a film of about 50 seconds in which rary draws its own source code.
 rary reads its source files, shows one node for each function and one
 edge for each call, places them with `rary-layout', walks along a call
-chain, follows a dark theme and back, and ends on a normal board.
+chain with the hover effects, joins two cards with a link drag,
+follows a dark theme and back, and ends on a normal board.
 Any key or mouse press stops the film at once."
   (interactive)
   (rary--require-module)
