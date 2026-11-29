@@ -11,7 +11,17 @@
 
 (require 'ert)
 (require 'rary)
-(require 'rary-test)
+
+(defmacro rary-speed-test--with-shown-board (&rest body)
+  "Run BODY in a new board buffer shown in the selected window."
+  (declare (indent 0))
+  `(let ((buf (rary-board-create "*rary-speed-test*"))
+         (old (window-buffer)))
+     (unwind-protect
+         (progn (switch-to-buffer buf)
+                ,@body)
+       (switch-to-buffer old)
+       (kill-buffer buf))))
 
 (defun rary-speed-test--clocks ()
   "Return the count of pending timers of the animation clock."
@@ -20,14 +30,16 @@
 (ert-deftest rary-speed-test-one-clock ()
   ;; An animation that starts another one in a clock tick does not
   ;; start a second clock: each frame renders once.
-  (rary-test--with-shown-board
+  (rary-speed-test--with-shown-board
     (let ((started nil))
       (rary-run-animation 'outer (lambda (now)
                                    (when (and now (not started) (< now 1.0e+INF))
                                      (setq started t)
                                      (rary-animate-view 100 100 2 0.5))
                                    now))
-      (rary-test--frames 0.1)
+      (let ((end (+ (float-time) 0.1)))
+        (while (< (float-time) end)
+          (accept-process-output nil 0.01)))
       (should started)
       (should (assq 'view rary--anims))
       (should (<= (rary-speed-test--clocks) 1))
@@ -68,10 +80,11 @@
   (let (sent)
     (cl-letf (((symbol-function 'rary-core-set-exact-colors)
                (lambda (_board flag) (push flag sent))))
-      (rary-test--with-board
+      (with-current-buffer (rary-board-create "*rary-speed-test*")
         (let ((rary-exact-colors t))
           (rary--send-theme))
-        (rary--send-theme)))
+        (rary--send-theme)
+        (kill-buffer)))
     (should (equal (take 2 sent) '(nil t)))))
 
 (provide 'rary-speed-test)

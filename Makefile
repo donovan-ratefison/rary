@@ -3,7 +3,7 @@
 EMACS ?= $(firstword $(wildcard $(HOME)/apps/emacs-canvas/bin/emacs $(HOME)/.local/opt/emacs-canvas/bin/emacs) emacs)
 CARGO = CARGO_BUILD_JOBS=4 nice -n 10 cargo
 
-.PHONY: build test bench-render demo bench showcase install check
+.PHONY: build test bench-render demo bench showcase install check bench-film
 
 build:
 	$(CARGO) build --release
@@ -16,6 +16,7 @@ test: build
 
 bench-render:
 	$(CARGO) run --release --example bench
+	$(CARGO) run --release --example bench -- film
 	$(CARGO) run --release --example gallery
 
 demo: build
@@ -35,6 +36,14 @@ showcase: build
 
 bench: build
 	$(EMACS) -Q -L . -l rary.el --eval "(setq rary-bench-exit t)" -f rary-bench
+
+# The film cases (zoom, dark zoom, layout) in Emacs, results in bench-film.txt.
+bench-film: build
+	$(EMACS) -Q --batch -L . -f batch-byte-compile rary.el rary-text.el rary-showcase.el examples/film-bench.el
+	$(EMACS) -Q -mm -L . -L examples --eval "(setq load-prefer-newer t inhibit-startup-screen t)" \
+	  --eval "(progn (tool-bar-mode -1) (menu-bar-mode -1) (scroll-bar-mode -1) (load-theme 'modus-operandi t))" \
+	  -l film-bench --eval "(run-with-timer 1 nil (lambda () (rary-film-bench) (kill-emacs 0)))"; \
+	  rm -f rary.elc rary-text.elc rary-showcase.elc examples/film-bench.elc
 
 live-demo: build
 	$(EMACS) -Q -L . -l rary-live -f rary-live-demo
