@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rary: a node canvas for Emacs</title>
+<link rel="icon" href="docs/logo.svg" type="image/svg+xml">
 <meta name="description" content="rary is a node canvas for Emacs 32: boards of cards and edges with Org and Markdown text, live Emacs buffers in the nodes, and a Lisp API to build your own tools.">
 <style>
   :root {
@@ -37,13 +38,18 @@
   main { max-width: 1180px; margin: 0 auto; padding: 32px 16px 40px; }
   header { display: grid; grid-template-columns: 5fr 7fr; gap: 32px; align-items: center; }
   header > *, .grid > * { min-width: 0; }
-  h1 { font-size: 40px; line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.01em; }
+  .brand { display: flex; align-items: center; gap: 14px; margin: 0 0 12px; }
+  .brand img { width: 56px; height: 56px; flex: none; }
+  h1 { font-size: 40px; line-height: 1.1; margin: 0; letter-spacing: -0.01em; }
   .lead { font-size: 18px; margin: 0 0 20px; }
-  .links { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 20px; }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 20px; }
   .links a {
-    padding: 8px 14px; border: 1px solid var(--border); border-radius: 6px;
+    padding: 7px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 15px;
     background: var(--surface); text-decoration: none; color: var(--text); font-weight: 600;
   }
+  .links a.primary { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .install { margin: 0 0 8px; font-size: 15px; }
+  .install + pre { margin-bottom: 14px; }
   pre {
     margin: 0; padding: 12px 14px; overflow-x: auto; border-radius: 6px;
     background: var(--code-bg); font: 13.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -59,6 +65,13 @@
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
   .grid.two { grid-template-columns: 1fr 1fr; }
   .grid.two figure img { aspect-ratio: 1200 / 440; object-position: top center; }
+  .grid.two.wide figure img { aspect-ratio: 1200 / 420; object-position: center; }
+  .feature { display: grid; grid-template-columns: 7fr 5fr; gap: 24px; align-items: center; margin: 0 0 20px; }
+  .feature > * { min-width: 0; }
+  .feature figure img { aspect-ratio: auto; height: auto; }
+  .feature h3 { font-size: 17px; margin: 0 0 6px; }
+  .feature p { margin: 0 0 14px; }
+  .feature p:last-child { margin-bottom: 0; }
   figure {
     margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   }
@@ -71,11 +84,12 @@
   figcaption span { color: var(--muted); }
   footer { margin-top: 40px; color: var(--muted); font-size: 14px; }
   @media (max-width: 860px) {
-    header { grid-template-columns: 1fr; gap: 20px; }
+    header, .feature { grid-template-columns: 1fr; gap: 20px; }
     .grid { grid-template-columns: 1fr 1fr; }
   }
   @media (max-width: 560px) {
     h1 { font-size: 32px; }
+    .brand img { width: 48px; height: 48px; }
     .grid, .grid.two { grid-template-columns: 1fr; }
   }
 </style>
@@ -84,19 +98,29 @@
 <main>
   <header>
     <div>
-      <h1>rary</h1>
+      <div class="brand">
+        <img src="docs/logo.svg" alt="" width="56" height="56">
+        <h1>rary</h1>
+      </div>
       <p class="lead">A node canvas for Emacs: boards of cards and edges that you move, link and zoom,
         with Org and Markdown text, live Emacs buffers in the nodes, and a Lisp API to build your own tools.</p>
       <p class="links">
+        <a class="primary" href="https://github.com/donovan-ratefison/rary/releases/tag/v0.1.0">Download v0.1.0</a>
         <a href="https://github.com/donovan-ratefison/rary">Repository</a>
         <a href="https://github.com/donovan-ratefison/rary#readme">README</a>
         <a href="https://github.com/donovan-ratefison/rary#build-your-own-tool">API</a>
       </p>
+      <p class="install">In an Emacs 32 with the canvas image type:</p>
+      <pre><code>(package-vc-install
+ "https://github.com/donovan-ratefison/rary")
+M-x rary-install-module</code></pre>
+      <p class="install">No Emacs with canvas yet:</p>
       <pre><code>git clone https://github.com/donovan-ratefison/rary
 cd rary && scripts/install.sh --deps
 make showcase</code></pre>
-      <p class="note">Debian 12+ or Ubuntu 22.04+ with Rust 1.92+. The script builds a pinned Emacs 32
-        with the canvas image type in <code>~/.local/opt/emacs-canvas</code>, then the Rust module.</p>
+      <p class="note"><code>rary-install-module</code> downloads the module of the v0.1.0 release
+        (GNU/Linux, x86_64) and checks its SHA-256 sum. The script needs Debian 12+ or Ubuntu 22.04+
+        with Rust 1.92+: it builds a pinned Emacs 32 in <code>~/.local/opt/emacs-canvas</code>, then the Rust module.</p>
     </div>
     <video src="docs/rary.mp4" poster="docs/rary-poster.png" autoplay muted loop playsinline controls
            aria-label="A card lifts and its connections come into focus, a dragged card snaps to guides, a link snaps to its target, pasted cards pop in; then a call graph grows, live nodes stream and a card moves on a kanban board"></video>
@@ -116,6 +140,39 @@ make showcase</code></pre>
       <img src="docs/guides.png" alt="A dragged card aligns with its row and the equal gaps show their length" loading="lazy">
       <figcaption><strong>Guides and snapping</strong>
         <span>Edges, centers and equal gaps snap within 6 pixels. Hold Alt at the press to drag freely.</span></figcaption>
+    </figure>
+  </div>
+
+  <h2>Hands on the cards</h2>
+  <div class="feature">
+    <figure>
+      <img src="docs/card-image.png" alt="Two cards: a PNG screenshot with a caption in the text of an Org card, and the SVG mark of the project in another card" loading="lazy" width="1010" height="490">
+    </figure>
+    <div>
+      <h3>Images in cards</h3>
+      <p>Org and Markdown image links show the image in the text flow, scaled to the card and centered,
+        with the caption below. Insert one from the editor (Image button, <code>C-c C-x i</code>),
+        paste one with <code>C-y</code>, or add one from the action bar. rary never fetches a remote image.</p>
+      <h3>Image nodes</h3>
+      <p>Paste, drop or insert an image as a node of its own. rary copies the file to an assets
+        directory next to the board file, so the two move together.</p>
+      <h3>Groups</h3>
+      <p>Select cards and press <code>G</code>: a frame wraps them, and they move with it.
+        Drag a card in or out to change its group.</p>
+    </div>
+  </div>
+  <div class="grid two wide">
+    <figure>
+      <img src="docs/action-bar.png" alt="A hovered card with its action bar: Edit, Copy, Duplicate, Color and Delete, and the tip of the Copy button" loading="lazy">
+      <figcaption><strong>Action bar</strong>
+        <span>A small bar shows on a hovered card: edit, insert an image, copy, duplicate, color, delete.
+          Each button shows its key.</span></figcaption>
+    </figure>
+    <figure>
+      <img src="docs/dark-grid.png" alt="A board in the dark appearance on a grid, with colored cards and colored arrows" loading="lazy">
+      <figcaption><strong>Light or dark, patterns, colored arrows</strong>
+        <span>A sun and moon button (or <code>T</code>) switches the board between light and dark.
+          Choose a background tint and pattern (dots, grid, cross, lines), and color the arrows.</span></figcaption>
     </figure>
   </div>
 

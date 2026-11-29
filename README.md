@@ -20,6 +20,13 @@ module draws the board with Cairo and Pango into the canvas image of
 Emacs 32. Status: experimental. rary needs a development build of
 Emacs 32 with the canvas image type; the install script builds one.
 
+**Install.** In an Emacs 32 with canvas, run
+`(package-vc-install "https://github.com/donovan-ratefison/rary")`,
+then `M-x rary-install-module`: it downloads the module of the
+[v0.1.0 release](https://github.com/donovan-ratefison/rary/releases/tag/v0.1.0)
+and checks its SHA-256 sum. No Emacs with canvas yet: see
+[Install](#install).
+
 ## Contents
 
 - [What you can do with it](#what-you-can-do-with-it)
@@ -31,6 +38,7 @@ Emacs 32 with the canvas image type; the install script builds one.
 - [Context menu and clipboard](#context-menu-and-clipboard)
 - [Action bar](#action-bar)
 - [Images](#images)
+- [Images in cards](#images-in-cards)
 - [Groups](#groups)
 - [Linking](#linking)
 - [Edge styles](#edge-styles)
@@ -57,8 +65,8 @@ Emacs 32 with the canvas image type; the install script builds one.
   click, edges with labels, a minimap, undo, copy and paste, board
   files that diff well.
 - **Hands on the cards.** A small action bar shows on a hovered card.
-  Paste, drop or insert images as nodes, and put cards in groups that
-  move with their members.
+  Paste, drop or insert images as nodes or in the text of a card, and
+  put cards in groups that move with their members.
 - **Light or dark.** A sun and moon button switches a board between a
   light and a dark look, whatever the Emacs theme. Choose a background
   pattern and color, and color the arrows.
@@ -403,6 +411,8 @@ In the editor of a node:
 | `C-x C-s` | Save the text. The editor stays open. |
 | `C-c C-d` | Move the editor to its next place: child frame, side window at the right, side window at the bottom, child frame again. The text, the undo history and point stay. The next editors of the session open at that place. |
 | `C-c C-x w` | Turn the wrap of long lines on or off (`visual-line-mode`). The wrap changes the display, never the text. Org and Markdown use `C-c C-x` for their toggles, and `w` is free in both. |
+| `C-c C-x i` | Insert an image file at point, in an Org or Markdown text. See [Images in cards](#images-in-cards). `i` is free after `C-c C-x` in Org and in Markdown mode. |
+| `C-y` | With an image of another program on the clipboard, save it in the assets and insert a link to it. Else the yank of the mode. |
 
 `M-x rary-text-edit-to-side`, `rary-text-edit-to-bottom` and
 `rary-text-edit-to-frame` move the editor to one place.
@@ -411,7 +421,8 @@ The editor child frame has the size of the node on the screen, at
 least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
 stays in the frame of the board. Its header line has the buttons
 Save (save and close, also on an Org check box), Cancel (it asks before
-it drops changed text) and Move, then the Wrap check box, then the node
+it drops changed text), Image (with an image icon, in an Org or
+Markdown text) and Move, then the Wrap check box, then the node
 title. The Move button names its next place with an icon: To right, To
 bottom, To float. A click on the Wrap check box turns the wrap of long
 lines on or off, and the box shows the state at once. A new editor
@@ -512,7 +523,8 @@ menu for the selection, at the selected node.
   node, Bring to front, Fit height to text. A node with a
   source adds Visit source and Detach from source. A click on a link
   adds Follow link. A group adds Ungroup and Select members. An image
-  node adds View image and Replace image....
+  node adds View image and Replace image.... A card with its
+  own Org or Markdown text adds Insert image into the card....
 - Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow, Step), Color,
   Delete.
 - Background: New node here, Paste here (nodes, or an image of the
@@ -562,7 +574,7 @@ right. Each button shows a tip with its key.
 
 | Node | Buttons |
 |---|---|
-| Card or text node | Edit (`RET`), Copy (`M-w`), Duplicate (`d`), Color (`c`), Delete (`DEL`) |
+| Card or text node | Edit (`RET`), Insert image into the card (Org and Markdown text), Copy (`M-w`), Duplicate (`d`), Color (`c`), Delete (`DEL`) |
 | Node with a source (an Org heading, a file) | Edit, Visit source (`C-c C-j`), Copy, Color, Delete |
 | Image node | View, Copy, Replace image..., Delete |
 | Live node | Focus (`RET`), Restart, Delete |
@@ -590,7 +602,7 @@ for example in a game. A client package adds buttons with the hook
 `rary-node-actions-functions`. Each function gets the node and returns
 a list of buttons. A button is a plist: `:key` (a symbol), `:icon` (an
 absolute SVG or PNG file name, drawn in the text color), `:tip` and
-`:run` (a function of the node ID). A bar has 5 buttons at most:
+`:run` (a function of the node ID). A bar has 6 buttons at most:
 
 ```elisp
 (defun my-zoom-button (node)
@@ -641,6 +653,75 @@ with strokes of 1.5).
 
 rary only reads image files and copies them. Nothing from the clipboard
 or from a drop runs.
+
+## Images in cards
+
+The Org and Markdown text of a card shows its image links as images,
+in the text flow.
+
+![Two cards: a PNG screenshot with a caption in the text of an Org card, and the SVG mark of the project in another card](docs/card-image.png)
+
+- **Org.** A link to a file with the extension of an image:
+  `[[file:assets/plan.png]]`, `[[./plan.png]]`, `[[/abs/plan.svg]]` or
+  `[[~/plan.png]]`. A description is the caption:
+  `[[file:plan.svg][The plan]]`. The keyword lines before the line of
+  the link give a caption (`#+CAPTION: The plan`) and a width in world
+  units (`#+ATTR_ORG: :width 300`). They do not show. `[[plan.png]]`
+  without `./` is an Org internal link, not an image.
+- **Markdown.** `![alt](assets/plan.png)` and
+  `![alt](plan.png "title")`. The alt text is the caption; without alt
+  text, the title is the caption. A `%20` in the name is a space.
+- **Look.** The image has a line of its own. Its width is the image
+  width (PNG pixels, SVG user units) or the `:width` of Org, never more
+  than the inner width of the card. It keeps its proportions, is
+  centered, has small round corners and a margin of 6 units above and
+  below. The caption is under it, centered, in a smaller font. A resize
+  of the card scales the image again.
+- **Files.** A relative name is relative to the directory of the board
+  file. For a node with a source (an Org heading, a file), it is
+  relative to the source file. The module draws PNG and SVG files. A
+  file that is missing or that the module cannot read (for example a
+  JPEG file) shows a calm box with its name and "Image not found" or
+  "Cannot read the image".
+- **Remote images.** rary never fetches an image from the network. An
+  `http:` or `https:` image shows a box with the host name and "Remote
+  image".
+- **Height.** `C-c C-f` (Fit height to text) counts the images. A card
+  that is too short cuts its body at its border.
+- **Zoom.** The images draw at the zoom steps of the text, on whole
+  pixels, from a cache of scaled copies: they stay sharp at rest. When
+  the text is too small to read, an image is a plain box, as the text
+  lines are bars.
+- **Insert in the editor.** The Image button in the header line of the
+  editor, or `C-c C-x i`, reads an image file, copies it to the assets
+  of the board as Insert image... does (see [Images](#images)), and
+  inserts a link at point, on a line of its own: `[[file:NAME]]` in Org,
+  `![BASE](NAME)` in Markdown. NAME is relative to the board file
+  (to the source file for a node with a source). The next save of the
+  editor makes the card higher when the image needs it.
+- **Paste in the editor.** `C-y` in the editor with an image of another
+  program on the clipboard (PNG data, a copied image file, the name of
+  an image file) saves it in the assets and inserts a link. Text on the
+  clipboard pastes as before.
+- **Insert without the editor.** Insert image into the card... in the
+  node menu, or the image button of the action bar, adds a link at the
+  end of the text of a card that owns Org or Markdown text. The card
+  grows to show the image. This is one undo step.
+- **Edit.** The link is the image: a delete of the link removes the
+  image from the card. The image file stays in the assets directory.
+- **Board with no file.** Its images go to a temporary directory and
+  the links have absolute names. The first save copies the images to
+  `NAME.rary.assets/` and changes the links to names relative to the
+  board file.
+- **Copy to another board.** A paste on a board in another directory
+  changes each relative image name: relative to the new board when the
+  image is in its directory or below it, else absolute. The image
+  files do not move. A paste on the same board, and Duplicate, keep the
+  text as it is.
+
+The source of an editor of a node with a source names its images
+relative to the source file. Such an editor refuses an image while the
+board has no file: the source file would name a temporary file.
 
 ## Groups
 
@@ -776,14 +857,13 @@ formats.
   refused, they never run.
 - Shown: headings with TODO keywords and tags, bold, italic,
   underline, strike, code and verbatim, lists with check boxes, links,
-  source and example blocks, fixed-width lines, quotes, tables,
-  horizontal rules. Hidden: comments, keywords, drawers, planning
-  lines.
+  image links (see [Images in cards](#images-in-cards)), source and
+  example blocks, fixed-width lines, quotes, tables, horizontal rules.
+  Hidden: comments, keywords, drawers, planning lines.
 
-Not supported: inline images (an image link shows as a link), LaTeX,
-footnotes, Markdown reference links, setext headings and raw HTML
-(shown as text), emphasis across two lines. The line breaks of the
-source stay: a paragraph is not filled again.
+Not supported: LaTeX, footnotes, Markdown reference links, setext
+headings and raw HTML (shown as text), emphasis across two lines. The
+line breaks of the source stay: a paragraph is not filled again.
 
 ## Board files
 
@@ -1492,6 +1572,11 @@ target. The module functions are `rary-core-set-action-bar`,
 `rary-core-set-action-bar-state` and `rary-core-image-size`
 ([docs/module-api.md](docs/module-api.md), "Action bar").
 
+The body markup of a node can have `<img src="FILE" width="W"
+alt="TEXT"/>` elements, the images in the text flow of
+[Images in cards](#images-in-cards) ([docs/module-api.md](docs/module-api.md),
+"Images in the body").
+
 Emacs gives no key release to Lisp. For a game, `rary-key-tracking-start`
 follows the keys held down, and `(rary-keys-down)` gives their GDK names,
 for example `("Right" "space")`. `(rary-key-down-p "Left")` tests one key.
@@ -1513,7 +1598,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
 | Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-action-bar-functions` |
-| Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)` |
+| Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)`, `(rary-image-insert-into-card ID FILE)`, `(rary-image-edit-insert FILE)`, `(rary-image-edit-yank)` |
 | Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |
 | Hooks of the board | `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-file-before-write-functions` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
@@ -1606,8 +1691,16 @@ contract between Emacs Lisp and the module is in
   directory shows "Source missing".
 - No scroll in a node: the text that does not fit is cut. `C-c C-f`
   fits the height of a node to its text.
-- No inline images in the text of a node: an image is a node of its
-  own (see [Images](#images)).
+- An image in the text of a card has a line of its own: no image in
+  the middle of a line of text, no text beside an image. The module
+  draws PNG and SVG files only: a JPEG file in a link shows a box
+  "Cannot read the image" (Insert image converts it to PNG).
+- `C-x C-w` of a board to another directory does not change the
+  relative image names in the texts: they then name files near the new
+  board file. A paste to another directory makes them right.
+- An Org image link with `[` or `]` in the file name does not show.
+- A file that appears after its card was drawn shows when the card
+  text, its size or the theme changes.
 - The selection is not saved in the board file. A relative source
   file name stays relative to the board directory: `C-x C-w` to another
   directory does not change it.
@@ -1633,6 +1726,11 @@ contract between Emacs Lisp and the module is in
   the other animations do. On the 500-card demo at 1915 x 988 pixels,
   a hover transition ran at 40 to 58 frames per second with a machine
   load of 2 to 3, the same band as the view animation of `+` and `-`.
+- Images in cards: a board of 20 cards with images (10 PNG files of
+  900 x 383 pixels, 10 SVG files) at 1913 x 990 pixels pans at 93 to
+  147 frames per second and zooms at 75 to 93 without a clock limit
+  (machine load 1.6 to 1.8). A zoom makes a new scaled copy of each
+  image at each zoom step of the text (about 5 %).
 - The crossfade copy is a still picture: a pan during the 0.3 s of a
   theme or appearance change moves only the new frame.
 - A node that a client faded with `rary-fade-node` (for example the

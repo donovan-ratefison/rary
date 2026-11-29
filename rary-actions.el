@@ -52,7 +52,7 @@ Each button is a plist with the keys :key (a symbol), :icon (the
 absolute name of an SVG or PNG file, drawn in the text color), :tip
 \(a string) and :run (a function called with the node ID).  The
 buttons of the functions come after the buttons of rary.  A bar has
-5 buttons at most.  The functions run in the board buffer.")
+6 buttons at most.  The functions run in the board buffer.")
 
 (defconst rary-actions--icons
   (expand-file-name "icons" (file-name-directory (or load-file-name buffer-file-name "")))

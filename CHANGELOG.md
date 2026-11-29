@@ -3,6 +3,23 @@
 All notable changes to this project are in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Images in the text of a card: Org image links (`[[file:x.png]]`, `[[./x.svg][caption]]`, with `#+CAPTION` and `#+ATTR_ORG: :width`) and Markdown images (`![alt](x.png "title")`) show the image in the text flow, scaled to the card width, centered, with the caption below; relative names follow the board file or the source file.
+- A missing or unreadable image in a card shows a box with its file name; a remote image (`http`, `https`) is never fetched and shows a box with its host name.
+- The node editor inserts images: the Image button of the header line and `C-c C-x i` copy an image file to the assets and insert a link; `C-y` with an image of another program on the clipboard saves it and inserts a link.
+- Insert image into the card... in the node menu and in the action bar of a card with Org or Markdown text: a link at the end of the text, and the card grows to show the image.
+- Module: the body markup takes `<img src alt width/>` and `<img remote/>` elements (docs/module-api.md, "Images in the body"); `rary-core-text-height` counts the images.
+
+### Changed
+
+- A Markdown image `![alt](file)` shows the image, not a link to the file.
+- The action bar has 6 buttons at most (was 5).
+- The first save of a board with no file also changes the image links of the texts to the new assets directory; a paste of cards to a board in another directory changes their relative image names.
+- The image cache of the module drops its files at 128 files or 32 M PNG pixels, and keeps scaled copies of PNG images as it does for SVG images.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
