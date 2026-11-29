@@ -8,7 +8,7 @@ use std::rc::Rc;
 use cairo::{Context, Format, ImageSurface, Matrix, SurfacePattern};
 use pango::prelude::*;
 
-use crate::image::{self, Image, NodeImage};
+use crate::image::{self, Frames, Image, NodeImage};
 use crate::inline;
 use crate::stroke::Mask;
 use crate::tone;
@@ -364,6 +364,8 @@ struct Slot {
     alpha: f64,
     /// Drawn by an `Image` node.
     image: Option<NodeImage>,
+    /// Drawn by an `Image` node in place of the file of `image`, with its tint and flip.
+    frames: Option<Frames>,
     /// Visual effects. The default draws the node as without effects.
     fx: Fx,
     /// Highlighted body text (a link under the pointer): the characters START..END, in the
@@ -497,8 +499,11 @@ pub struct Scene {
     pub pixel_scale: f64,
     /// Number of nodes drawn (not culled) in the last frame.
     pub drawn: usize,
-    /// Board clock in seconds. It sets the phase of the `Flow` dashes.
+    /// Board clock in seconds. It sets the phase of the `Flow` dashes and the images of
+    /// the animated nodes.
     pub time: f64,
+    /// True when the last frame drew an `Image` node with 2 or more frames.
+    pub animated: bool,
     /// True when each frame draws the minimap.
     minimap: bool,
     /// Minimap of the last frame, None when it was not drawn.
@@ -1436,6 +1441,7 @@ impl Default for Scene {
             pixel_scale: 1.0,
             drawn: 0,
             time: 0.0,
+            animated: false,
             minimap: false,
             minimap_map: None,
             halos: Vec::new(),
@@ -1490,8 +1496,8 @@ impl Scene {
         self.slots = nodes
             .into_iter()
             .map(|node| match old.remove(&node.id) {
-                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, fx: s.fx, highlight: s.highlight },
-                None => Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), highlight: None },
+                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, frames: s.frames, fx: s.fx, highlight: s.highlight },
+                None => Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None },
             })
             .collect();
         self.index = index;
@@ -1510,7 +1516,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), highlight: None });
+                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None });
             }
         }
     }
@@ -1669,6 +1675,18 @@ impl Scene {
         let image = path.and_then(image::load);
         let ok = image.is_some();
         self.slots[i].image = image.map(|image| NodeImage { image, tint, flip });
+        Some(ok)
+    }
+
+    /// Sets the images of an animated node: the files PATHS at FPS images per second, with
+    /// the clock offset PHASE in seconds. No file removes the animation. A file that cannot
+    /// be read is not in the animation. Returns None when the ID is unknown, else true when
+    /// all files are read.
+    pub fn set_node_frames(&mut self, id: &str, paths: &[&Path], fps: f64, phase: f64) -> Option<bool> {
+        let &i = self.index.get(id)?;
+        let images: Vec<_> = paths.iter().filter_map(|p| image::load(p)).collect();
+        let ok = images.len() == paths.len();
+        self.slots[i].frames = (!images.is_empty()).then_some(Frames { images, fps, phase });
         Some(ok)
     }
 
@@ -2633,6 +2651,7 @@ impl Scene {
         // The theme of the nodes that the focus fades.
         let faded_theme = self.focus.as_ref().map(|f| dim_theme(&t, f.dim));
         self.drawn = 0;
+        self.animated = false;
         for i in 0..self.slots.len() {
             let fx = self.slots[i].fx;
             let nd = &self.slots[i].node;
@@ -2775,7 +2794,16 @@ impl Scene {
                     cr.set_source(&g)?;
                     cr.fill()?;
                 }
-                match &self.slots[i].image {
+                let slot = &self.slots[i];
+                let shown = match &slot.frames {
+                    Some(f) => {
+                        self.animated |= f.images.len() > 1;
+                        let (tint, flip) = slot.image.as_ref().map_or((None, false), |m| (m.tint, m.flip));
+                        Some(NodeImage { image: f.at(self.time).clone(), tint, flip })
+                    }
+                    None => slot.image.clone(),
+                };
+                match &shown {
                     Some(img) => {
                         let to_px = |v: f64, o: f64| ((v - o) * z).round();
                         let (px0, py0) = (to_px(x0, view.x), to_px(y0, view.y));

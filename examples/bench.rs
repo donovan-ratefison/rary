@@ -45,10 +45,13 @@ fn demo_scene() -> Scene {
     scene
 }
 
+fn asset(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets").join(name)
+}
+
 /// 40 tinted SVG sprites with labels on two ground lines, a backdrop and a HUD.
 fn sprite_scene() -> Scene {
-    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets");
-    let files = ["person.svg", "tree.svg", "phone.svg"].map(|f| assets.join(f));
+    let files = ["person.svg", "tree.svg", "phone.svg"].map(asset);
     let mut scene = Scene::default();
     let nodes = (0..40)
         .map(|n| {
@@ -371,6 +374,30 @@ fn main() {
     frame(&mut sprites, pan(0)); // warm-up
     let (med, p95) = stats(&mut (0..FRAMES).map(|i| frame(&mut sprites, pan(i))).collect::<Vec<_>>());
     println!("{:<22} {med:>8.2} {p95:>8.2} {:>6}", "j sprites", sprites.drawn);
+    // 40 animated nodes of 6 images (the fountain), a fixed view, a clock at 12 frames per
+    // second, against the same 40 nodes with the first image only.
+    let fountain: Vec<_> = (0..6).map(|k| asset(&format!("fountain-{k}.svg"))).collect();
+    let paths: Vec<&std::path::Path> = fountain.iter().map(|f| f.as_path()).collect();
+    for (name, animated) in [("l still 40", false), ("l frames 40x6", true)] {
+        let mut s = sprite_scene();
+        for n in 0..40 {
+            let id = format!("s{n}");
+            s.set_node_image(&id, Some(paths[0]), None, false);
+            if animated {
+                assert_eq!(s.set_node_frames(&id, &paths, 6.0, n as f64 * 0.1), Some(true));
+            }
+        }
+        frame(&mut s, pan(50)); // warm-up
+        let (med, p95) = stats(
+            &mut (0..FRAMES)
+                .map(|i| {
+                    s.time = i as f64 / 12.0;
+                    frame(&mut s, pan(50))
+                })
+                .collect::<Vec<_>>(),
+        );
+        println!("{name:<22} {med:>8.2} {p95:>8.2} {:>6}", s.drawn);
+    }
     decor_profile();
 
     scene.set_minimap(false);

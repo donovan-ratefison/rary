@@ -69,6 +69,8 @@
 (declare-function rary-core-set-node-box "rary-core" (board id x y w h))
 (declare-function rary-core-bounds "rary-core" (board))
 (declare-function rary-core-set-node-image "rary-core" (board id file tint flip))
+(declare-function rary-core-set-node-frames "rary-core" (board id files fps phase))
+(declare-function rary-core-animated-visible-p "rary-core" (board))
 (declare-function rary-core-set-backdrop "rary-core" (board rects))
 (declare-function rary-core-set-hud "rary-core" (board items))
 (declare-function rary-core-set-decor "rary-core" (board items))
@@ -272,9 +274,14 @@ COLOR is an integer #xRRGGBB or nil for the theme: the text color of a
 absolute file name of an SVG or PNG file, or nil.  Only a node of kind
 `image' draws its image, with its title below it.  TINT is a color or
 nil: with a color, the image is filled with it.  FLIP non-nil draws a
-horizontal mirror of the image.  DATA is a free plist for client
-applications; the framework does not read it."
-  id x y w h title text format kind color image tint flip data)
+horizontal mirror of the image.  FRAMES is a list of image files,
+or nil: an `image' node with two or more frames shows them in turn,
+FPS images per second (more than 0, at most 30, nil for 8), with the
+clock offset PHASE in seconds (nil for 0), see `rary-ambient-fps'.
+Without IMAGE, the first frame is the still image.  TINT and FLIP
+apply to the frames.  DATA is a free plist for client applications;
+the framework does not read it."
+  id x y w h title text format kind color image tint flip data frames fps phase)
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
@@ -468,11 +475,22 @@ of these colors shows the color of its appearance."
 
 (defcustom rary-animate t
   "Non-nil means that boards animate.
-The animations are the dashes of `flow' edges, the view moves of
-`rary-animate-view', the fades of `rary-fade-node' and the motion of
-`rary-layout'.  Nil turns them all off: each animated change jumps to
-its end state at once."
+The animations are the dashes of `flow' edges, the frames of the
+animated images, the view moves of `rary-animate-view', the fades of
+`rary-fade-node' and the motion of `rary-layout'.  Nil turns them all
+off: each animated change jumps to its end state at once, and an
+animated image shows its first frame."
   :type 'boolean)
+
+(defcustom rary-ambient-fps 12
+  "Largest frame rate of the clock for the animated images of a board.
+A board with an animated `image' node in its view (see the slot FRAMES
+of `rary-node') and with no other animation draws at the least common
+multiple of the images per second of its animated nodes, at most this
+rate.  The clock stops when the frame of the board does not have the
+focus.  0 turns the animated images off: they show their image at the
+time of the last draw."
+  :type 'natnum)
 
 (defcustom rary-snap t
   "Non-nil means that the drag and the resize of nodes snap.
@@ -663,11 +681,24 @@ Bind it around many mutations, then call `rary--sync'.")
   "Return non-nil when V is nil or an integer #xRRGGBB."
   (or (null v) (and (natnump v) (<= v #xffffff))))
 
+(defun rary--files-p (v)
+  "Return non-nil when V is a list of strings."
+  (and (proper-list-p v) (cl-every #'stringp v)))
+
+(defun rary--fps-p (v)
+  "Return non-nil when V is nil or a number more than 0 and at most 30."
+  (or (null v) (and (numberp v) (> v 0) (<= v 30))))
+
+(defun rary--phase-p (v)
+  "Return non-nil when V is nil or a finite number."
+  (or (null v) (and (numberp v) (= v v) (< (abs v) 1.0e+INF))))
+
 (defconst rary--node-keys
   '((:x . numberp) (:y . numberp) (:w . numberp) (:h . numberp)
     (:title . string-or-null-p) (:text . string-or-null-p)
     (:format . symbolp) (:kind . symbolp) (:color . rary--color-p)
-    (:image . string-or-null-p) (:tint . rary--color-p) (:flip . booleanp) (:data . listp))
+    (:image . string-or-null-p) (:tint . rary--color-p) (:flip . booleanp) (:data . listp)
+    (:frames . rary--files-p) (:fps . rary--fps-p) (:phase . rary--phase-p))
   "Keys of `rary-update-node' with their predicates.")
 
 (defconst rary--edge-keys
@@ -760,22 +791,36 @@ A value that is not a side name is no side.  Do nothing when
 Do nothing when `rary--bulk' is non-nil."
   (rary--send #'rary-core-set-edge-color (rary-edge-id edge) (rary-edge-color edge)))
 
-(defun rary--send-image (node)
-  "Send the image, the tint and the flip of NODE to the module.
-Do nothing when `rary--bulk' is non-nil."
-  (rary--send #'rary-core-set-node-image (rary-node-id node) (rary-node-image node)
-              (rary-node-tint node) (rary-node-flip node)))
+(defun rary--image-p (node)
+  "Return non-nil when NODE has an image or frames."
+  (or (rary-node-image node) (rary-node-frames node)))
+
+(defun rary--send-image (node &optional clear)
+  "Send the image, the tint, the flip and the frames of NODE to the module.
+Without an image, the first frame is the image.  With CLEAR, send the
+frames also when NODE has none: this removes the old frames.  With
+`rary-animate' nil, the frames are only the first frame.  Do nothing
+when `rary--bulk' is non-nil."
+  (let ((id (rary-node-id node))
+        (frames (rary-node-frames node)))
+    (rary--send #'rary-core-set-node-image id (or (rary-node-image node) (car frames))
+                (rary-node-tint node) (rary-node-flip node))
+    (when (or frames clear)
+      (rary--send #'rary-core-set-node-frames id
+                  (vconcat (if rary-animate frames (take 1 frames)))
+                  (or (rary-node-fps node) 8) (or (rary-node-phase node) 0)))))
 
 (defun rary--sync ()
   "Send the whole model to the module."
   ;; The module puts the opacity of all the nodes back to 1.0.
   (setq rary--opacity nil)
   (rary-core-set-nodes rary--board (vconcat (mapcar #'rary--node-vector (rary-nodes))))
-  ;; The module keeps the image of an ID that stays, but a new ID needs it.
+  ;; The module keeps the image and the frames of an ID that stays, but
+  ;; a new ID needs them, and old frames must go.
   (let ((rary--bulk nil))
     (dolist (n (rary-nodes))
-      (when (rary-node-image n)
-        (rary--send-image n))))
+      (when (rary--image-p n)
+        (rary--send-image n t))))
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
   (let ((rary--bulk nil))
     (dolist (e (rary-edges))
@@ -789,7 +834,7 @@ Do nothing when `rary--bulk' is non-nil."
   (rary--clock))
 
 (defvar rary--in-tick nil
-  "The board buffer while `rary--tick' runs its animations, else nil.
+  "The board buffer while `rary--tick' runs its animations and draws, else nil.
 The tick draws this board after the animations.")
 
 (defun rary--schedule ()
@@ -1153,9 +1198,9 @@ This function does not display the buffer."
 (defun rary-add-node (&rest plist)
   "Add a node from PLIST and return its ID.
 Keys: :id :x :y :w :h :title :text :format :kind :color :image :tint
-:flip :data.  See `rary-node' for the slots.  Defaults: x 0, y 0, w
-220, h 110, format `plain', kind `card'.  Without :id, make a new ID.
-A duplicate ID signals an error."
+:flip :data :frames :fps :phase.  See `rary-node' for the slots.
+Defaults: x 0, y 0, w 220, h 110, format `plain', kind `card'.
+Without :id, make a new ID.  A duplicate ID signals an error."
   (rary--check)
   (let ((id (or (plist-get plist :id) (rary--new-id "n" rary--nodes)))
         (node (make-rary-node :x 0 :y 0 :w 220 :h 110 :format 'plain :kind 'card)))
@@ -1166,13 +1211,13 @@ A duplicate ID signals an error."
     (puthash id node rary--nodes)
     (push node rary--order)
     (rary--send #'rary-core-put-node (rary--node-vector node))
-    (when (rary-node-image node)
+    (when (rary--image-p node)
       (rary--send-image node))
     (rary--record (list #'rary-delete-node id))
     (rary--changed 'add 'node id)
     id))
 
-(defconst rary--box-keys '(:x :y :w :h :image :tint :flip :data)
+(defconst rary--box-keys '(:x :y :w :h :image :tint :flip :data :frames :fps :phase)
   "Keys of `rary-update-node' that do not change the node text.")
 
 (defconst rary--box-formats '(plain org markdown)
@@ -1182,7 +1227,8 @@ A duplicate ID signals an error."
   "Change node ID from PLIST.  Keys are those of `rary-add-node' except :id."
   (rary--check)
   (let* ((node (rary--get-node id))
-         (had-image (rary-node-image node))
+         (had-image (rary--image-p node))
+         (had-frames (rary-node-frames node))
          (undo (not (or rary--bulk rary-inhibit-undo)))
          (old (rary--set 'rary-node node rary--node-keys plist (not undo))))
     ;; A change of the box only: no new markup (see `rary--box-keys').
@@ -1191,10 +1237,10 @@ A duplicate ID signals an error."
         (rary--send #'rary-core-set-node-box id (rary-node-x node) (rary-node-y node)
                     (rary-node-w node) (rary-node-h node))
       (rary--send #'rary-core-put-node (rary--node-vector node)))
-    (when (and (or had-image (rary-node-image node))
-               (or (plist-member plist :image) (plist-member plist :tint)
-                   (plist-member plist :flip)))
-      (rary--send-image node))
+    (when (and (or had-image (rary--image-p node))
+               (cl-loop for key in plist by #'cddr
+                        thereis (memq key '(:image :tint :flip :frames :fps :phase))))
+      (rary--send-image node had-frames))
     ;; Without UNDO, `rary--record' only empties the stacks in bulk mode.
     (rary--record (and undo (cl-list* #'rary-update-node id old)))
     (rary--changed 'update 'node id)))
@@ -1289,7 +1335,7 @@ the list of IDs.  Use it to add many nodes fast."
       (push node rary--order))
     (rary--send #'rary-core-put-nodes (vconcat (mapcar #'rary--node-vector nodes)))
     (dolist (node nodes)
-      (when (rary-node-image node)
+      (when (rary--image-p node)
         (rary--send-image node)))
     (rary--record (list #'rary-delete-nodes ids))
     (rary--changed 'add-many 'node ids)
@@ -2006,14 +2052,22 @@ window shows the board."
     (when (and win (display-graphic-p (window-frame win)))
       (prog1 (rary-core-render rary--board rary--canvas (rary--width) (rary--height)
                                rary--view-x rary--view-y (* rary--zoom rary--scale))
-        (canvas-refresh rary--canvas)))))
+        (canvas-refresh rary--canvas)
+        ;; An animated image came into the view: start the clock.
+        (unless (or rary--anim-timer (eq rary--in-tick (current-buffer)))
+          (when (rary--ambient-p)
+            (rary--clock)))))))
 
 ;;; Animation
 
 ;; One clock for each board: a one-shot timer that draws a frame and
 ;; plans the next one.  It runs only while a window shows the board
-;; and the board has a running animation or a flow edge.  A one-shot
-;; timer does not run frames late to catch up, as a repeat timer does.
+;; and the board has a running animation, a flow edge, or an animated
+;; image in the view of the last draw.  A flow edge and an animated
+;; image need the focus on a frame of the board.  A running animation
+;; or a flow edge draws at 60 frames per second, animated images alone
+;; at `rary--ambient-rate'.  A one-shot timer does not run frames late
+;; to catch up, as a repeat timer does.
 
 (defconst rary--frame-time (/ 1.0 60) "Seconds between two animation frames.")
 
@@ -2041,11 +2095,48 @@ slow at the end.  It gives exactly 0.0 for 0 and exactly 1.0 for 1."
   "Return non-nil when the board has a flow edge."
   (cl-loop for e being the hash-values of rary--edges thereis (eq (rary-edge-kind e) 'flow)))
 
+(defun rary--focus-p ()
+  "Return non-nil when a visible frame that shows the board has the focus.
+A frame that is not graphic counts as a frame with the focus."
+  (cl-loop for w in (get-buffer-window-list nil nil 'visible)
+           for f = (window-frame w)
+           thereis (or (not (display-graphic-p f)) (frame-focus-state f))))
+
+(defun rary--ambient-p ()
+  "Return non-nil when the last draw showed an animated image."
+  (and (> rary-ambient-fps 0) (rary-core-animated-visible-p rary--board)))
+
+(defun rary--ambient-rate ()
+  "Return the frame rate of the clock for the animated images, or nil.
+It is the least common multiple of the images per second (rounded up)
+of the nodes with two or more frames, at most `rary-ambient-fps'."
+  ;; ponytail: the rate counts all the animated nodes, not only the
+  ;; nodes in the view; ask the module for the rates of the view if a
+  ;; fast node out of the view makes slow boards draw too often.
+  (let ((rate nil))
+    (cl-loop for n being the hash-values of rary--nodes
+             when (cdr (rary-node-frames n))
+             do (setq rate (cl-lcm (or rate 1) (ceiling (or (rary-node-fps n) 8))))
+             until (and rate (>= rate rary-ambient-fps)))
+    (and rate (> rary-ambient-fps 0) (min rate rary-ambient-fps))))
+
 (defun rary--clock ()
   "Start the animation clock when the board has something to animate."
   (when (and (not rary--anim-timer) rary--board (rary--visible-p)
-             (or rary--anims (and rary-animate (rary--flow-p))))
+             (or rary--anims
+                 (and rary-animate (rary--focus-p)
+                      (or (rary--ambient-p) (rary--flow-p)))))
     (setq rary--anim-timer (run-with-timer 0 nil #'rary--tick (current-buffer)))))
+
+(defun rary--focus-changed ()
+  "Start the clock of the boards on the visible frames that need it.
+This is in `after-focus-change-function'.  A clock without the focus
+stops at its next frame."
+  (walk-windows (lambda (w)
+                  (with-current-buffer (window-buffer w)
+                    (when (derived-mode-p 'rary-mode)
+                      (rary--clock))))
+                nil 'visible))
 
 (defun rary--tick (buffer)
   "Draw one animation frame of the board in BUFFER and plan the next one.
@@ -2061,18 +2152,22 @@ animations at their end state and stop the clock."
           (let ((rary--in-tick buffer))
             (dolist (a rary--anims)
               (unless (funcall (cdr a) now)
-                (setq rary--anims (delq a rary--anims)))))
-          (rary-core-set-time rary--board now)
-          (rary-redraw)
+                (setq rary--anims (delq a rary--anims))))
+            (rary-core-set-time rary--board now)
+            (rary-redraw))
           ;; An animation that started in this tick started a clock:
           ;; stop it, so that one clock draws each frame once.
           (when rary--anim-timer
             (cancel-timer rary--anim-timer)
             (setq rary--anim-timer nil))
-          (when (or rary--anims (rary--flow-p))
-            (setq rary--anim-timer
-                  (run-with-timer (max 0 (- (+ now rary--frame-time) (float-time))) nil
-                                  #'rary--tick buffer))))))))
+          (let* ((focus (rary--focus-p))
+                 (dt (cond ((or rary--anims (and focus (rary--flow-p))) rary--frame-time)
+                           ((and focus (rary--ambient-p))
+                            (when-let* ((rate (rary--ambient-rate))) (/ 1.0 rate))))))
+            (when dt
+              (setq rary--anim-timer
+                    (run-with-timer (max 0 (- (+ now dt) (float-time))) nil
+                                    #'rary--tick buffer)))))))))
 
 (defun rary--animate (key fn)
   "Run the animation FN in place of the running animation KEY.
@@ -4020,6 +4115,7 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   (add-hook 'change-major-mode-hook #'rary--free nil t)
   (add-hook 'window-size-change-functions #'rary--fit nil t)
   (add-hook 'window-buffer-change-functions #'rary--shown nil t)
+  (add-function :after after-focus-change-function #'rary--focus-changed)
   (add-hook 'pre-command-hook #'rary--input nil t)
   ;; The buffer text is the canvas glyph: never write it to a file.
   (add-hook 'write-contents-functions #'rary--refuse-write nil t)

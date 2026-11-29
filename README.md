@@ -1202,8 +1202,15 @@ segment that runs from the source to the target in place of the
 dashes: see [Edge styles](#edge-styles).
 
 Each board has one animation clock. It runs only while a window shows
-the board and the board has a flow edge or a running animation. A
-buried board or a board with nothing to animate has no timer.
+the board and the board has a flow edge, a running animation, or an
+animated image node in the view of the last draw. A buried board or a
+board with nothing to animate has no timer. A flow edge and the
+animated images stop when no frame of the board has the focus, and
+start again with the focus. A running animation or a flow edge draws
+at 60 frames per second. Animated images alone draw at the least
+common multiple of their images per second, at most `rary-ambient-fps`
+(default 12; 0 turns the animated images off). With `rary-animate` nil,
+an animated node shows its first frame.
 
 Any input stops a view animation or a layout where it is. Set the
 option `rary-animate` to nil to turn all animations off: then each
@@ -1512,12 +1519,19 @@ emacs -Q -L . -l examples/rary-flow.el -f rary-flow
 
 The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
-color image tint flip data`, an edge is a `rary-edge` struct with the
+color image tint flip data frames fps phase`, an edge is a `rary-edge` struct with the
 slots `id from to label kind data color`. The node kinds are `card`, `text`,
 `frame`, `image` and `caption`. A node of kind `image` draws the SVG or
 PNG file of its `image` slot (an absolute file name), filled with the
 color `tint` when it is not nil, mirrored when `flip` is non-nil, with
-its title below. `rary-set-image-label-style` shows this title as a pill
+its title below. With a list of two or more files in `frames`, the
+node is animated: it shows the frames in turn, `fps` images per second
+(more than 0, at most 30, default 8), with the clock offset `phase` in
+seconds (default 0), so that two fountains do not move together. The
+module picks the frame from the board clock: Lisp does not change the
+image at each frame. Without `image`, the first frame is the still
+image; `tint` and `flip` apply to the frames. Board files save the
+three keys. `rary-set-image-label-style` shows this title as a pill
 (default) or as plain semibold text with a color, an outline and a size.
 A node of kind `caption` shows only its text, centered in its box,
 in its `color`: the pointer, the selection, the keyboard navigation,
@@ -1605,7 +1619,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |
 | Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
-| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
+| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate`, `rary-ambient-fps` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |

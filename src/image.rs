@@ -35,6 +35,24 @@ pub struct NodeImage {
     pub flip: bool,
 }
 
+/// The images of an animated node, from the board clock.
+pub struct Frames {
+    /// Not empty.
+    pub images: Vec<Rc<Image>>,
+    /// Images per second, more than 0.
+    pub fps: f64,
+    /// Offset of the clock in seconds.
+    pub phase: f64,
+}
+
+impl Frames {
+    /// The image at the board time TIME: floor((TIME + phase) x fps) mod the count.
+    pub fn at(&self, time: f64) -> &Rc<Image> {
+        let k = (((time + self.phase) * self.fps).floor() as i64).rem_euclid(self.images.len() as i64);
+        &self.images[k as usize]
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     /// Files by path, with the modification time of the load.
@@ -55,9 +73,11 @@ thread_local! {
 
 /// Largest side of an SVG raster in pixels. A larger image scales its raster up.
 const RASTER_MAX_PX: f64 = 2048.0;
-// ponytail: the raster cache is cleared when it has more than 256 rasters or 16 M pixels
-// (64 MB); keep the rasters of the last frames (like the halos) if a zoom on many sprites gets slow.
-const RASTERS_MAX: usize = 256;
+// ponytail: the raster cache is cleared when it has more than 1024 rasters or 16 M pixels
+// (64 MB). An animated node uses one raster for each of its images, so the images of all
+// the visible animated nodes must stay under these limits, else each frame rasterizes
+// again. Keep the rasters of the last frames (like the halos) if a zoom on many sprites gets slow.
+const RASTERS_MAX: usize = 1024;
 const RASTER_PIXELS_MAX: i64 = 16 << 20;
 // ponytail: the file cache is cleared when it has more than 128 files or 32 M PNG pixels
 // (128 MB). The nodes keep the images that they show; a clear only reads files again.
@@ -393,6 +413,77 @@ mod tests {
         assert!(blue(px[81 * 120 + 40]), "{:x}", px[81 * 120 + 40]);
         assert_eq!(px[81 * 120 + 30], 0xff000000 | BG);
         assert_eq!(px[50 * 120 + 60], plain[50 * 120 + 60], "the image is above the halo");
+    }
+
+    #[test]
+    fn frames_follow_the_clock() {
+        // Three images: red, green, blue.
+        let files: Vec<_> = ["f0", "f1", "f2"]
+            .iter()
+            .zip(["red", "lime", "blue"])
+            .map(|(n, c)| svg(&format!("{n}.svg"), 10, 10, &format!(r#"<rect width="10" height="10" fill="{c}"/>"#)))
+            .collect();
+        let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
+        let mut s = scene(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(s.set_node_frames("zz", &paths, 4.0, 0.0), None);
+        assert_eq!(s.set_node_frames("a", &paths, 4.0, 0.0), Some(true));
+        let at = |s: &mut Scene, t: f64| {
+            s.time = t;
+            render(s, 100, 100)[50 * 100 + 50]
+        };
+        let (r, g, b) = (0xffff0000, 0xff00ff00, 0xff0000ff);
+        // floor((time + phase) x fps) mod 3.
+        assert_eq!([at(&mut s, 0.0), at(&mut s, 0.26), at(&mut s, 0.5), at(&mut s, 0.75), at(&mut s, 1.0)], [r, g, b, r, g]);
+        assert_eq!(at(&mut s, -0.1), b, "a time before 0");
+        assert!(s.animated);
+        // The phase moves the clock: two nodes do not show the same image.
+        s.set_node_frames("a", &paths, 4.0, 0.25);
+        assert_eq!(at(&mut s, 0.0), g);
+        s.set_node_frames("a", &paths, 2.0, 0.0);
+        assert_eq!([at(&mut s, 0.49), at(&mut s, 0.5)], [r, g]);
+        // The tint and the flip of the node image apply to the frames.
+        s.set_node_image("a", Some(&files[0]), Some(0x123456), false);
+        assert_eq!(at(&mut s, 0.6), 0xff123456);
+        // put_node and set_nodes keep the frames, remove_node drops them.
+        s.set_node_image("a", Some(&files[0]), None, false);
+        let n = s.node("a").unwrap().clone();
+        s.put_node(n.clone());
+        s.set_nodes(vec![n.clone()]).unwrap();
+        assert_eq!(at(&mut s, 0.6), g);
+        // No file: the image of set_node_image again.
+        assert_eq!(s.set_node_frames("a", &[], 2.0, 0.0), Some(true));
+        assert_eq!(at(&mut s, 0.6), r);
+        assert!(!s.animated);
+        // A file that cannot be read is not in the animation.
+        let bad = [files[1].as_path(), Path::new("/no/such/frame.svg")];
+        assert_eq!(s.set_node_frames("a", &bad, 2.0, 0.0), Some(false));
+        assert_eq!(at(&mut s, 0.6), g);
+        assert!(!s.animated, "one image is not an animation");
+        s.set_node_frames("a", &paths, 2.0, 0.0);
+        s.remove_node("a");
+        s.put_node(n);
+        assert_ne!(at(&mut s, 0.6), g);
+    }
+
+    #[test]
+    fn animated_is_true_only_for_a_drawn_animated_node() {
+        let files = [svg("v0.svg", 10, 10, "<rect width='10' height='10'/>"), svg("v1.svg", 10, 10, "<circle r='5' cx='5' cy='5'/>")];
+        let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
+        let mut s = scene(0.0, 0.0, 50.0, 50.0);
+        let mut px = vec![0u32; 100 * 100];
+        let mut draw = |s: &mut Scene, x: f64| {
+            unsafe { s.render(px.as_mut_ptr(), 100, 100, View { x, y: 0.0, zoom: 1.0 }) }.unwrap();
+            s.animated
+        };
+        assert!(!draw(&mut s, 0.0), "no frames");
+        s.set_node_frames("a", &paths, 6.0, 0.0);
+        assert!(draw(&mut s, 0.0));
+        assert!(!draw(&mut s, 5000.0), "out of the view");
+        assert!(draw(&mut s, 0.0));
+        // A node of another kind does not draw its image.
+        let n = Node { kind: NodeKind::Card, ..s.node("a").unwrap().clone() };
+        s.put_node(n);
+        assert!(!draw(&mut s, 0.0));
     }
 
     #[test]

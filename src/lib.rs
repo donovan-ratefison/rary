@@ -534,6 +534,26 @@ fn set_node_image(board: i64, id: String, file: Option<String>, tint: Option<Val
     })
 }
 
+/// Set the images of the animated node ID: FILES, a vector of file names (`.svg` or `.png`),
+/// at FPS images per second (more than 0, at most 30), with the clock offset PHASE in
+/// seconds. An empty vector removes the animation. Return t when all files are read.
+#[defun]
+fn set_node_frames(board: i64, id: String, files: Vector<'_>, fps: Value<'_>, phase: Value<'_>) -> Result<bool> {
+    let files = (0..files.len()).map(|i| files.get::<String>(i)).collect::<Result<Vec<_>>>()?;
+    let (fps, phase) = (num(fps)?, num(phase)?);
+    if !(fps > 0.0 && fps <= 30.0 && phase.is_finite()) {
+        return Err(Error::msg(format!("Bad frames: FPS {fps}, PHASE {phase}")));
+    }
+    let paths: Vec<_> = files.iter().map(std::path::Path::new).collect();
+    with_board(board, |s| s.set_node_frames(&id, &paths, fps, phase).ok_or_else(|| unknown("node", &id)))
+}
+
+/// Return t when the last render drew a node of kind `image` with two or more frames.
+#[defun]
+fn animated_visible_p(board: i64) -> Result<bool> {
+    with_board(board, |s| Ok(s.animated))
+}
+
 /// Replace the backdrop with RECTS, a vector of [X0 Y0 X1 Y1 TOP BOTTOM]. Return the count.
 #[defun]
 fn set_backdrop(board: i64, rects: Vector<'_>) -> Result<usize> {

@@ -5,6 +5,8 @@
 //! in the text look, hour captions on the ground, a popover with three buttons, and a
 //! toolbar at the bottom with 9 buttons (one "on", one "off", a badge, a progress ring and
 //! a separator). out/scene-tip.png is the light scene with the tip of a hovered button.
+//! A fountain (6 images) and a flag (4 images) are animated nodes: out/frames.png shows
+//! them at the board times 0, 0.25, 0.5 and 0.75 s.
 
 use std::path::{Path, PathBuf};
 
@@ -113,6 +115,8 @@ fn scene(dark: bool) -> Scene {
         sprite("lunch", 700.0, 70.0, 116.0, "Déjeuner"),
         sprite("dentist", 990.0, 50.0, 104.0, "Dentiste"),
         sprite("report", 1220.0, 44.0, 92.0, "Rapport mensuel"),
+        sprite("fountain", 1054.0, 88.0, 110.0, "Fontaine"),
+        sprite("flag", 1148.0, 60.0, 90.0, ""),
     ];
     // The hours on the ground: captions, centered on their x.
     for h in 7..=20 {
@@ -147,6 +151,12 @@ fn scene(dark: bool) -> Scene {
         ("report", &person, c(0x4e8b66, 0x7cc49a), true),
     ] {
         assert_eq!(s.set_node_image(id, Some(file), Some(tint), flip), Some(true), "{id}");
+    }
+    // The animated nodes: 6 images per second for the fountain, 4 for the flag.
+    for (id, n, fps) in [("fountain", 6, 6.0), ("flag", 4, 4.0)] {
+        let files: Vec<_> = (0..n).map(|k| asset(&format!("{id}-{k}.svg"))).collect();
+        let paths: Vec<&Path> = files.iter().map(|f| f.as_path()).collect();
+        assert_eq!(s.set_node_frames(id, &paths, fps, 0.0), Some(true), "{id}");
     }
     s.set_selection(["dentist".to_string()].into(), Default::default());
     let buttons = [("done", "check.svg"), ("later", "clock.svg"), ("open", "external.svg")]
@@ -203,8 +213,33 @@ fn write(scene: &mut Scene, path: &str) {
     println!("wrote {path}");
 }
 
+/// The fountain and the flag at 4 board times, side by side, at zoom 2, with no HUD,
+/// popover or toolbar.
+fn frames(scene: &mut Scene, path: &str) {
+    (scene.hud, scene.popover, scene.toolbar) = (Vec::new(), None, None);
+    let (w, h) = (400, 300);
+    let strip = cairo::ImageSurface::create(cairo::Format::ARgb32, 4 * w, h).expect("surface");
+    let cr = cairo::Context::new(&strip).expect("context");
+    for k in 0..4 {
+        let mut img = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).expect("surface");
+        scene.time = k as f64 * 0.25;
+        {
+            let mut data = img.data().expect("surface data");
+            let view = View { x: 1034.0, y: GROUND - 125.0, zoom: 2.0 };
+            unsafe { scene.render(data.as_mut_ptr().cast(), w, h, view) }.expect("render");
+        }
+        assert!(scene.animated);
+        cr.set_source_surface(&img, (k * w) as f64, 0.0).expect("source");
+        cr.paint().expect("paint");
+    }
+    drop(cr);
+    strip.write_to_png(&mut std::fs::File::create(path).expect("png file")).expect("png");
+    println!("wrote {path}");
+}
+
 fn main() {
     std::fs::create_dir_all("out").expect("out dir");
+    frames(&mut scene(false), "out/frames.png");
     write(&mut scene(false), "out/scene.png");
     write(&mut scene(true), "out/scene-dark.png");
     let mut tip = scene(false);

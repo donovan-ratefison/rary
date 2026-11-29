@@ -101,6 +101,10 @@ PLIST is the value of KEY in the data of ID."
              (and (rary-node-image n) (list :image (rary-file--image-out (rary-node-image n))))
              (and (rary-node-tint n) (list :tint (rary-node-tint n)))
              (and (rary-node-flip n) (list :flip t))
+             (and (rary-node-frames n)
+                  (list :frames (vconcat (mapcar #'rary-file--image-out (rary-node-frames n)))))
+             (and (rary-node-fps n) (list :fps (rary-node-fps n)))
+             (and (rary-node-phase n) (list :phase (rary-node-phase n)))
              (and data (list :data data))))))
 
 (defun rary-file--edge-json (e)
@@ -169,7 +173,7 @@ name relative to that directory."
   '((:id rary--id-p t) (:x numberp t) (:y numberp t) (:w numberp t) (:h numberp t)
     (:title stringp) (:text stringp) (:format stringp) (:kind stringp)
     (:color rary--color-p) (:image stringp) (:tint rary--color-p) (:flip booleanp)
-    (:data rary-file--object-p))
+    (:data rary-file--object-p) (:frames rary--files-p) (:fps rary--fps-p) (:phase rary--phase-p))
   "Keys of a node object: (KEY PREDICATE REQUIRED).")
 
 (defconst rary-file--edge-spec
@@ -235,6 +239,8 @@ warning.  Signal a `user-error' when FILE is not a valid board file."
                     (json-error (user-error "%s: not valid JSON (%s)"
                                             file (error-message-string err)))))
             (ids (make-hash-table :test #'equal))
+            ;; A relative image name is relative to the board file.
+            (dir (file-name-directory (expand-file-name file)))
             (edge-ids (make-hash-table :test #'equal))
             nodes edges dropped)
         (skip-chars-forward " \t\r\n")
@@ -259,11 +265,11 @@ warning.  Signal a `user-error' when FILE is not a valid board file."
                                :format (intern (or (plist-get n :format) "plain"))
                                :kind (intern (or (plist-get n :kind) "card"))
                                :color (plist-get n :color)
-                               ;; A relative image name is relative to the board file.
                                :image (and (plist-get n :image)
-                                           (expand-file-name (plist-get n :image)
-                                                             (file-name-directory
-                                                              (expand-file-name file))))
+                                           (expand-file-name (plist-get n :image) dir))
+                               :frames (mapcar (lambda (f) (expand-file-name f dir))
+                                               (plist-get n :frames))
+                               :fps (plist-get n :fps) :phase (plist-get n :phase)
                                :tint (plist-get n :tint) :flip (plist-get n :flip)
                                :data (plist-get n :data))
                          nodes)))

@@ -66,9 +66,11 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-theme BOARD THEME)` | Set the colors and the font. See below. |
 | `(rary-core-set-pixel-scale BOARD SCALE)` | Set the screen pixels per logical pixel (the scale factor of the frame, 0.5 to 8, default 1). The pixel sizes of the look (lines, port, resize handle, arrow heads, text thresholds) are logical pixels. |
 | `(rary-core-set-node-opacity BOARD ID ALPHA)` | Set the opacity of node ID, a number from 0.0 to 1.0 (default 1.0). The node and its text draw with this opacity. An edge draws with the smaller opacity of its two nodes. A node at 0.0 does not draw, but the hit test still finds it. `put-node` keeps the opacity, `set-nodes` sets it back to 1.0. For fade-in animations. |
-| `(rary-core-set-time BOARD SECONDS)` | Set the board clock (a float). It sets the phase of the dashes of `"flow"` edges. A render without a clock change draws the same frame. |
+| `(rary-core-set-time BOARD SECONDS)` | Set the board clock (a float). It sets the phase of the dashes of `"flow"` edges and the frames of the animated nodes (see "Images"). A render without a clock change draws the same frame. |
 | `(rary-core-set-minimap BOARD FLAG)` | When FLAG is non-nil, each render draws a minimap in the bottom right corner. Nil removes it. |
 | `(rary-core-set-node-image BOARD ID FILE TINT FLIP)` | Set the image of node ID. See "Images" below. Return t when the file is read, else nil. |
+| `(rary-core-set-node-frames BOARD ID FILES FPS PHASE)` | Set the frames of the animated node ID. See "Images" below. Return t when all files are read, else nil. |
+| `(rary-core-animated-visible-p BOARD)` | t when the last render drew a node of kind `"image"` with two or more frames (a node in the view, not culled, with an opacity over 0), else nil. See "Images" below. |
 | `(rary-core-set-backdrop BOARD RECTS)` | Replace the backdrop. See "Backdrop" below. Return the count. |
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 | `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
@@ -213,6 +215,31 @@ no group and no extra surface.
   time changed. The drawn nodes keep the image of their last call. The cache
   drops all its files at 128 files or 32 M PNG pixels: the nodes keep the
   images that they show, and the next call reads the file again.
+
+`(rary-core-set-node-frames BOARD ID FILES FPS PHASE)`
+
+- `FILES`: a vector of absolute paths of `.svg` or `.png` files, read as
+  in `set-node-image` (same cache). A file that cannot be read is not in
+  the animation. An empty vector removes the animation: the node draws
+  the image of `set-node-image` again.
+- `FPS`: images per second, a number more than 0 and at most 30.
+- `PHASE`: a clock offset in seconds, a finite number. Two nodes with the
+  same files and other phases do not show the same frame.
+- The node draws the frame floor((T + PHASE) x FPS) mod N, with T the
+  board clock of `rary-core-set-time` and N the count of the files that
+  were read. The TINT and the FLIP of `set-node-image` apply to the
+  frames (no tint and no flip without a call). The opacity, the effects,
+  the focus, the label and the halo are those of a still image.
+- Return t when all files are read, else nil. An unknown ID, a bad FPS or
+  a bad PHASE is an error.
+- `put-node`, `move-node`, `raise-node` and `set-nodes` keep the frames,
+  as the image. `remove-node` removes them.
+- Each render sets the answer of `rary-core-animated-visible-p`. The
+  Elisp clock uses it to draw only when an animated node can show.
+- The rasters of the SVG frames use the raster cache of the images. The
+  cache keeps at most 1024 rasters and 16 M pixels; the frames of all
+  the animated nodes in the view must stay under these limits, else each
+  frame makes the rasters again.
 
 ## Image labels
 

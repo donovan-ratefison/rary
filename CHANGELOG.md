@@ -29,6 +29,13 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `rary-fx` makes no ghost for a node that `rary-fade-node` faded to 0 or for its edges (the node came back at full opacity, then faded out), and no ghost under `rary-inhibit-change-hooks`.
 - A decor rectangle with round corners that the view cuts keeps its corner radius near the canvas edges.
+- Animated image nodes: the node keys `:frames` (a list of image files), `:fps` and `:phase`. The module picks the frame from the board clock (`rary-core-set-node-frames`). Board files, undo, copy and `rary-add-nodes` keep the keys.
+- A slow clock for the animated images: the option `rary-ambient-fps` (default 12) when no other animation runs, and `rary-core-animated-visible-p` for the animated nodes in the view of the last draw.
+
+### Changed
+
+- The flow edges and the animated images stop when no frame of the board has the focus, and start again with the focus.
+- The raster cache of the SVG images keeps up to 1024 rasters (was 256).
 
 ## [0.1.0] - 2026-11-29
 
