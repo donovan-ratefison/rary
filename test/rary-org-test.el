@@ -470,6 +470,50 @@ CLOSED: [2000-01-01 Sat 10:00]
         (should (= (length (rary-org--cards)) 12))))))
 
 (provide 'rary-org-test)
+;;; Note after a state change
+
+(defun rary-org-test--saved-p (file)
+  "Wait at most 5 s until the buffer of FILE has no unsaved change."
+  (let ((end (+ (float-time) 5)))
+    (while (and (buffer-modified-p (find-buffer-visiting file)) (< (float-time) end))
+      (accept-process-output nil 0.02))
+    (not (buffer-modified-p (find-buffer-visiting file)))))
+
+(ert-deftest rary-org-test-agenda-note-after-state ()
+  ;; With `org-log-done' set to `note', Org asks for a note after the
+  ;; command.  The board saves the file after the note, with the note.
+  (rary-org-test--with-dir `(("tasks.org" . ,rary-org-test--tasks))
+    (let ((file (expand-file-name "tasks.org" dir))
+          (org-log-done 'note))
+      (with-current-buffer (rary-org-agenda (list file) 'ids)
+        (rary-org-agenda-set-state (rary-node-id (rary-org-test--card "Plain task")) "DONE")
+        (should (string-match-p "saved after the note in tasks.org" rary-org-test--message))
+        (should (buffer-modified-p (find-buffer-visiting file)))
+        ;; The command ends: Org opens its note buffer.  C-c C-c stores the note.
+        (run-hooks 'post-command-hook)
+        (with-current-buffer "*Org Note*"
+          (insert "Finished early.")
+          (org-ctrl-c-ctrl-c))
+        (should (rary-org-test--saved-p file))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (should (re-search-forward "^\\* DONE \\[#B\\] Plain task" nil t))
+          (should (re-search-forward "CLOSING NOTE .*\n *Finished early\\." nil t)))
+        ;; C-c C-k drops the note: the state change is saved.
+        (rary-org-agenda-set-state (rary-node-id (rary-org-test--card "Late task")) "DONE")
+        (run-hooks 'post-command-hook)
+        (with-current-buffer "*Org Note*"
+          (org-kill-note-or-show-branches))
+        (should (rary-org-test--saved-p file))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (should (re-search-forward "^\\* DONE Late task" nil t)))
+        ;; No note: the save is at once, as before.
+        (let ((org-log-done nil))
+          (rary-org-agenda-set-state (rary-node-id (rary-org-test--card "Scheduled task")) "DONE")
+          (should (string-match-p "(saved in tasks.org)" rary-org-test--message))
+          (should-not (buffer-modified-p (find-buffer-visiting file))))))))
+
 ;;; Layout limit
 
 (ert-deftest rary-org-test-animate-limit ()

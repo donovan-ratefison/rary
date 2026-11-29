@@ -33,6 +33,7 @@
 (declare-function rary-core-text-height "rary-core" (board id))
 
 (defvar org-roam-directory)
+(defvar org-log-setup)
 
 (defgroup rary-org nil
   "Org notes and agenda as rary boards."
@@ -1015,17 +1016,40 @@ Signal a `user-error' when the heading is not found."
   (when (eq (plist-get rary-org--agenda :mode) 'read-only)
     (user-error "This agenda board is read-only.  Run M-x rary-org-agenda and accept the IDs to change states")))
 
+(defun rary-org--save-after-note (buf)
+  "Save BUF when Org has written the note of the last state change.
+Org writes the note after the command, in `post-command-hook'.  A
+note that you type has its own buffer: save when that buffer goes
+away, after C-c C-c or C-c C-k."
+  (letrec ((save (lambda ()
+                   (when (buffer-live-p buf)
+                     (message "%s %s" (if (rary-org--save buf) "Saved" "Not saved:") (buffer-name buf)))))
+           (after (lambda ()
+                    (remove-hook 'post-command-hook after)
+                    (if-let* ((note (get-buffer "*Org Note*")))
+                        (with-current-buffer note
+                          ;; The note is in BUF after the kill: save in a timer.
+                          (add-hook 'kill-buffer-hook (lambda () (run-at-time 0 nil save)) nil t))
+                      (funcall save)))))
+    ;; After the function of Org, which has the depth 90.
+    (add-hook 'post-command-hook after 100)))
+
 (defun rary-org--after-change (node buf what)
   "Show the change WHAT of the card NODE, made in BUF, and save BUF.
-Read the heading again and tidy the columns."
-  (let ((saved (rary-org--save buf))
+Read the heading again and tidy the columns.  When Org takes a note
+of the change (`org-log-done' or the state settings), save after the
+note."
+  (let ((saved (if (bound-and-true-p org-log-setup)
+                   (progn (rary-org--save-after-note buf) 'note)
+                 (rary-org--save buf)))
         (rary-inhibit-undo t))
     (rary-text--refresh-node node)
     (rary-update-node (rary-node-id node) :color (rary-org--card-color (rary-org--card-task node)))
     (rary-org--card-changed 'update 'node (rary-node-id node))
     (rary-org-agenda-tidy)
     (message "%s: %s (%s %s)" what (rary-node-title node)
-             (if saved "saved in" "not saved:") (buffer-name buf))))
+             (pcase saved ('note "saved after the note in") ('nil "not saved:") (_ "saved in"))
+             (buffer-name buf))))
 
 (defun rary-org-agenda-set-state (id keyword)
   "Set the TODO state of the heading of card ID to KEYWORD with `org-todo'.
