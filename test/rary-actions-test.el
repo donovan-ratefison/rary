@@ -13,6 +13,9 @@
 (require 'rary)
 (require 'rary-actions)
 
+(declare-function rary-core-set-action-bar "rary-core" (board bar))
+(declare-function rary-core-set-action-bar-state "rary-core" (board key alpha))
+
 (defvar rary-actions-test--sent nil "Calls to the module functions of the bar, the newest first.")
 
 (defmacro rary-actions-test--with-board (&rest body)
@@ -181,6 +184,27 @@ module functions of the bar go to `rary-actions-test--sent'."
           (setq hit '(node "b" body))
           (rary-actions--pre-command)
           (should-not rary-actions--node))))))
+
+(ert-deftest rary-actions-test-edit-and-color ()
+  (rary-actions-test--with-board
+    (rary-add-node :id "a")
+    (rary-actions-show "a")
+    ;; Edit runs the activate functions and hides the bar.
+    (let (opened)
+      (let ((rary-node-activate-functions (list (lambda (id) (setq opened id)))))
+        (run-hook-with-args 'rary-action-bar-functions "a" 'edit))
+      (should (equal opened "a"))
+      (should-not rary-actions--node))
+    ;; Color shows the Color menu of the node at the pointer.
+    (rary-actions-show "a")
+    (let (shown)
+      (cl-letf (((symbol-function 'popup-menu)
+                 (lambda (menu &rest _)
+                   (setq shown (mapcar #'car (cdr menu)))
+                   (funcall (nth 3 (assq 'Blue (cdr menu)))))))
+        (run-hook-with-args 'rary-action-bar-functions "a" 'color))
+      (should (memq 'custom shown))
+      (should (equal (rary-node-color (rary-node "a")) (alist-get "Blue" rary-colors nil nil #'equal))))))
 
 (ert-deftest rary-actions-test-hit-and-pointer ()
   (rary-actions-test--with-board

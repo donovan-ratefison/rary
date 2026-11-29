@@ -13,6 +13,7 @@
 (require 'rary-file)
 (require 'rary-image)
 (require 'image-converter)
+(require 'url-util)
 
 (defconst rary-image-test--png
   (base64-decode-string

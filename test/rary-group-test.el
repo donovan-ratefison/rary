@@ -52,7 +52,8 @@ The last position is the release: the nodes are at the position before it."
           (rary-nodes)))
 
 (defun rary-group-test--two ()
-  "Add the cards a and b and a free card c, and group a and b.  Return the group ID."
+  "Add the cards a and b and a free card c, and group a and b.
+Return the group ID."
   (rary-add-node :id "a" :x 100 :y 100 :w 100 :h 50)
   (rary-add-node :id "b" :x 300 :y 100 :w 100 :h 50)
   (rary-add-node :id "c" :x 700 :y 500 :w 100 :h 50)
