@@ -45,6 +45,7 @@
 (declare-function rary-core-board-create "rary-core" ())
 (declare-function rary-core-board-free "rary-core" (board))
 (declare-function rary-core-set-nodes "rary-core" (board nodes))
+(declare-function rary-core-set-exact-colors "rary-core" (board flag))
 (declare-function rary-core-set-edges "rary-core" (board edges))
 (declare-function rary-core-put-node "rary-core" (board node))
 (declare-function rary-core-remove-node "rary-core" (board id))
@@ -287,6 +288,14 @@ the nodes moved, after the last move, in the undo step of the drag.")
   "Node fill colors for `rary-set-color' and the context menu.
 An alist (NAME . COLOR), COLOR is an integer #xRRGGBB."
   :type '(alist :key-type string :value-type natnum))
+
+(defcustom rary-exact-colors nil
+  "Non-nil means that cards show their colors as they are in a dark theme.
+Nil means that in a dark theme a card with a color shows a dark tone
+of the same hue, so that light colors do not shine on a dark board.
+The stored color does not change.  Set it before the board shows, or
+reload the theme."
+  :type 'boolean)
 
 (defcustom rary-animate t
   "Non-nil means that boards animate.
@@ -663,6 +672,7 @@ graphic display, return the default theme of the module."
 (defun rary--send-theme ()
   "Send the theme to the module and schedule a redraw."
   (rary-core-set-theme rary--board (funcall rary-theme-function))
+  (rary-core-set-exact-colors rary--board rary-exact-colors)
   (rary--schedule))
 
 (defun rary--theme-changed (&rest _)
@@ -1374,46 +1384,67 @@ moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
   "Push apart the overlapping boxes of a layout until no two overlap.
 CX, CY are the center vectors, HW, HH the half sizes, FREE the vector
 of the moving nodes.  GAP is the minimum gap.  Stop after 200 passes.
-Each pass puts the centers in a grid of cells as large as the largest
-box with the gap, so a box is compared only with the boxes of the 9
-cells around its cell."
+A grid of cells as large as the largest box with the gap holds the
+centers, so a box is compared only with the boxes of the 9 cells
+around its cell.  A box that moves goes to its new cell at once."
   (let* ((n (length cx)) (pass 0) (again t)
          (sw (+ gap (* 2 (cl-reduce #'max hw :initial-value 1.0))))
          (sh (+ gap (* 2 (cl-reduce #'max hh :initial-value 1.0))))
          (grid (make-hash-table :test #'eql))
-         ;; Two cells can share a key: they only give more pairs to test.
-         (key (lambda (gx gy) (+ (* gx 1000003) gy))))
-    (while (and again (< pass 200))
-      (setq again nil pass (1+ pass))
-      ;; A box that moves in this pass can miss a pair: the next pass
-      ;; finds it.  A pass without a move uses an exact grid.
-      (clrhash grid)
-      (dotimes (i n)
-        (push i (gethash (funcall key (floor (aref cx i) sw) (floor (aref cy i) sh)) grid)))
-      (dotimes (i n)
-        (let ((gx (floor (aref cx i) sw))
-              (gy (floor (aref cy i) sh)))
-          (dolist (ox '(-1 0 1))
-            (dolist (oy '(-1 0 1))
-              (dolist (j (gethash (funcall key (+ gx ox) (+ gy oy)) grid))
-                (when (> j i)
-                  (let* ((dx (- (aref cx j) (aref cx i)))
-                         (dy (- (aref cy j) (aref cy i)))
-                         (ox (- (+ (aref hw i) (aref hw j) gap) (abs dx)))
-                         (oy (- (+ (aref hh i) (aref hh j) gap) (abs dy))))
-                    (when (and (> ox 0) (> oy 0) (or (aref free i) (aref free j)))
-                      (setq again t)
-                      ;; Move along the axis with the smaller overlap.  A fixed
-                      ;; node does not move: the free node moves the full amount.
-                      (let* ((fi (if (aref free i) (if (aref free j) 0.5 1.0) 0.0))
-                             (fj (- 1.0 fi)))
-                        (if (< ox oy)
-                            (let ((d (* (if (< dx 0) -1 1) (+ ox 0.5))))
-                              (aset cx i (- (aref cx i) (* fi d)))
-                              (aset cx j (+ (aref cx j) (* fj d))))
-                          (let ((d (* (if (< dy 0) -1 1) (+ oy 0.5))))
-                            (aset cy i (- (aref cy i) (* fi d)))
-                            (aset cy j (+ (aref cy j) (* fj d)))))))))))))))))
+         (cell (make-vector n nil)))
+    (cl-labels ((key (gx gy)
+                  ;; Two cells can share a key: they only give more pairs to test.
+                  (+ (* gx 1000003) gy))
+                (file (k)
+                  ;; Put box K in the cell of its center.
+                  (let ((c (key (floor (aref cx k) sw) (floor (aref cy k) sh))))
+                    (unless (eql c (aref cell k))
+                      (when (aref cell k)
+                        (puthash (aref cell k) (delq k (gethash (aref cell k) grid)) grid))
+                      (push k (gethash c grid))
+                      (aset cell k c)))))
+      (dotimes (k n)
+        (file k))
+      (while (and again (< pass 200))
+        (setq again nil pass (1+ pass))
+        (dotimes (i n)
+          ;; LO: the smallest index J to test.  When box I goes to another
+          ;; cell, the boxes near its new place after J are tested.
+          (let ((lo (1+ i)) (more t))
+            (while more
+              (setq more nil)
+              (let ((c (aref cell i)) near)
+                (dolist (ox '(-1 0 1))
+                  (dolist (oy '(-1 0 1))
+                    (dolist (j (gethash (key (+ (floor (aref cx i) sw) ox) (+ (floor (aref cy i) sh) oy))
+                                        grid))
+                      (when (>= j lo)
+                        (push j near)))))
+                ;; In index order, as a pass over all pairs.
+                (cl-loop
+                 for j in (sort near #'<) do
+                 (let* ((dx (- (aref cx j) (aref cx i)))
+                        (dy (- (aref cy j) (aref cy i)))
+                        (ox (- (+ (aref hw i) (aref hw j) gap) (abs dx)))
+                        (oy (- (+ (aref hh i) (aref hh j) gap) (abs dy))))
+                   (when (and (> ox 0) (> oy 0) (or (aref free i) (aref free j)))
+                     (setq again t)
+                     ;; Move along the axis with the smaller overlap.  A fixed
+                     ;; node does not move: the free node moves the full amount.
+                     (let* ((fi (if (aref free i) (if (aref free j) 0.5 1.0) 0.0))
+                            (fj (- 1.0 fi)))
+                       (if (< ox oy)
+                           (let ((d (* (if (< dx 0) -1 1) (+ ox 0.5))))
+                             (aset cx i (- (aref cx i) (* fi d)))
+                             (aset cx j (+ (aref cx j) (* fj d))))
+                         (let ((d (* (if (< dy 0) -1 1) (+ oy 0.5))))
+                           (aset cy i (- (aref cy i) (* fi d)))
+                           (aset cy j (+ (aref cy j) (* fj d)))))
+                       (file i)
+                       (file j))
+                     (unless (eql c (aref cell i))
+                       (setq lo (1+ j) more t)
+                       (cl-return)))))))))))))
 
 (defun rary-layout (&optional node-ids)
   "Place the nodes with a force-directed layout and animate the motion.

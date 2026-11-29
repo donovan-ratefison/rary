@@ -1,0 +1,78 @@
+;;; rary-speed-test.el --- Tests for the frame rate work of rary  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run with `make test'.  The clock, the overlap pass of the layout
+;; and the dark colors option.
+
+;;; Code:
+
+(require 'ert)
+(require 'rary)
+(require 'rary-test)
+
+(defun rary-speed-test--clocks ()
+  "Return the count of pending timers of the animation clock."
+  (cl-count-if (lambda (tm) (eq (timer--function tm) #'rary--tick)) timer-list))
+
+(ert-deftest rary-speed-test-one-clock ()
+  ;; An animation that starts another one in a clock tick does not
+  ;; start a second clock: each frame renders once.
+  (rary-test--with-shown-board
+    (let ((started nil))
+      (rary-run-animation 'outer (lambda (now)
+                                   (when (and now (not started) (< now 1.0e+INF))
+                                     (setq started t)
+                                     (rary-animate-view 100 100 2 0.5))
+                                   now))
+      (rary-test--frames 0.1)
+      (should started)
+      (should (assq 'view rary--anims))
+      (should (<= (rary-speed-test--clocks) 1))
+      (rary-stop-animation 'outer)
+      (rary-stop-animation 'view))))
+
+(ert-deftest rary-speed-test-separate ()
+  ;; 200 boxes of different sizes in a small area: no two overlap
+  ;; after the pass.
+  (random "rary")
+  (let* ((n 200)
+         (cx (make-vector n 0.0)) (cy (make-vector n 0.0))
+         (hw (make-vector n 0.0)) (hh (make-vector n 0.0))
+         (free (make-vector n t)))
+    (dotimes (i n)
+      (aset cx i (float (random 1600)))
+      (aset cy i (float (random 600)))
+      (aset hw i (+ 40.0 (random 100)))
+      (aset hh i (+ 20.0 (random 40))))
+    (rary--separate cx cy hw hh free 20.0)
+    (dotimes (i n)
+      (cl-loop for j from (1+ i) below n do
+               (should-not (and (< (abs (- (aref cx i) (aref cx j))) (+ (aref hw i) (aref hw j)))
+                                (< (abs (- (aref cy i) (aref cy j))) (+ (aref hh i) (aref hh j))))))))
+  ;; A fixed box does not move: the free boxes leave it.
+  (let ((cx (vector 0.0 10.0 -10.0 0.0)) (cy (vector 0.0 5.0 -5.0 10.0))
+        (hw (make-vector 4 50.0)) (hh (make-vector 4 20.0))
+        (free (vector nil t t t)))
+    (rary--separate cx cy hw hh free 10.0)
+    (should (equal (list (aref cx 0) (aref cy 0)) '(0.0 0.0)))
+    (dotimes (i 4)
+      (cl-loop for j from (1+ i) below 4 do
+               (should (or (>= (abs (- (aref cx i) (aref cx j))) 110.0)
+                           (>= (abs (- (aref cy i) (aref cy j))) 50.0)))))))
+
+(ert-deftest rary-speed-test-exact-colors ()
+  ;; The option goes to the module with the theme.
+  (let (sent)
+    (cl-letf (((symbol-function 'rary-core-set-exact-colors)
+               (lambda (_board flag) (push flag sent))))
+      (rary-test--with-board
+        (let ((rary-exact-colors t))
+          (rary--send-theme))
+        (rary--send-theme)))
+    (should (equal (take 2 sent) '(nil t)))))
+
+(provide 'rary-speed-test)
+;;; rary-speed-test.el ends here
