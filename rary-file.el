@@ -53,6 +53,12 @@
   "Functions called with the absolute FILE name before `rary-file-write'.
 They run in the board buffer, before the board becomes text.")
 
+(defvar-local rary-file--file nil
+  "The board file that this buffer read or saved last, or nil.
+At a `write-file', `rary-file-before-write-functions' can compare it
+with the new file.")
+(put 'rary-file--file 'permanent-local t)
+
 (defvar rary-file--directory nil
   "Directory of the board file that is written or read, or nil.
 An image file in it or below it is saved with a relative name.")
@@ -344,6 +350,7 @@ Make a backup as for a normal file.  Return t: the file is written."
   (let ((backup-by-copying t))
     (backup-buffer))
   (rary-file-write buffer-file-name)
+  (setq rary-file--file buffer-file-name)
   (set-visited-file-modtime)
   (set-buffer-modified-p nil)
   ;; `write-file' makes the buffer writable.
@@ -356,6 +363,7 @@ Make a backup as for a normal file.  Return t: the file is written."
 Ask first, unless NOCONFIRM is non-nil."
   (when (or noconfirm (yes-or-no-p (format "Revert buffer from file %s? " buffer-file-name)))
     (rary-file-read buffer-file-name)
+    (setq rary-file--file buffer-file-name)
     (set-visited-file-modtime)
     (set-buffer-modified-p nil)))
 
@@ -366,7 +374,8 @@ the error message: a save then cannot replace it with a board."
   (condition-case err
       (progn
         (when (file-exists-p buffer-file-name)
-          (rary-file-read buffer-file-name))
+          (rary-file-read buffer-file-name)
+          (setq rary-file--file buffer-file-name))
         (set-buffer-modified-p nil))
     (error
      (js-json-mode)

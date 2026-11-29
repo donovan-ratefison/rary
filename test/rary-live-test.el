@@ -482,5 +482,27 @@ Return its value."
                                             markup))))))))
       (set-face-attribute 'org-level-1 nil :height old))))
 
+(ert-deftest rary-live-test-set-status ()
+  (rary-live-test--with-board
+    (rary-live-test--with-source src "out\n"
+      (let ((id (rary-live-add-buffer src 0 0))
+            (name (buffer-name src)))
+        (should (equal (rary-node-title (rary-node id)) name))
+        (rary-live-set-status id "running")
+        (should (equal (rary-node-title (rary-node id)) (concat "[running] " name)))
+        ;; A refresh of the snapshot keeps the status.
+        (with-current-buffer src (insert "more\n"))
+        (rary-live--refresh id)
+        (should (equal (rary-node-title (rary-node id)) (concat "[running] " name)))
+        (rary-live-set-status id "failed, exit 3")
+        (should (equal (rary-node-title (rary-node id)) (concat "[failed, exit 3] " name)))
+        ;; The status is not undo data and is not saved.
+        (should-not (plist-get (rary-node-data (rary-node id)) :live-status))
+        (rary-live-set-status id nil)
+        (should (equal (rary-node-title (rary-node id)) name))
+        (rary-add-node :id "card")
+        (should-error (rary-live-set-status "card" "x"))
+        (should-error (rary-live-set-status id 3))))))
+
 (provide 'rary-live-test)
 ;;; rary-live-test.el ends here

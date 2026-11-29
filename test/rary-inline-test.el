@@ -264,5 +264,24 @@
           (should (equal (rary-node-text (rary-node (car ids)))
                          "See [[file:a/a.rary.assets/x.svg]] and [[https://h.org/r.png]]")))))))
 
+(ert-deftest rary-inline-test-org-escapes ()
+  (let ((default-directory "/tmp/board/"))
+    ;; A file name with [ and ], escaped as `org-link-escape' does.
+    (should (equal (mapcar (lambda (e) (cdr (assq 'src e)))
+                           (rary-inline-test--images
+                            (rary-text-org-to-markup
+                             "[[file:a\\[1\\].png]] [[file:b\\[x\\]\\.png][Cap]] [[file:c\\d.png]]")))
+                   '("/tmp/board/a[1].png" "/tmp/board/b[x]\\.png" "/tmp/board/c\\d.png")))
+    ;; A link that is not an image shows its unescaped target.
+    (should (string-search ">file:x[2].org<" (rary-text-org-to-markup "[[file:x\\[2\\].org]]")))
+    ;; The links that rary writes have the escapes.
+    (rary-inline-test--with-dir
+      (should (equal (rary-image--link (expand-file-name "a[1].png" dir) 'org dir) "[[file:a\\[1\\].png]]"))
+      (should (equal (rary-image--link-name (expand-file-name "b]\\.png" dir) 'org dir)
+                     (concat "file:" (org-link-escape "b]\\.png")))))
+    ;; A move of the base keeps the escapes right.
+    (should (equal (rary-image--relink "See [[file:a\\[1\\].png]]." 'org "/tmp/board/" "/tmp/other/" #'ignore)
+                   "See [[file:/tmp/board/a\\[1\\].png]]."))))
+
 (provide 'rary-inline-test)
 ;;; rary-inline-test.el ends here

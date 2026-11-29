@@ -16,10 +16,11 @@
 ;; - A drop of an image file from a file manager adds an image node at
 ;;   the pointer.
 ;;
-;; The module draws PNG and SVG files.  A file in another format (JPEG,
-;; GIF, WebP and others) becomes a PNG file with `image-convert', which
-;; needs ImageMagick, GraphicsMagick or ffmpeg.  A GIF gives its first
-;; frame.
+;; The module draws PNG and SVG files, and the formats that gdk-pixbuf
+;; reads (JPEG and GIF, WebP with its loader).  Insert and paste still
+;; make a PNG file of a file in another format with `image-convert',
+;; which needs ImageMagick, GraphicsMagick or ffmpeg: the board then
+;; draws without gdk-pixbuf too.  A GIF gives its first frame.
 ;;
 ;; The images go in the directory NAME.rary.assets next to the board
 ;; file NAME.rary.  An image file that is in the directory of the board
@@ -52,9 +53,13 @@
 (declare-function rary-text--image-file "rary-text" (target))
 (declare-function rary-text--image-link-p "rary-text" (target))
 (declare-function rary-text--file-format "rary-text" (file))
+(declare-function rary-text--base-dir "rary-text" (node))
+(declare-function org-link-escape "ol" (link))
+(declare-function org-link-unescape "ol" (link))
 (defvar dnd-protocol-alist)
 (defvar image-convert-to-format)
 (defvar rary-file-before-write-functions)
+(defvar rary-file--file)
 (defvar rary-text-edit-mode)
 (defvar rary-text--edit-board)
 (defvar rary-text--edit-id)
@@ -78,6 +83,15 @@
 (defvar-local rary-image--temp nil
   "Assets directory of a board with no file, or nil.")
 
+(defvar-local rary-image-assets-directory nil
+  "The assets directory of the current board, or nil for the default.
+A client with its own storage sets it with `setq-local' in the board
+buffer, for example to \"~/notes/assets/\".  The images that rary
+inserts, pastes, drops or converts go there, and a file in it is the
+board's own: it is not copied again.  rary never deletes this
+directory.  Nil means NAME.rary.assets/ next to the board file NAME.rary,
+or a temporary directory for a board with no file.")
+
 ;;; Files
 
 (defun rary-image-p (file)
@@ -86,10 +100,13 @@
 
 (defun rary-image-directory (&optional make)
   "Return the assets directory of the current board, with a final slash.
-It is NAME.rary.assets/ next to the board file NAME.rary, or a
+It is `rary-image-assets-directory' when it is set.  Else it is
+NAME.rary.assets/ next to the board file NAME.rary, or a
 directory under `temporary-file-directory' for a board with no file.
 With MAKE, make the directory when it does not exist."
-  (let ((dir (cond (buffer-file-name (file-name-as-directory (concat buffer-file-name ".assets")))
+  (let ((dir (cond (rary-image-assets-directory
+                    (file-name-as-directory (expand-file-name rary-image-assets-directory)))
+                   (buffer-file-name (file-name-as-directory (concat buffer-file-name ".assets")))
                    (rary-image--temp)
                    (make (setq rary-image--temp
                                (file-name-as-directory (make-temp-file "rary-assets-" t)))))))
@@ -110,9 +127,12 @@ With MAKE, make the directory when it does not exist."
 
 (defun rary-image--own-p (file)
   "Return non-nil when FILE is in the directory of the board file or below it.
-A file in the assets directory of a board with no file is its own too."
+A file in the assets directory of a board with no file, or in
+`rary-image-assets-directory', is its own too."
   (let ((dir (if buffer-file-name (file-name-directory buffer-file-name) rary-image--temp)))
-    (and dir (file-in-directory-p file dir))))
+    (or (and dir (file-in-directory-p file dir))
+        (and rary-image-assets-directory
+             (file-in-directory-p file rary-image-assets-directory)))))
 
 (defun rary-image-import (file)
   "Return the name of an image file for the image FILE on the current board.
@@ -407,15 +427,17 @@ NODE is a card or a text node that owns an Org or Markdown text."
 (defun rary-image--link-name (file format base)
   "Return the link target of the image FILE in a text in FORMAT.
 The name is relative to the directory BASE when FILE is in it or below
-it, else absolute.  An Org target starts with file:.  A Markdown target
-has % escapes for the characters that end a link."
+it, else absolute.  An Org target starts with file: and has the
+escapes of `org-link-escape'.  A Markdown target has % escapes for
+the characters that end a link."
   (let ((name (if (file-in-directory-p file base)
                   (file-relative-name file base)
                 (abbreviate-file-name file))))
     (if (eq format 'markdown)
         (replace-regexp-in-string "[][ ()%<>]" (lambda (c) (format "%%%02X" (string-to-char c)))
                                   name t t)
-      (concat "file:" name))))
+      (require 'ol)
+      (concat "file:" (org-link-escape name)))))
 
 (defun rary-image--link (file format base &optional alt)
   "Return a link to the image FILE in a text in FORMAT (`org' or `markdown').
@@ -427,9 +449,10 @@ Markdown link: it shows as the caption of the image."
       (format "[[%s]]" target))))
 
 (defconst rary-image--link-res
-  '((org . "\\[\\[\\([^][]+\\)\\]")
+  '((org . "\\[\\[\\(\\(?:[^][\\]\\|\\\\\\(?:\\\\\\\\\\)*[][]\\|\\\\+[^][]\\)+\\)\\]")
     (markdown . "!\\[[^]]*\\](\\([^)[:space:]]+\\)"))
-  "Per format, the regexp of a link.  Group 1 is the link target.")
+  "Per format, the regexp of a link.  Group 1 is the link target.
+An Org target can have the escapes of `org-link-escape'.")
 
 (defun rary-image--relink (text format base new-base fn)
   "Return TEXT in FORMAT with its local image links for the directory NEW-BASE.
@@ -445,8 +468,9 @@ BASE and NEW-BASE differ.  Remote links do not change."
       (let* ((target (match-string 1 text))
              (beg (match-beginning 1))
              (end (match-end 1))
-             (file (and (or (eq format 'markdown) (rary-text--image-link-p target))
-                        (rary-text--image-file target)))
+             (plain (if (eq format 'org) (progn (require 'ol) (org-link-unescape target)) target))
+             (file (and (or (eq format 'markdown) (rary-text--image-link-p plain))
+                        (rary-text--image-file plain)))
              (abs (and file (expand-file-name file base)))
              (new (and abs (funcall fn abs))))
         (push (substring text start beg) out)
@@ -603,6 +627,128 @@ the directory of this board or below it."
             (unless (equal text (rary-node-text n))
               (rary-update-node id :text text))))))))
 
+;;; Assets
+
+(defun rary-image--used ()
+  "Return the true names of the image files that the nodes of the board use.
+The images of image nodes and the image links of the Org and Markdown
+texts count."
+  (let (out)
+    (dolist (n (rary-nodes))
+      (when-let* ((img (rary-node-image n)))
+        (push (file-truename (expand-file-name img)) out))
+      (when (memq (rary-node-format n) '(org markdown))
+        (rary-image--relink (or (rary-node-text n) "") (rary-node-format n)
+                            (if (fboundp 'rary-text--base-dir) (rary-text--base-dir n) default-directory)
+                            default-directory
+                            (lambda (f) (push (file-truename f) out) nil))))
+    out))
+
+(defun rary-image-unused-assets ()
+  "Return the files of the assets directory of the board that no node uses.
+The nodes of all open boards with the same assets directory count.  A
+file named in their undo and redo steps, or in the nodes of
+`rary-copy', stays too: an undo or a paste can show it again.  A board
+that is not open does not count."
+  (rary--check)
+  (when-let* ((dir (rary-image-directory))
+              ((file-directory-p dir)))
+    (let ((dir (file-truename dir))
+          (used nil)
+          (keep (list (prin1-to-string rary--clipboard))))
+      (dolist (b (buffer-list))
+        (with-current-buffer b
+          (when-let* (((and (derived-mode-p 'rary-mode) rary--board))
+                      (d (rary-image-directory))
+                      ((equal (file-truename d) dir)))
+            (setq used (nconc (rary-image--used) used))
+            (push (prin1-to-string (list rary--undo rary--redo)) keep))))
+      (setq keep (apply #'concat keep))
+      (sort (cl-remove-if (lambda (f)
+                            (or (member (file-truename f) used)
+                                ;; The printed form of the name, as in KEEP.
+                                (string-search (substring (prin1-to-string (file-name-nondirectory f)) 1 -1)
+                                               keep)))
+                          (directory-files-recursively dir ""))
+            #'string<))))
+
+(defun rary-image--confirm-delete (files dir)
+  "Show the FILES of DIR in a window and ask whether to delete them."
+  (let ((buf (get-buffer-create "*rary unused assets*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "Files of %s that no node uses:\n\n" (abbreviate-file-name dir)))
+        (dolist (f files)
+          (insert "  " (file-relative-name f dir) "\n")))
+      (special-mode))
+    (unwind-protect
+        (save-window-excursion
+          (display-buffer buf)
+          (yes-or-no-p (if (cdr files)
+                           (format "Delete these %d files? " (length files))
+                         "Delete this file? ")))
+      (kill-buffer buf))))
+
+(defun rary-clean-assets (&optional confirm)
+  "Delete the files of the assets directory that no node of the board uses.
+See `rary-image-unused-assets' for the files that stay.  With CONFIRM
+\(interactively), list the files and ask first.  `delete-file' moves
+them to the trash when `delete-by-moving-to-trash' is non-nil.  Return
+the list of the deleted files."
+  (interactive (list t))
+  (rary--check)
+  (let ((files (rary-image-unused-assets))
+        (dir (rary-image-directory)))
+    (cond ((null files)
+           (when confirm
+             (message "No unused files in the assets directory"))
+           nil)
+          ((and confirm (not (rary-image--confirm-delete files dir)))
+           nil)
+          (t
+           (dolist (f files)
+             (delete-file f t))
+           (when confirm
+             (message "Deleted %d unused file%s" (length files) (if (cdr files) "s" "")))
+           files))))
+
+(defun rary-image--write-elsewhere (file)
+  "Copy the images of the board on a save to the new board file FILE.
+When the buffer visited another board file before (`write-file'),
+copy the files of the old assets directory that the board uses to
+FILE.assets/.  The image nodes and the image links in the texts then
+name the copies, and the relative names of the other images stay
+right next to FILE.  The old files stay.  Nothing changes with
+`rary-image-assets-directory'.  This is in
+`rary-file-before-write-functions'."
+  (let ((old (bound-and-true-p rary-file--file)))
+    (when (and old buffer-file-name (not rary-image-assets-directory)
+               (equal (expand-file-name file) (expand-file-name buffer-file-name))
+               (not (equal (file-truename old) (file-truename file))))
+      (let* ((old-dir (file-name-directory (expand-file-name old)))
+             (old-assets (file-name-as-directory (concat (expand-file-name old) ".assets")))
+             (new-assets (file-name-as-directory (concat (expand-file-name file) ".assets")))
+             (rary-inhibit-undo t)
+             (copied nil)
+             (copy (lambda (img)
+                     (when (and (file-in-directory-p img old-assets) (file-regular-p img))
+                       (or (cdr (assoc img copied))
+                           (let ((out (rary-image--free-name new-assets (file-relative-name img old-assets))))
+                             (make-directory (file-name-directory out) t)
+                             (copy-file img out)
+                             (push (cons img out) copied)
+                             out))))))
+        (dolist (n (rary-nodes))
+          (when-let* ((img (rary-node-image n))
+                      (out (funcall copy (expand-file-name img))))
+            (rary-update-node (rary-node-id n) :image out))
+          (when (rary-image--own-text-p n)
+            (let ((text (rary-image--relink (or (rary-node-text n) "") (rary-node-format n)
+                                            old-dir (file-name-directory (expand-file-name file)) copy)))
+              (unless (equal text (rary-node-text n))
+                (rary-update-node (rary-node-id n) :text text)))))))))
+
 (defun rary-image--kill ()
   "Delete the temporary assets directory of the board.
 This is in `kill-buffer-hook'."
@@ -623,7 +769,8 @@ This is in `kill-buffer-hook'."
 (add-hook 'rary-context-menu-functions #'rary-image--context-menu)
 (add-hook 'rary-paste-functions #'rary-image--paste)
 (with-eval-after-load 'rary-file
-  (add-hook 'rary-file-before-write-functions #'rary-image--before-write))
+  (add-hook 'rary-file-before-write-functions #'rary-image--before-write)
+  (add-hook 'rary-file-before-write-functions #'rary-image--write-elsewhere 10))
 
 (provide 'rary-image)
 ;;; rary-image.el ends here

@@ -280,15 +280,59 @@ Return the group ID."
         (should (memq 'rary-group-select-members keys)))
       (should (eq (keymap-lookup rary-mode-map "G") #'rary-group)))))
 
-(ert-deftest rary-group-test-layout-skips-members ()
+(defun rary-group-test--offsets (ids)
+  "Return the places of the nodes IDS relative to the first one."
+  (let ((o (rary-group-test--xy (car ids))))
+    (mapcar (lambda (id) (cl-mapcar #'- (rary-group-test--xy id) o)) ids)))
+
+(defun rary-group-test--box (ids)
+  "Return the box (X0 Y0 X1 Y1) of the nodes IDS."
+  (let ((ns (mapcar #'rary-node ids)))
+    (list (apply #'min (mapcar #'rary-node-x ns)) (apply #'min (mapcar #'rary-node-y ns))
+          (apply #'max (mapcar (lambda (n) (+ (rary-node-x n) (rary-node-w n))) ns))
+          (apply #'max (mapcar (lambda (n) (+ (rary-node-y n) (rary-node-h n))) ns)))))
+
+(defun rary-group-test--overlap-p (a b)
+  "Return non-nil when the boxes A and B overlap."
+  (and (< (nth 0 a) (nth 2 b)) (< (nth 0 b) (nth 2 a))
+       (< (nth 1 a) (nth 3 b)) (< (nth 1 b) (nth 3 a))))
+
+(ert-deftest rary-group-test-layout-moves-blocks ()
   (rary-group-test--with-board
-    (rary-group-test--two)
-    (rary-add-node :id "d" :x 710 :y 510 :w 100 :h 50)
-    (rary-layout)
-    (should (equal (rary-group-test--xy "a") '(100 100)))
-    (should (equal (rary-group-test--xy "b") '(300 100)))
-    ;; The free cards moved apart.
-    (should-not (equal (rary-group-test--xy "d") '(710 510)))))
+    (rary-add-node :id "a" :x 100 :y 100 :w 100 :h 50)
+    (rary-add-node :id "b" :x 300 :y 100 :w 100 :h 50)
+    (rary-add-node :id "c" :x 700 :y 500 :w 100 :h 50)
+    (rary-add-node :id "e" :x 120 :y 300 :w 100 :h 50)
+    ;; A group in a group: it moves with the outer group.
+    (let* ((inner (rary-group '("e") "Inner"))
+           (g (rary-group (list "a" "b" inner) "Pair"))
+           (outer-members (list g "a" "b" inner "e"))
+           (before (rary-group-test--offsets outer-members))
+           s0)
+      (should (equal (rary-group-parent inner) g))
+      ;; Free cards on top of the group, and an edge from a member.
+      (rary-add-node :id "d" :x 150 :y 110 :w 100 :h 50)
+      (rary-add-node :id "f" :x 320 :y 320 :w 100 :h 50)
+      (rary-add-edge "a" "d")
+      (setq s0 (rary-group-test--state))
+      (rary-layout)
+      (should (equal (rary-group-test--offsets outer-members) before))
+      (let ((box (rary-group-test--box outer-members)))
+        (dolist (id '("c" "d" "f"))
+          (should-not (rary-group-test--overlap-p box (rary-group-test--box (list id))))))
+      ;; Integer places, and one undo step.
+      (dolist (id outer-members)
+        (should (integerp (rary-node-x (rary-node id)))))
+      (rary-undo)
+      (should (equal (rary-group-test--state) s0))
+      ;; A layout of some nodes: the block moves only when its frame is in them.
+      (let ((xy (rary-group-test--xy g)))
+        (rary-layout '("d" "f" "a"))
+        (should (equal (rary-group-test--xy g) xy))
+        (should (equal (rary-group-test--xy "a") '(100 100))))
+      (rary-layout (list g "d" "f"))
+      (should (equal (rary-group-test--offsets outer-members) before))
+      (should-not (equal (rary-group-test--xy "d") '(150 110))))))
 
 (ert-deftest rary-group-test-plain-frame-is-no-group ()
   (rary-group-test--with-board

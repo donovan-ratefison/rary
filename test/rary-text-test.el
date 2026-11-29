@@ -984,5 +984,50 @@ Other text.
         (kill-buffer src))
       (delete-directory dir t))))
 
+(ert-deftest rary-text-test-revert-keeps-the-heading ()
+  (let* ((rary-text-edit-display 'window)
+         (dir (make-temp-file "rary-text-test-" t))
+         (org (expand-file-name "notes.org" dir))
+         (text (lambda (ed) (with-current-buffer ed (buffer-string))))
+         src)
+    (write-region "* First\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nBody.\n** Child\nChild text.\n* Second\nOther.\n* Third\nLast.\n"
+                  nil org nil 'silent)
+    (unwind-protect
+        (rary-text-test--with-board
+          (setq src (find-file-noselect org))
+          (rary-text-add-ref-node "org-id" (with-current-buffer src (point-min-marker))
+                                  :id "h" :title "First")
+          (let ((ed (rary-text-edit "h"))
+                (entry (rary-text-edit-entry (with-current-buffer src
+                                               (save-excursion (goto-char (point-min))
+                                                               (re-search-forward "^\\* Second")
+                                                               (point-marker)))
+                                             'window)))
+            (should (equal (funcall text entry) "* Second\nOther.\n"))
+            ;; The subtree gets shorter on disk, and a new heading comes first.
+            (write-region "* Zero\n* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n* Second\nOther text.\n* Third\nLast.\n"
+                          nil org nil 'silent)
+            (with-current-buffer ed (revert-buffer t t))
+            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n"))
+            ;; An entry editor without an ID finds its heading line again.
+            (should (equal (funcall text entry) "* Second\nOther text.\n"))
+            (should (equal (with-current-buffer entry
+                             (marker-position rary-text--edit-entry))
+                           (with-current-buffer src (save-excursion (goto-char (point-min))
+                                                                    (re-search-forward "^\\* Second")
+                                                                    (line-beginning-position)))))
+            ;; A revert from the source buffer works too.
+            (write-region "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n** Kid\n* Second\nOther text.\n"
+                          nil org nil 'silent)
+            (with-current-buffer src (revert-buffer t t))
+            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n** Kid\n"))
+            (should (equal (funcall text entry) "* Second\nOther text.\n"))
+            (dolist (b (list ed entry))
+              (with-current-buffer b (rary-text-edit-abort)))))
+      (when (buffer-live-p src)
+        (with-current-buffer src (set-buffer-modified-p nil))
+        (kill-buffer src))
+      (delete-directory dir t))))
+
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

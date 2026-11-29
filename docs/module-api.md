@@ -79,7 +79,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
-| `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, PNG pixels), or nil when FILE cannot be read as an SVG or PNG image. It uses the image cache of `set-node-image`. |
+| `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, raster pixels), or nil when FILE cannot be read as an image (see `set-node-image` for the formats). It uses the image cache of `set-node-image`. |
 | `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
@@ -120,7 +120,8 @@ markup.
   never more than the text width. It keeps its proportions. It is centered,
   with corners of radius 4.
 - `alt` shows as a caption below the image, centered, in a smaller font.
-- FILE is an absolute file name of a PNG or SVG file. A file that cannot be
+- FILE is an absolute file name of an image file, in a format of
+  `set-node-image`. A file that cannot be
   read, and a `remote` element, show a placeholder box (64 world units high)
   with the file name or HOST and "Image not found", "Cannot read the image" or
   "Remote image". The module never reads a remote image.
@@ -197,8 +198,12 @@ no group and no extra surface.
 
 `(rary-core-set-node-image BOARD ID FILE TINT FLIP)`
 
-- `FILE`: the absolute path of a `.svg` or `.png` file, or nil to remove the
-  image. A file name that does not end with `.svg` is read as PNG. The SVG
+- `FILE`: the absolute path of an image file, or nil to remove the image. A
+  `.svg` file is read as SVG and a `.png` file as PNG. A file with another
+  extension (JPEG, GIF, WebP) is read with gdk-pixbuf, which the module
+  opens with `dlopen` (a GTK Emacs has it loaded): its loaders give the
+  formats, and a GIF gives its first frame. Without gdk-pixbuf, such a file
+  cannot be read. The SVG
   text, fonts and raster images in an SVG are not drawn.
 - `TINT`: a color or nil. With a color, the alpha of the image is filled with
   this color. With nil, the image keeps its colors.

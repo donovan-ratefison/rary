@@ -223,5 +223,44 @@ module functions of the bar go to `rary-actions-test--sent'."
     (rary-core-set-action-bar rary--board nil)
     (rary-core-set-action-bar-state rary--board "copy" 0.5)))
 
+(ert-deftest rary-actions-test-filter ()
+  (rary-actions-test--with-board
+    (rary-add-node :id "card" :format 'org :text "x")
+    (rary-add-node :id "img" :kind 'image)
+    (let* ((send (list :key 'send :icon "/tmp/send.svg" :tip "Send" :run #'ignore))
+           (tags (list :key 'tags :icon "/tmp/tags.svg" :tip "Tags" :run #'ignore))
+           (rary-node-actions-functions (list (lambda (_node) (list send tags))))
+           (rary-node-actions-filter-functions nil))
+      ;; Without a filter, the buttons of the functions are cut at 6.
+      (should (equal (rary-actions-test--keys "card") '(edit image copy duplicate color delete)))
+      ;; A filter drops Copy and Duplicate and puts Send and Tags after Edit.
+      (add-hook 'rary-node-actions-filter-functions
+                (lambda (node buttons)
+                  (if (eq (rary-node-kind node) 'image)
+                      buttons
+                    (let* ((key (lambda (b) (plist-get b :key)))
+                           (own (cl-remove-if (lambda (b) (memq (funcall key b) '(copy duplicate send tags)))
+                                              buttons)))
+                      (cons (car own) (append (cl-remove-if-not (lambda (b) (memq (funcall key b) '(send tags)))
+                                                                buttons)
+                                              (cdr own)))))))
+      (should (equal (rary-actions-test--keys "card") '(edit send tags image color delete)))
+      (should (equal (rary-actions-test--keys "img") '(view copy replace delete send tags)))
+      ;; A second filter runs on the result of the first, and the bar keeps 6 buttons.
+      (let ((constant (list send tags send tags send tags send)))
+        (add-hook 'rary-node-actions-filter-functions (lambda (_node _buttons) constant) 90)
+        (should (equal (length (rary-actions--buttons (rary-node "card"))) 6))
+        ;; The cut does not change the list of the filter.
+        (should (equal (length constant) 7)))
+      ;; A click runs the button of the filtered bar.
+      (let (ran)
+        (setq rary-node-actions-filter-functions
+              (list (lambda (_node buttons)
+                      (cons (list :key 'mine :icon "/tmp/m.svg" :tip "Mine" :run (lambda (id) (setq ran id)))
+                            buttons))))
+        (rary-actions-show "card")
+        (rary-actions--click "card" 'mine)
+        (should (equal ran "card"))))))
+
 (provide 'rary-actions-test)
 ;;; rary-actions-test.el ends here

@@ -420,5 +420,17 @@ the press event, `down-mouse-1' by default."
     (should (= (rary-node-h (rary-node "a")) 48))
     (should (cl-some (lambda (e) (equal (car e) '(line 0 100.0))) rary--guides))))
 
+(ert-deftest rary-motion-test-fit-target ()
+  (rary-motion-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 100)
+    ;; One small card: the zoom stops at MAX-ZOOM, and the view does not change.
+    (should (equal (rary-fit-target 0 1.25) '(-350.0 -270.0 1.25)))
+    (should (equal (rary-view) '(0.0 0.0 1.0)))
+    (should (equal (nth 2 (rary-fit-target)) 4.0))
+    (should (equal (rary-fit-target 40 nil [0 0 1000 800]) (rary--fit-target 40 nil [0 0 1000 800])))
+    (let ((rary-animate nil))
+      (rary-fit-view 1.5)
+      (should (equal (nth 2 (rary-view)) 1.5)))))
+
 (provide 'rary-motion-test)
 ;;; rary-motion-test.el ends here

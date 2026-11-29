@@ -17,7 +17,8 @@
 ;;   takes the node.
 ;; - A copy, a cut and a duplicate of a group take its members.
 ;; - A delete of a group asks whether its members go too.
-;; - `rary-layout' does not move the members of a group.
+;; - `rary-layout' moves a group and its members as one block: the
+;;   members keep their places in the group.
 ;; - A group frame stays below its members in the z-order.
 ;;
 ;; Each command is one undo step.  `rary-mode' loads this file.

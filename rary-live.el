@@ -82,8 +82,9 @@ BUFFER is the source buffer or nil.  ROWS are the last snapshot
 rows (propertized strings).  STATUS is `live', `running', `done',
 `failed', `closed' or `not-started'.  EXIT is the exit code of the
 last run.  RAN is non-nil when the node ran its command in this
-session."
-  buffer rows status exit ran)
+session.  LABEL is the state text of a client, or nil: see
+`rary-live-set-status'."
+  buffer rows status exit ran label)
 
 (defvar-local rary-live--states nil
   "Hash table from node ID to `rary-live--st', in a board buffer.")
@@ -437,6 +438,7 @@ The state comes first: the end of a long title is cut."
   (let* ((st (rary-live--state (rary-node-id node)))
          (buf (and st (rary-live--st-buffer st))))
     (concat (pcase (and st (rary-live--st-status st))
+              ((guard (and st (rary-live--st-label st))) (format "[%s] " (rary-live--st-label st)))
               ('running "[running] ")
               ('done "[exit 0] ")
               ('failed (format "[failed, exit %s] " (or (rary-live--st-exit st) "?")))
@@ -456,6 +458,22 @@ This is not a user change: no undo step, no `rary-change-functions'."
     (setf (rary-node-title node) (rary-live--title node))
     (rary--send #'rary-core-put-node (rary--node-vector node))
     (rary--schedule)))
+
+(defun rary-live-set-status (id status)
+  "Show STATUS in the title of live node ID of the current board.
+STATUS is a short string, for example \"running\" or \"failed, exit
+3\".  The title is then \"[STATUS] \" and the buffer name, in place of
+the state of rary.  STATUS nil shows the state of rary again.  The
+status is not saved in the board file."
+  (rary--check)
+  (unless (rary-live-node-p (rary-node id))
+    (error "Not a live node: %s" id))
+  (cl-check-type status (or null string))
+  (unless (rary-live--state id)
+    (rary-live--attach id))
+  (setf (rary-live--st-label (rary-live--state id))
+        (and status (not (string-empty-p status)) status))
+  (rary-live--refresh id))
 
 (defun rary-live--in-view-p (node)
   "Return non-nil when NODE is in the visible view of the board."

@@ -227,7 +227,8 @@
     ;; The timer runs and does not fail without a graphic window.
     (accept-process-output nil 0.05)
     (should-not rary--timer)
-    (should-not rary--dirty)
+    ;; No window shows the board: it stays dirty until a window shows it.
+    (should rary--dirty)
     (should (equal (rary-theme) rary--default-theme))))
 
 (defun rary-test--state ()
@@ -1725,6 +1726,23 @@ In BODY, `calls' is the list of the module calls, the last one first."
   (should-not (rary-core-key-tracking-start))
   (should-not (rary-core-keys-down))
   (rary-core-key-tracking-stop))
+
+(ert-deftest rary-test-hidden-board-draws-when-shown ()
+  (let ((buf (rary-board-create "*rary-test*"))
+        (old (window-buffer)))
+    (unwind-protect
+        (with-current-buffer buf
+          ;; A change while no window shows the board, as a theme change.
+          (rary-add-node :id "a")
+          (rary-redraw)
+          (should rary--dirty)
+          (should (memq #'rary--shown window-buffer-change-functions))
+          (switch-to-buffer buf)
+          ;; Batch runs no window change functions: run the hook of the board.
+          (run-hook-with-args 'window-buffer-change-functions (selected-window))
+          (should-not rary--dirty))
+      (switch-to-buffer old)
+      (kill-buffer buf))))
 
 (provide 'rary-test)
 ;;; rary-test.el ends here

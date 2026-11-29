@@ -84,7 +84,7 @@ const RASTER_PIXELS_MAX: i64 = 16 << 20;
 const FILES_MAX: usize = 128;
 const FILE_PIXELS_MAX: i64 = 32 << 20;
 
-/// The image of the file at PATH (`.svg`, else PNG), or None when it cannot be read or parsed.
+/// The image of the file at PATH (`.svg`, `.png`, else a format of gdk-pixbuf), or None when it cannot be read or parsed.
 /// The cache gives the same image to two calls, and reads the file again when its
 /// modification time changes.
 pub fn load(path: &Path) -> Option<Rc<Image>> {
@@ -125,6 +125,11 @@ fn parse(path: &Path) -> Option<(Data, f64, f64)> {
         let tree = usvg::Tree::from_data(&std::fs::read(path).ok()?, &usvg::Options::default()).ok()?;
         let size = tree.size();
         Some((Data::Svg(tree), size.width() as f64, size.height() as f64))
+    } else if path.extension().is_some_and(|e| !e.eq_ignore_ascii_case("png")) {
+        // JPEG, GIF and the other formats of gdk-pixbuf: the surface is used as a PNG.
+        let s = crate::pixbuf::load(path)?;
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        Some((Data::Png(s), w, h))
     } else {
         let s = ImageSurface::create_from_png(&mut std::fs::File::open(path).ok()?).ok()?;
         let (w, h) = (s.width() as f64, s.height() as f64);

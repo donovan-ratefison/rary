@@ -249,7 +249,8 @@ title."
     (while (string-match rary-text--inline-re s start)
       (let ((beg (match-beginning 0))
             (end (match-end 0))
-            (target (match-string 1 s))
+            (target (let ((target (match-string 1 s)))
+                      (if (and target (eq rary-text--syntax 'org)) (org-link-unescape target) target)))
             (text (match-string 2 s))
             (url (match-string 3 s))
             (marker (match-string 4 s))
@@ -514,7 +515,8 @@ Groups: 1 indentation, 2 bullet, 3 checkbox state, 4 text."
 
 (defconst rary-text--syntaxes
   `((org
-     :inline ,(concat "\\[\\[\\(?1:[^][]+\\)\\]\\(?:\\[\\(?2:[^]]+\\)\\]\\)?\\]"
+     ;; The link target can have the escapes of `org-link-escape'.
+     :inline ,(concat "\\[\\[\\(?1:\\(?:[^][\\]\\|\\\\\\(?:\\\\\\\\\\)*[][]\\|\\\\+[^][]\\)+\\)\\]\\(?:\\[\\(?2:[^]]+\\)\\]\\)?\\]"
                       "\\|" rary-text--url
                       "\\|" rary-text--pre "\\(?4:[*/_+~=]\\)" rary-text--body rary-text--post)
      :markers (("*" "<b>" "</b>") ("/" "<i>" "</i>") ("_" "<u>" "</u>") ("+" "<s>" "</s>")
@@ -1261,6 +1263,87 @@ the permanent local variables of the editor tell what to set again."
     (visual-line-mode (if rary-text--edit-wrap 1 -1))))
 
 (add-hook 'after-change-major-mode-hook #'rary-text--edit-restore)
+
+;; A revert replaces the text of the base buffer, and the narrowing of an
+;; editor follows the replaced text: it can move to another heading.
+(defvar-local rary-text--edit-heading nil
+  "In a heading editor, during a revert: (ID LINE START) of its heading.
+ID is the Org ID of the heading or nil, LINE the heading line, START its
+position.")
+(put 'rary-text--edit-heading 'permanent-local t)
+
+(defun rary-text--heading-editors ()
+  "Return the narrowed heading editors of the base of the current buffer."
+  (let ((base (or (buffer-base-buffer) (current-buffer))))
+    (cl-remove-if-not (lambda (b) (and (eq (buffer-base-buffer b) base)
+                                       (buffer-local-value 'rary-text--edit-title b)
+                                       (with-current-buffer b (buffer-narrowed-p))))
+                      (buffer-list))))
+
+(defun rary-text--before-revert ()
+  "Record the heading of each heading editor of the current buffer.
+This is in `before-revert-hook'."
+  (dolist (ed (rary-text--heading-editors))
+    (with-current-buffer ed
+      (save-excursion
+        (goto-char (point-min))
+        (let ((line (buffer-substring-no-properties (point) (line-end-position))))
+          (setq rary-text--edit-heading
+                (list (and (re-search-forward "^[ \t]*:ID:[ \t]+\\(\\S-+\\)[ \t]*$"
+                                              (save-excursion
+                                                (forward-line 1)
+                                                (if (re-search-forward "^\\*+ " nil t)
+                                                    (match-beginning 0)
+                                                  (point-max)))
+                                              t)
+                           (match-string-no-properties 1))
+                      line
+                      (point-min))))))))
+
+(defun rary-text--after-revert ()
+  "Narrow each heading editor of the current buffer to its heading again.
+Find the heading by its Org ID, else by its heading line, the nearest
+one to the old place.  This is in `after-revert-hook'."
+  (let ((base (or (buffer-base-buffer) (current-buffer))))
+    (dolist (ed (rary-text--heading-editors))
+      (pcase-let ((`(,id ,line ,old) (buffer-local-value 'rary-text--edit-heading ed)))
+        (with-current-buffer ed
+          (setq rary-text--edit-heading nil))
+        (when-let* ((line)
+                    (bounds
+                     (with-current-buffer base
+                       (save-excursion
+                         (save-restriction
+                           (widen)
+                           (when-let* ((start
+                                        (or (and id (progn (goto-char (point-min))
+                                                           (nth 2 (rary-text--subtree id))))
+                                            (let* ((re (concat "^" (regexp-quote line) "$"))
+                                                   (after (progn (goto-char (min old (point-max)))
+                                                                 (and (re-search-forward re nil t)
+                                                                      (match-beginning 0))))
+                                                   (before (progn (goto-char (min old (point-max)))
+                                                                  (end-of-line)
+                                                                  (and (re-search-backward re nil t)
+                                                                       (point)))))
+                                              (if (and after before)
+                                                  (if (< (- after old) (- old before)) after before)
+                                                (or after before))))))
+                             (goto-char start)
+                             (let ((level (and (looking-at "\\*+") (- (match-end 0) (match-beginning 0)))))
+                               (forward-line 1)
+                               (cons start (if (and level (re-search-forward
+                                                           (format "^\\*\\{1,%d\\} " level) nil t))
+                                               (match-beginning 0)
+                                             (point-max))))))))))
+          (with-current-buffer ed
+            (widen)
+            (narrow-to-region (car bounds) (cdr bounds))
+            (when (markerp rary-text--edit-entry)
+              (set-marker rary-text--edit-entry (car bounds)))))))))
+
+(add-hook 'before-revert-hook #'rary-text--before-revert)
+(add-hook 'after-revert-hook #'rary-text--after-revert)
 
 (defun rary-text--edit-keep-wrap ()
   "Record the wrap of the editor before a major mode change kills it.

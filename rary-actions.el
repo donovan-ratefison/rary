@@ -15,7 +15,8 @@
 ;;
 ;; The buttons depend on the node: a text card, an image node, a live
 ;; node or a node with a source.  `rary-node-actions-functions' adds
-;; buttons.  The module draws the bar with the look of the toolbar
+;; buttons, and `rary-node-actions-filter-functions' drops or reorders
+;; them.  The module draws the bar with the look of the toolbar
 ;; (`rary-core-set-action-bar').  `rary-mode' loads this file.
 
 ;;; Code:
@@ -52,7 +53,25 @@ Each button is a plist with the keys :key (a symbol), :icon (the
 absolute name of an SVG or PNG file, drawn in the text color), :tip
 \(a string) and :run (a function called with the node ID).  The
 buttons of the functions come after the buttons of rary.  A bar has
-6 buttons at most.  The functions run in the board buffer.")
+6 buttons at most: see `rary-node-actions-filter-functions' to drop or
+reorder buttons.  The functions run in the board buffer.")
+
+(defvar rary-node-actions-filter-functions nil
+  "Functions called with a node and its buttons that return the final buttons.
+Each function gets NODE and BUTTONS, the list of the buttons of rary
+and of `rary-node-actions-functions', and returns a new list: it can
+drop, reorder or add buttons.  The functions run one after the other,
+in the board buffer.  The bar shows the first 6 buttons of the result.
+The keys of the buttons of rary are `edit', `image', `copy',
+`duplicate', `color' and `delete' on a card, `edit', `source', `copy',
+`color' and `delete' on a node with a source, `view', `copy', `replace'
+and `delete' on an image node, and `focus', `restart' and `delete' on
+a live node.  For example, this drops Duplicate from all bars:
+
+  (add-hook \='rary-node-actions-filter-functions
+            (lambda (_node buttons)
+              (seq-remove (lambda (b) (eq (plist-get b :key) \='duplicate))
+                          buttons)))")
 
 (defconst rary-actions--icons
   (expand-file-name "icons" (file-name-directory (or load-file-name buffer-file-name "")))
@@ -104,7 +123,9 @@ buttons of the functions come after the buttons of rary.  A bar has
   (run-hook-with-args 'rary-node-activate-functions id))
 
 (defun rary-actions--buttons (node)
-  "Return the buttons of the action bar of NODE, at most `rary-actions--max'."
+  "Return the buttons of the action bar of NODE, at most `rary-actions--max'.
+The buttons of rary and of `rary-node-actions-functions' go through
+`rary-node-actions-filter-functions'."
   (let* ((copy (rary-actions--button 'copy "Copy (M-w)" (rary-actions--on-selection #'rary-copy)))
          (delete (rary-actions--button 'delete "Delete (DEL)"
                                        (rary-actions--on-selection #'rary-delete-selection)))
@@ -149,7 +170,10 @@ buttons of the functions come after the buttons of rary.  A bar has
                  (run-hook-wrapped 'rary-node-actions-functions
                                    (lambda (fn) (setq out (append out (funcall fn node))) nil))
                  out)))
-    (ntake rary-actions--max (append own more))))
+    (let ((all (append own more)))
+      (run-hook-wrapped 'rary-node-actions-filter-functions
+                        (lambda (fn) (setq all (funcall fn node all)) nil))
+      (take rary-actions--max all))))
 
 ;;; Show and hide
 

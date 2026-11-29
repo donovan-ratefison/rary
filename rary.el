@@ -271,7 +271,7 @@ no margin.  The pointer, the selection, the keyboard navigation, the
 layout and the minimap skip it.
 COLOR is an integer #xRRGGBB or nil for the theme: the text color of a
 `caption'.  IMAGE is the
-absolute file name of an SVG or PNG file, or nil.  Only a node of kind
+absolute file name of an SVG, PNG, JPEG or GIF file, or nil.  Only a node of kind
 `image' draws its image, with its title below it.  TINT is a color or
 nil: with a color, the image is filled with it.  FLIP non-nil draws a
 horizontal mirror of the image.  FRAMES is a list of image files,
@@ -416,7 +416,7 @@ fast: they run at each pointer move.")
 Each function returns the nodes that go with the nodes IDS, for
 example the members of a group.  A node drag and `rary-nudge' move
 these nodes too, a copy of the selection takes them too, and
-`rary-layout' does not move the nodes that go with a frame.")
+`rary-layout' moves a frame and the nodes that go with it as one block.")
 
 (defvar rary-paste-functions nil
   "Functions called after a paste with an alist (OLD-ID . NEW-ID).
@@ -1949,12 +1949,25 @@ nodes.  Without nodes, return the world origin at zoom 1."
             (s (* zoom rary--scale)))
        (list (- (+ x (/ bw 2.0)) (/ w 2.0 s)) (- (+ y (/ bh 2.0)) (/ h 2.0 s)) zoom)))))
 
-(defun rary-fit-view ()
+(defun rary-fit-target (&optional margin max-zoom bounds)
+  "Return the view (X Y ZOOM) that shows all nodes of the board.
+MARGIN is in canvas pixels (default 40).  MAX-ZOOM caps the zoom
+\(default 4.0).  BOUNDS is a world box [X Y W H] to show in place of
+all nodes.  Without nodes, return the world origin at zoom 1.  The
+view does not change: give the value to `rary-set-view' or to
+`rary-animate-view', for example
+\(apply #\='rary-set-view (rary-fit-target nil 1.25)).  The canvas has
+the size of the window after its first display."
+  (rary--check)
+  (rary--fit-target margin max-zoom bounds))
+
+(defun rary-fit-view (&optional max-zoom)
   "Show all nodes with a margin of 40 pixels, with a short animation.
-Without nodes, show the world origin at zoom 1."
+MAX-ZOOM caps the zoom (default 4.0).  Without nodes, show the world
+origin at zoom 1."
   (interactive)
   (rary--check)
-  (apply #'rary-animate-view (rary--fit-target)))
+  (apply #'rary-animate-view (rary--fit-target nil max-zoom)))
 
 (defun rary-zoom-to-selection ()
   "Move the view to show the selected nodes with a margin.
@@ -2042,13 +2055,15 @@ edges is 6 pixels."
 (defun rary-redraw ()
   "Draw the board now and cancel the pending redraw.
 Return the module draw time in milliseconds, or nil when no graphic
-window shows the board."
+window shows the board.  When no window shows the board, the board
+stays dirty: `rary--shown' draws it when a window shows it again."
   (rary--check)
   (when rary--timer
     (cancel-timer rary--timer)
     (setq rary--timer nil))
-  (setq rary--dirty nil)
   (let ((win (get-buffer-window nil t)))
+    (when win
+      (setq rary--dirty nil))
     (when (and win (display-graphic-p (window-frame win)))
       (prog1 (rary-core-render rary--board rary--canvas (rary--width) (rary--height)
                                rary--view-x rary--view-y (* rary--zoom rary--scale))
@@ -2218,8 +2233,14 @@ A mouse movement does not stop them."
 
 (defun rary--shown (window)
   "Start the clock of the board in WINDOW when it needs it.
-This is in `window-buffer-change-functions'."
+Draw the board when it changed while no window showed it, for example
+at a theme change.  This is in `window-buffer-change-functions'."
   (with-current-buffer (window-buffer window)
+    (when rary--board
+      ;; The size first: a canvas of a new size draws once.
+      (rary--fit window)
+      (when rary--dirty
+        (rary-redraw)))
     (rary--clock)))
 
 (defun rary-animate-view (x y zoom &optional seconds ease)
@@ -2298,8 +2319,10 @@ When no function shows them, fade them in quickly."
 (defun rary--layout-nodes (node-ids)
   "Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
 All nodes except frames, captions and the nodes that go with a frame
-\(see `rary-members-functions') take part.  FREE is non-nil for a node that
-moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
+\(see `rary-members-functions') take part.  A frame with members takes
+part as one block (see `rary--layout-blocks-of').  FREE is non-nil for
+a node that moves: a node of NODE-IDS (for a block: its frame), or
+every node when NODE-IDS is nil."
   (let ((moving (make-hash-table :test #'equal :size (length node-ids)))
         (members (make-hash-table :test #'equal)))
     (dolist (id node-ids)
@@ -2309,10 +2332,68 @@ moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
                                                when (eq (rary-node-kind n) 'frame)
                                                collect (rary-node-id n))))
         (puthash id t members)))
-    (cl-loop for n in (rary-nodes)
-             unless (or (memq (rary-node-kind n) '(frame caption))
-                        (gethash (rary-node-id n) members))
-             collect (cons n (or (null node-ids) (gethash (rary-node-id n) moving))))))
+    (nconc
+     (cl-loop for n in (rary-nodes)
+              unless (or (memq (rary-node-kind n) '(frame caption))
+                         (gethash (rary-node-id n) members))
+              collect (cons n (or (null node-ids) (gethash (rary-node-id n) moving))))
+     (mapcar (lambda (b) (cons b (or (null node-ids) (gethash (car (car (plist-get (rary-node-data b) :rary-block)))
+                                                              moving))))
+             (rary--layout-blocks-of)))))
+
+(defun rary--layout-blocks-of ()
+  "Return the blocks of a layout: one node for each frame with members.
+A frame with members (see `rary-members-functions'), for example a
+group, and its members move as one block.  The node of a block has the
+box of the frame and its members, an ID that no node has, and in its
+data, :rary-block, the list (ID X Y) of the frame and of its members.
+A frame in another frame is a member of that block."
+  (when rary-members-functions
+    ;; ponytail: one `rary--with-members' call for each frame, O(frames x nodes).
+    (let* ((frames (cl-loop for n in (rary-nodes) when (eq (rary-node-kind n) 'frame)
+                            collect (rary-node-id n)))
+           (of (mapcar (lambda (f) (cons f (remove f (rary--with-members (list f))))) frames))
+           (inner (make-hash-table :test #'equal)))
+      (dolist (f of)
+        (dolist (id (cdr f))
+          (puthash id t inner)))
+      (cl-loop for (f . ids) in of
+               when (and ids (not (gethash f inner)))
+               collect (let* ((nodes (delq nil (mapcar #'rary-node (cons f ids))))
+                              (x0 (apply #'min (mapcar #'rary-node-x nodes)))
+                              (y0 (apply #'min (mapcar #'rary-node-y nodes))))
+                         (make-rary-node
+                          :id (concat "\0block:" f) :kind 'card :x x0 :y y0
+                          :w (- (apply #'max (mapcar (lambda (n) (+ (rary-node-x n) (rary-node-w n))) nodes)) x0)
+                          :h (- (apply #'max (mapcar (lambda (n) (+ (rary-node-y n) (rary-node-h n))) nodes)) y0)
+                          :data (list :rary-block
+                                      (mapcar (lambda (n) (list (rary-node-id n) (rary-node-x n) (rary-node-y n)))
+                                              nodes))))))))
+
+(defun rary--layout-move-blocks (items free corner &optional final)
+  "Move the frames and the members of the free blocks of a layout.
+ITEMS and FREE are the vectors of `rary-layout'.  CORNER is a function
+of an item index that returns the new top left corner (X . Y) of its
+box.  Each node of a block moves by the motion of the box of the block.
+With FINAL, move with `rary-move-node' to integer places, without undo
+entries.  Else move the nodes as a layout frame does."
+  (dotimes (i (length items))
+    (when-let* (((aref free i))
+                (b (car (aref items i)))
+                (nodes (plist-get (rary-node-data b) :rary-block)))
+      (pcase-let ((`(,x . ,y) (funcall corner i)))
+        (pcase-dolist (`(,id ,x0 ,y0) nodes)
+          (when-let* ((node (gethash id rary--nodes)))
+            (let ((nx (+ x0 (- x (rary-node-x b))))
+                  (ny (+ y0 (- y (rary-node-y b)))))
+              (if final
+                  (let ((rary-inhibit-undo t))
+                    (rary-move-node id (round nx) (round ny)))
+                (setf (rary-node-x node) nx
+                      (rary-node-y node) ny)
+                (unless rary--bulk
+                  (rary-core-move-node rary--board id nx ny))
+                (rary--changed 'update 'node id)))))))))
 
 (defun rary--separate (cx cy hw hh free gap)
   "Push apart the overlapping boxes of a layout until no two overlap.
@@ -2384,7 +2465,9 @@ around its cell.  A box that moves goes to its new cell at once."
   "Place the nodes with a force-directed layout and animate the motion.
 NODE-IDS are the nodes that move.  Without NODE-IDS (interactively:
 when less than two nodes are selected), all nodes move.  The other
-nodes stay in place.  Frames do not take part.
+nodes stay in place.  A frame with members (a group) and its members
+move as one block: they keep their places in the block.  The block
+moves when its frame is in NODE-IDS.  Other frames do not take part.
 
 The nodes push each other away, with their sizes, an edge pulls its
 two nodes together and a light gravity pulls the nodes to the center
@@ -2483,7 +2566,12 @@ board, move the nodes to their end place at once."
                        (rary-node-y node) y)
                  (unless (or pos rary--bulk)
                    (rary-core-move-node rary--board id x y))
-                 (rary--changed 'update 'node id)))))
+                 (rary--changed 'update 'node id))))
+           (rary--layout-move-blocks
+            items free (lambda (i) (if pos
+                                       (cons (aref pos (* 2 i)) (aref pos (1+ (* 2 i))))
+                                     (cons (/ (- (aref px i) (aref pw i)) 256.0)
+                                           (/ (- (aref py i) (aref ph i)) 256.0))))))
          (finish (&optional end)
            ;; With END, push apart the boxes that overlap.  Then integer
            ;; positions, and one undo step from START.  The module runs
@@ -2502,10 +2590,19 @@ board, move the nodes to their end place at once."
                (when (and (aref free i) (gethash (aref ids i) rary--nodes))
                  (rary-move-node (aref ids i) (round (- (aref cx i) (aref hw i)))
                                  (round (- (aref cy i) (aref hh i)))))))
+           (rary--layout-move-blocks
+            items free (lambda (i) (cons (round (- (aref cx i) (aref hw i)))
+                                         (round (- (aref cy i) (aref hh i)))))
+            t)
            (rary-undo-group
              (pcase-dolist (`(,id ,x ,y) start)
                (when (gethash id rary--nodes)
-                 (rary--record (list #'rary-move-node id x y) id))))
+                 (rary--record (list #'rary-move-node id x y) id)))
+             (dotimes (i n)
+               (when (aref free i)
+                 (pcase-dolist (`(,id ,x ,y) (plist-get (rary-node-data (car (aref items i))) :rary-block))
+                   (when (gethash id rary--nodes)
+                     (rary--record (list #'rary-move-node id x y) id))))))
            nil)
          (forces (alpha)
            ;; C: the repulsion; A, G: the spring and the gravity, times 2^20.

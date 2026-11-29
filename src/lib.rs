@@ -4,6 +4,7 @@ pub mod image;
 pub mod inline;
 pub mod keys;
 pub mod layout;
+pub mod pixbuf;
 pub mod render;
 pub mod stroke;
 pub mod tone;

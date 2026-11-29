@@ -15,6 +15,8 @@
 (require 'image-converter)
 (require 'url-util)
 
+(declare-function rary-core-image-size "rary-core" (file))
+
 (defconst rary-image-test--png
   (base64-decode-string
    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEklEQVR4nGNQSLjwHxkzoAsAAC31EnmXAbOhAAAAAElFTkSuQmCC")
@@ -264,6 +266,142 @@ TARGETS is the vector of targets and VALUES an alist (TYPE . VALUE)."
             (should (lookup-key menu [rary-image-view]))
             (should (lookup-key menu [rary-image-replace]))))
         (should (eq (keymap-lookup rary-mode-map "<remap> <yank>") #'rary-image-yank))))))
+
+(defconst rary-image-test--images
+  (expand-file-name "images" (file-name-directory (or load-file-name buffer-file-name)))
+  "Directory of the test images.")
+
+(ert-deftest rary-image-test-assets-directory ()
+  (rary-image-test--with-dir
+    (let ((png (rary-image-test--png-file dir "in.png"))
+          (assets (expand-file-name "store/" dir)))
+      (rary-image-test--with-board
+        (setq-local rary-image-assets-directory assets)
+        (should (equal (rary-image-directory) assets))
+        (let ((id (rary-insert-image png 0 0)))
+          (should (equal (rary-node-image (rary-node id)) (expand-file-name "in.png" assets))))
+        ;; A file in the directory is the board's own: no new copy.
+        (let ((id (rary-insert-image (expand-file-name "in.png" assets) 0 0)))
+          (should (equal (rary-node-image (rary-node id)) (expand-file-name "in.png" assets))))
+        (should-not rary-image--temp))
+      ;; The kill of the board keeps the directory and its files.
+      (should (file-exists-p (expand-file-name "in.png" assets))))))
+
+(ert-deftest rary-image-test-clean-assets ()
+  (rary-image-test--with-dir
+    (let* ((board (expand-file-name "plan.rary" dir))
+           (assets (concat board ".assets/"))
+           (buf (find-file-noselect board))
+           (delete-by-moving-to-trash nil))
+      (unwind-protect
+          (with-current-buffer buf
+            (make-directory assets)
+            (dolist (name '("node.png" "org.png" "md.png" "gone.png" "free.png" "sub/deep.png"))
+              (make-directory (file-name-directory (expand-file-name name assets)) t)
+              (rary-image-test--png-file assets name))
+            (let ((rary-inhibit-undo t))
+              (rary-add-node :id "i" :kind 'image :image (expand-file-name "node.png" assets))
+              (rary-add-node :id "o" :format 'org :text "[[file:plan.rary.assets/org.png]]")
+              (rary-add-node :id "m" :format 'markdown :text "![a](plan.rary.assets/md.png)")
+              (rary-add-node :id "g" :kind 'image :image (expand-file-name "gone.png" assets)))
+            ;; A deleted node: its undo step still names its image.
+            (rary-select '("g"))
+            (rary-delete-selection)
+            (should (equal (rary-image-unused-assets)
+                           (list (expand-file-name "free.png" assets) (expand-file-name "sub/deep.png" assets))))
+            ;; Another open board with the same directory counts.
+            (let ((other (rary-board-create "*rary-image-test-other*")))
+              (unwind-protect
+                  (progn
+                    (with-current-buffer other
+                      (setq-local rary-image-assets-directory assets)
+                      (rary-add-node :id "x" :kind 'image :image (expand-file-name "free.png" assets)))
+                    (should (equal (rary-image-unused-assets) (list (expand-file-name "sub/deep.png" assets)))))
+                (kill-buffer other)))
+            (rary--reset-undo)
+            ;; Interactive: a refused confirmation deletes nothing.
+            (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+              (should-not (rary-clean-assets t)))
+            (should (file-exists-p (expand-file-name "gone.png" assets)))
+            (let (asked)
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (prompt)
+                           (setq asked (list prompt (with-current-buffer "*rary unused assets*" (buffer-string))))
+                           t)))
+                (should (equal (rary-clean-assets t)
+                               (mapcar (lambda (n) (expand-file-name n assets)) '("free.png" "gone.png" "sub/deep.png")))))
+              (should (equal (car asked) "Delete these 3 files? "))
+              (should (string-search "  sub/deep.png\n" (cadr asked))))
+            (should-not (get-buffer "*rary unused assets*"))
+            (dolist (name '("node.png" "org.png" "md.png"))
+              (should (file-exists-p (expand-file-name name assets))))
+            (dolist (name '("free.png" "gone.png" "sub/deep.png"))
+              (should-not (file-exists-p (expand-file-name name assets))))
+            ;; Nothing to delete: no question.
+            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) (error "Asked"))))
+              (should-not (rary-clean-assets t)))
+            (set-buffer-modified-p nil))
+        (kill-buffer buf)))))
+
+(ert-deftest rary-image-test-write-file-elsewhere ()
+  (rary-image-test--with-dir
+    (let* ((a (expand-file-name "a/plan.rary" dir))
+           (b (expand-file-name "b/sub/copy.rary" dir))
+           (side (progn (make-directory (expand-file-name "a" dir))
+                        (make-directory (expand-file-name "b/sub" dir) t)
+                        (rary-image-test--png-file (expand-file-name "a" dir) "side.png")))
+           (buf (find-file-noselect a)))
+      (unwind-protect
+          (with-current-buffer buf
+            (let ((img (rary-insert-image (rary-image-test--png-file dir "p[1].png") 0 0)))
+              (should (equal (rary-node-image (rary-node img)) (concat a ".assets/p[1].png")))
+              (rary-add-node :id "o" :format 'org
+                             :text "[[file:plan.rary.assets/p\\[1\\].png]] and [[file:side.png]]")
+              (rary-add-node :id "m" :format 'markdown :text "![x](plan.rary.assets/p%5B1%5D.png)")
+              (save-buffer)
+              (write-file b)
+              ;; The image went to the new assets directory; the old file stays.
+              (should (file-exists-p (concat b ".assets/p[1].png")))
+              (should (file-exists-p (concat a ".assets/p[1].png")))
+              (should (equal (rary-node-image (rary-node img)) (concat b ".assets/p[1].png")))
+              (should (equal (rary-node-text (rary-node "o"))
+                             (format "[[file:copy.rary.assets/p\\[1\\].png]] and [[file:%s]]"
+                                     (abbreviate-file-name side))))
+              (should (equal (rary-node-text (rary-node "m")) "![x](copy.rary.assets/p%5B1%5D.png)"))
+              (should (string-search "\"image\":\"copy.rary.assets/p[1].png\""
+                                     (with-temp-buffer (insert-file-contents b) (buffer-string))))
+              ;; The new links show the images.
+              (let ((default-directory (file-name-directory b)))
+                (should (equal (mapcar (lambda (e) (cdr (assq 'src e)))
+                                       (rary-inline-test--images-of
+                                        (rary-text-org-to-markup (rary-node-text (rary-node "o")))))
+                               (list (concat b ".assets/p[1].png") side))))
+              ;; A plain save changes nothing more.
+              (let ((files (directory-files (concat b ".assets/"))))
+                (rary-add-node :id "n")
+                (save-buffer)
+                (should (equal (directory-files (concat b ".assets/")) files)))
+              (set-buffer-modified-p nil)))
+        (kill-buffer buf)))))
+
+(defun rary-inline-test--images-of (markup)
+  "Return the <img/> elements of MARKUP as attribute alists."
+  (let ((pos 0) out)
+    (while (string-match "<img\\([^>]*\\)/>" markup pos)
+      (let ((attrs (match-string 1 markup)) (p 0) alist)
+        (setq pos (match-end 0))
+        (while (string-match " \\([a-z]+\\)=\"\\([^\"]*\\)\"" attrs p)
+          (push (cons (intern (match-string 1 attrs)) (match-string 2 attrs)) alist)
+          (setq p (match-end 0)))
+        (push (nreverse alist) out)))
+    (nreverse out)))
+
+(ert-deftest rary-image-test-module-reads-jpeg-and-gif ()
+  (should (equal (rary-core-image-size (expand-file-name "green.jpg" rary-image-test--images)) [4.0 2.0]))
+  (should (equal (rary-core-image-size (expand-file-name "two-frames.gif" rary-image-test--images)) [2.0 1.0]))
+  (rary-image-test--with-dir
+    (write-region "not an image" nil (expand-file-name "bad.jpg" dir) nil 'silent)
+    (should-not (rary-core-image-size (expand-file-name "bad.jpg" dir)))))
 
 (provide 'rary-image-test)
 ;;; rary-image-test.el ends here
