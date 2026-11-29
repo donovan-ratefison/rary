@@ -45,6 +45,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
   with a pulse (see `rary-core-set-flow-style`). `"step"` is an arrow on a
   rounded orthogonal path (see "Drawing").
 - An edge with an unknown node ID is kept but not drawn.
+- The color of an edge is not in the vector: see `rary-core-set-edge-color`.
 
 | Function | Effect |
 |---|---|
@@ -83,6 +84,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-edge-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of edge ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-focus BOARD DIM NODE-IDS EDGE-IDS)` | Fade the nodes and edges that are not in the vectors NODE-IDS and EDGE-IDS toward the background by DIM (0.0 to 1.0). 0.0 turns the focus off. See "Effects" below. |
 | `(rary-core-set-node-highlight BOARD ID START END)` | Highlight the body characters START to END (0-based, END not included, the index space of `rary-core-text-index-at`) of node ID: their background gets 14 % of their text color (the selection color when the markup gives no color). For a link under the pointer. START nil removes the highlight. The node text is laid out again. |
+| `(rary-core-set-pattern BOARD PATTERN)` | Set the background pattern: `"dots"` (default), `"grid"` (thin lines on the two axes), `"cross"` (small plus marks), `"lines"` (horizontal lines) or `"none"`. Another PATTERN is an error. See "Look". |
+| `(rary-core-set-edge-color BOARD ID COLOR)` | Set the color of edge ID, or nil for the theme edge color. `put-edge` keeps it, `remove-edge` removes it, `set-edges` sets all edges back to nil. An unknown ID is an error. See "Look". |
 | `(rary-core-crossfade-start BOARD CANVAS)` | Keep a copy of the pixels of the canvas image CANVAS: the last frame. The next renders paint the copy over the new frame with the opacity of `rary-core-set-crossfade`, 1.0 at the start. A copy of another size than the canvas does not draw. |
 | `(rary-core-set-crossfade BOARD ALPHA)` | Set the opacity of the crossfade copy, 0.0 to 1.0. 0.0 drops the copy. |
 
@@ -378,18 +381,41 @@ Look (all colors come from the theme, so light and dark themes both work):
   dots are closer than 12 logical pixels, the spacing doubles; between two
   spacings, the dots of the finer spacing fade. Under a zoom of 0.6 the dots
   fade, down to half their opacity at a zoom of 0.25 and less.
+- Background pattern (`rary-core-set-pattern`): the other patterns use the
+  same points, spacing and fades as the dots. `"cross"`: a plus mark at each
+  point, with arms of 3 logical pixels and a line of 1 logical pixel (whole
+  screen pixels), at 0.7 of the dot opacity. `"grid"`: a vertical and a
+  horizontal line of 1 logical pixel through the points; `"lines"`: the
+  horizontal lines only. A line is opaque, the background mixed toward the
+  dot color by half the dot opacity, so a crossing has the color of one
+  line. `"none"`: the plain background. A backdrop hides all patterns. The
+  pattern costs at most about 0.4 ms for a full HD frame (one strip of rows
+  for each row of marks or each band of vertical lines, then copies of it).
 - Dark theme: a theme is dark when the relative luminance of its background
   is under 0.2. In a dark theme, a `"card"` with a COLOR lighter than the
-  node fill shows the same hue with 0.55 times its HSL saturation and an HSL
+  node fill shows the same hue with 0.42 times its HSL saturation and an HSL
   lightness 0.13 above the lightness of the node fill (at most 0.45). The
   minimap uses the same tone. `rary-core-set-exact-colors` turns it off.
+- Edge colors (`rary-core-set-edge-color`): an edge with a color draws its
+  stroke, its arrow head, the dashes of a `"flow"` edge and its pulse in a
+  tone of that color: the color itself when its contrast (WCAG ratio) with
+  the background is 3 or more (and 6.5 or less in a dark theme) and it is on
+  the side of the background away from it (darker on a light board, lighter
+  on a dark board), else the same hue with at most 0.7 of HSL saturation at
+  the lightness that gives a contrast of 3 (or 6.5). So a light fill color
+  shows as a darker line on a light board. `rary-core-set-exact-colors`
+  turns the tone off. The label box of a colored edge has a border in the
+  tone mixed 35 % with the background. A selected edge (or an edge of a
+  selected node) draws in the selection color, and the effects (`"mix"`,
+  the focus fade) apply to the tone.
 - `"card"`: rounded fill, 1 pixel border, semibold title, body below, and a
   soft shadow (no shadow when the corner radius is under 4 logical pixels on
   screen). A COLOR is the fill, and the border is the fill mixed with the
   title color. When the theme title color has a poor contrast on the fill
   (WCAG ratio under 4.5), the text is dark or light, chosen by the luminance
   of the fill. When only the body color has a poor contrast, the body is the
-  title color mixed with the fill.
+  title color mixed 20 % with the fill, or the title color when that mix
+  also has a poor contrast.
 - `"frame"`: thin rounded border, very light fill of COLOR or of the theme
   border color, title above the top left corner in the text color.
 - `"image"`: no fill, no border, no shadow. The image fits in the box W x H

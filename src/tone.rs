@@ -1,6 +1,7 @@
-//! Colors that follow the theme: the card colors in a dark theme and the background dots.
+//! Colors that follow the theme: the card colors in a dark theme, the edge colors and the
+//! background dots.
 
-use crate::render::luminance;
+use crate::render::{contrast, luminance};
 
 /// A theme is dark when its background has a relative luminance under this value.
 pub const DARK: f64 = 0.2;
@@ -9,7 +10,15 @@ pub const DARK: f64 = 0.2;
 /// theme node fill.
 const DARK_CARD_L: f64 = 0.13;
 /// Saturation factor of a card color in a dark theme.
-const DARK_CARD_S: f64 = 0.55;
+const DARK_CARD_S: f64 = 0.42;
+
+/// Contrast range (WCAG ratio) of an edge color with the background. The node colors are
+/// light fills, so an edge in such a color needs a darker tone on a light board. On a dark
+/// board, a light fill is too bright for a line, so the range has a top there.
+const EDGE_MIN: f64 = 3.0;
+const EDGE_MAX_DARK: f64 = 6.5;
+/// Largest HSL saturation of an edge tone: a calm line, not a neon one.
+const EDGE_S: f64 = 0.7;
 
 /// Lightness difference (CIE L*, 0 to 100) between the background and the dots.
 const DOT_LIGHT: f64 = 20.0;
@@ -27,6 +36,34 @@ pub fn dark_card(c: u32, fill: u32) -> u32 {
     let (h, s, l) = hsl(c);
     let target = (hsl(fill).2 + DARK_CARD_L).min(0.45);
     if l <= target { c } else { from_hsl(h, s * DARK_CARD_S, target) }
+}
+
+/// The color that an edge of color C shows on the background BG: C when its contrast with
+/// BG is in the range of the edges, else the same hue (with at most EDGE_S of saturation)
+/// at the HSL lightness that gives the nearest end of the range. The tone is darker than BG
+/// on a light board and lighter on a dark board.
+pub fn edge(c: u32, bg: u32) -> u32 {
+    let k = contrast(c, bg);
+    let dark = dark(bg);
+    let away = (luminance(c) > luminance(bg)) == dark;
+    let want = match (away, k) {
+        (true, k) if k < EDGE_MIN => EDGE_MIN,
+        (true, k) if dark && k > EDGE_MAX_DARK => EDGE_MAX_DARK,
+        (true, _) => return c,
+        // A color on the other side of the background (a light line on a light board).
+        (false, _) => EDGE_MIN,
+    };
+    let (h, s, _) = hsl(c);
+    let s = s.min(EDGE_S);
+    // Bisection on the lightness from the background side to black or white: the contrast
+    // grows monotonically on that way.
+    let (mut lo, mut hi) = if dark { (hsl(bg).2, 1.0) } else { (0.0, hsl(bg).2) };
+    for _ in 0..24 {
+        let l = (lo + hi) / 2.0;
+        let more = contrast(from_hsl(h, s, l), bg) > want;
+        if more == dark { hi = l } else { lo = l }
+    }
+    from_hsl(h, s, (lo + hi) / 2.0)
 }
 
 /// The color of the background dots: the background BG moved to the foreground FG until the
@@ -117,6 +154,30 @@ mod tests {
         }
         // A color darker than the target stays.
         assert_eq!(dark_card(0x1e293b, t.fill), 0x1e293b);
+    }
+
+    #[test]
+    fn edge_tones_keep_the_hue_and_have_contrast() {
+        // The light and dark looks of rary.el (`rary--light-theme`, `rary--dark-theme`), the
+        // default theme and modus-vivendi.
+        for bg in [0xf5f6f8, 0x1b1c20, 0xf6f7f9, 0x000000] {
+            for c in PALETTE.iter().copied().chain([0xef4444, 0x2563eb, 0x111827, 0xffffff]) {
+                let e = edge(c, bg);
+                let k = contrast(e, bg);
+                assert!(k >= EDGE_MIN - 0.05, "{c:06x} on {bg:06x}: {e:06x} {k}");
+                if dark(bg) {
+                    assert!(k <= EDGE_MAX_DARK + 0.15 && luminance(e) > luminance(bg), "{c:06x} on {bg:06x}: {e:06x} {k}");
+                }
+                let ((h0, s0, _), (h1, _, _)) = (hsl(c), hsl(e));
+                assert!(s0 < 0.2 || (h0 - h1).abs() < 0.15, "{c:06x} -> {e:06x}");
+            }
+        }
+        // A color in the range stays.
+        assert_eq!(edge(0x2563eb, 0xffffff), 0x2563eb);
+        assert_eq!(edge(0x111827, 0xf5f6f8), 0x111827);
+        // A light fill gets a darker tone on a light board, a less bright one on a dark board.
+        assert!(lightness(edge(0xdbeafe, 0xf5f6f8)) < 70.0);
+        assert!(lightness(edge(0xdbeafe, 0x1b1c20)) < lightness(0xdbeafe));
     }
 
     #[test]

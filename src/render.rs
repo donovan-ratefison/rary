@@ -68,6 +68,34 @@ impl EdgeKind {
     }
 }
 
+/// The pattern of the background (`rary-core-set-pattern`).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Pattern {
+    #[default]
+    Dots,
+    /// Thin lines on the two axes.
+    Grid,
+    /// Small plus marks.
+    Cross,
+    /// Horizontal lines.
+    Lines,
+    None,
+}
+
+impl Pattern {
+    /// None for an unknown name.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "dots" => Pattern::Dots,
+            "grid" => Pattern::Grid,
+            "cross" => Pattern::Cross,
+            "lines" => Pattern::Lines,
+            "none" => Pattern::None,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Node {
     pub id: String,
@@ -420,6 +448,10 @@ pub struct Scene {
     focus: Option<Focus>,
     /// A copy of a frame and its opacity over the next frames (`crossfade_start`).
     crossfade: Option<(ImageSurface, f64)>,
+    /// The background pattern. The backdrop hides it.
+    pub pattern: Pattern,
+    /// The colors of the edges by edge ID. An edge without an entry has the theme edge color.
+    pub edge_colors: HashMap<String, u32>,
 }
 
 const PAD: f64 = 10.0;
@@ -434,6 +466,8 @@ const GAP: f64 = 4.0;
 const FRAME_ALPHA: f64 = 0.07;
 /// Maximum width of an edge label, in world units.
 const LABEL_W: f64 = 260.0;
+/// Part of the background color in the label pill border of a colored edge.
+const LABEL_INK_SOFT: f64 = 0.35;
 /// Maximum line count of an edge label. A longer label ends with an ellipsis.
 const LABEL_LINES: i32 = 4;
 /// Corner radius of the box of an edge label with two lines or more, in world units.
@@ -475,6 +509,15 @@ const FLOW_SPEED_PX: f64 = 40.0;
 /// Background dots: smallest spacing on screen, and the dot radius.
 const GRID_MIN_PX: f64 = 12.0;
 const DOT_PX: f64 = 1.0;
+/// Arm length of a plus mark of the cross pattern.
+const CROSS_PX: f64 = 3.0;
+/// Opacity factor of a plus mark: it has more pixels than a dot.
+const CROSS_SOFT: f64 = 0.7;
+/// The lines of the grid and lines patterns: the part of the dot color step. Lines cover
+/// more pixels than dots, so they need less contrast.
+const LINE_SOFT: f64 = 0.5;
+/// Rows of the strip of the vertical grid lines.
+const LINE_STRIP: i32 = 64;
 /// Opacity of the dots at a zoom of DOT_FADE_ZOOM[0] and less. It grows to 1 at DOT_FADE_ZOOM[1].
 const DOT_FADE_MIN: f64 = 0.5;
 const DOT_FADE_ZOOM: [f64; 2] = [0.25, 0.6];
@@ -549,7 +592,8 @@ pub(crate) fn contrast(a: u32, b: u32) -> f64 {
 pub(crate) fn text_colors(t: &Theme, fill: u32) -> (u32, u32) {
     if contrast(t.title, fill) >= 4.5 {
         // The body is a bit lighter than the title, but stays readable.
-        (t.title, if contrast(t.text, fill) >= 4.5 { t.text } else { mix(t.title, fill, 0.2) })
+        let soft = mix(t.title, fill, 0.2);
+        (t.title, if contrast(t.text, fill) >= 4.5 { t.text } else if contrast(soft, fill) >= 4.5 { soft } else { t.title })
     } else if contrast(0x000000, fill) >= contrast(0xffffff, fill) {
         (0x18181b, 0x3f3f46)
     } else {
@@ -1083,6 +1127,8 @@ struct Visible<'a> {
     fx: EdgeFx,
     /// The fade of the focus toward the background, 0 when the edge is in focus.
     dim: f64,
+    /// The color of the edge (`Scene::edge_colors`) as it draws, None for the theme edge color.
+    ink: Option<u32>,
 }
 
 /// NODE moved up by its hover lift, PX world units per logical pixel.
@@ -1223,6 +1269,8 @@ impl Default for Scene {
             edge_fx: HashMap::new(),
             focus: None,
             crossfade: None,
+            pattern: Pattern::Dots,
+            edge_colors: HashMap::new(),
         }
     }
 }
@@ -1474,6 +1522,7 @@ impl Scene {
     /// Replaces all edges.
     pub fn set_edges(&mut self, edges: Vec<Edge>) {
         self.edge_fx.retain(|id, _| edges.iter().any(|e| &e.id == id));
+        self.edge_colors.clear();
         self.edges = edges;
         self.labels.clear();
     }
@@ -1492,6 +1541,7 @@ impl Scene {
         self.edges.remove(i);
         self.selected_edges.remove(id);
         self.edge_fx.remove(id);
+        self.edge_colors.remove(id);
         true
     }
 
@@ -1754,7 +1804,13 @@ impl Scene {
     /// Background dots in world space, on pixel centers like the node boxes. One row of dots
     /// goes into a small strip, then each row of dots is one copy of the strip. Between two
     /// spacing steps, the dots of the finer step fade in, so that the grid never becomes noise.
+    /// The pattern `Scene::pattern` sets the shape: dots, plus marks in the same strips, or
+    /// lines (see `grid_lines`).
     fn grid(&self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        if self.pattern == Pattern::None {
+            return Ok(());
+        }
+        let cross = self.pattern == Pattern::Cross;
         let (z, scale) = (view.zoom, self.pixel_scale);
         let min = GRID_MIN_PX * scale;
         let mut s = GRID;
@@ -1763,7 +1819,9 @@ impl Scene {
         }
         // Opacity of the dots that are not on the grid of twice the spacing.
         let fine = if s > GRID { ((s * z - min) / min).clamp(0.0, 1.0) } else { 1.0 };
-        let r = DOT_PX * scale;
+        // A plus mark has arms of CROSS_PX and a line of whole pixels.
+        let (lw, arm) = (scale.round().max(1.0), (CROSS_PX * scale).round());
+        let r = if cross { arm + lw } else { DOT_PX * scale };
         let half = r.ceil() as i32;
         let strip_h = 2 * half + 1;
         // A small lightness step from the background, and less at a small zoom, where the
@@ -1774,6 +1832,54 @@ impl Scene {
         let first = |v: f64| (v / s).ceil() as i64;
         let pos = |k: i64, v: f64| ((k as f64 * s - v) * z).floor() + 0.5;
         let even = |k: i64| k.rem_euclid(2) == 0;
+        if matches!(self.pattern, Pattern::Grid | Pattern::Lines) {
+            // Opaque lines: a crossing has the color of one line, not two.
+            let ink = |a: f64| mix(self.theme.background, c, a * zoom_fade * LINE_SOFT);
+            let levels = [(false, fine), (true, 1.0)];
+            if self.pattern == Pattern::Grid {
+                // The vertical lines go into a strip of rows, then each band of rows is one
+                // copy of the strip: a column of 1 pixel costs much more to fill.
+                let sh = (LINE_STRIP as f64).min(height).max(1.0);
+                let strip = ImageSurface::create(Format::Rgb24, width as i32, sh as i32)?;
+                let sc = Context::new(&strip)?;
+                rgb(&sc, self.theme.background);
+                sc.paint()?;
+                for (coarse, a) in levels.into_iter().filter(|l| l.1 >= 0.02) {
+                    let mut k = first(view.x);
+                    while pos(k, view.x) < width + lw {
+                        if even(k) == coarse {
+                            sc.rectangle(pos(k, view.x) - 0.5, 0.0, lw, sh);
+                        }
+                        k += 1;
+                    }
+                    rgb(&sc, ink(a));
+                    sc.fill()?;
+                }
+                drop(sc);
+                let mut top = 0.0;
+                while top < height {
+                    cr.set_source_surface(&strip, 0.0, top)?;
+                    cr.rectangle(0.0, top, width, sh.min(height - top));
+                    cr.fill()?;
+                    top += sh;
+                }
+            }
+            for (coarse, a) in levels {
+                if a < 0.02 {
+                    continue;
+                }
+                let mut k = first(view.y);
+                while pos(k, view.y) < height + lw {
+                    if even(k) == coarse {
+                        cr.rectangle(0.0, pos(k, view.y) - 0.5, width, lw);
+                    }
+                    k += 1;
+                }
+                rgb(cr, ink(a));
+                cr.fill()?;
+            }
+            return Ok(());
+        }
         let row = |coarse_row: bool| -> Result<ImageSurface, cairo::Error> {
             // An opaque strip on the background color: its copy is a plain blit.
             let strip = ImageSurface::create(Format::Rgb24, width as i32, strip_h)?;
@@ -1787,12 +1893,21 @@ impl Scene {
                 let mut k = first(view.x);
                 while pos(k, view.x) < width + r {
                     if (coarse_row && even(k)) == coarse {
-                        sc.arc(pos(k, view.x), half as f64 + 0.5, r, 0.0, std::f64::consts::TAU);
-                        sc.close_path();
+                        let (cx, cy) = (pos(k, view.x), half as f64 + 0.5);
+                        if cross {
+                            // On whole pixels from the pixel of the dot. The two arms are one
+                            // path: the middle is filled once.
+                            let (x0, y0) = (cx - 0.5, cy - 0.5);
+                            sc.rectangle(x0 - arm, y0, 2.0 * arm + lw, lw);
+                            sc.rectangle(x0, y0 - arm, lw, 2.0 * arm + lw);
+                        } else {
+                            sc.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                            sc.close_path();
+                        }
                     }
                     k += 1;
                 }
-                rgba(&sc, c, a * zoom_fade);
+                rgba(&sc, c, a * zoom_fade * if cross { CROSS_SOFT } else { 1.0 });
                 sc.fill()?;
             }
             Ok(strip)
@@ -2179,6 +2294,8 @@ impl Scene {
         // with effects.
         let focus_dim = self.focus.as_ref().map_or(0.0, |f| f.dim);
         let mut visible = Vec::new();
+        // The drawn tone of each edge color: few colors, many edges.
+        let mut tones: HashMap<u32, u32> = HashMap::new();
         for e in &self.edges {
             let (Some(&ia), Some(&ib)) = (self.index.get(&e.from), self.index.get(&e.to)) else { continue };
             let (a, b) = (&self.slots[ia], &self.slots[ib]);
@@ -2201,7 +2318,14 @@ impl Scene {
                     Some(f) if !f.edges.contains(&e.id) => focus_dim,
                     _ => 0.0,
                 };
-                visible.push(Visible { p, e, sel, alpha, fx, dim });
+                let ink = match self.edge_colors.is_empty() {
+                    true => None,
+                    false => self.edge_colors.get(&e.id).map(|&c| match self.exact_colors {
+                        true => c,
+                        false => *tones.entry(c).or_insert_with(|| tone::edge(c, t.background)),
+                    }),
+                };
+                visible.push(Visible { p, e, sel, alpha, fx, dim, ink });
             }
         }
         // The emphasis color of the `mix` effect: the selection color, or the title color when
@@ -2212,31 +2336,42 @@ impl Scene {
         };
         // The color of an edge: the emphasis mix of its effects, then the fade of the focus.
         let color = |v: &Visible| {
-            let c = if v.sel { t.selection } else { t.edge };
+            let c = if v.sel { t.selection } else { v.ink.unwrap_or(t.edge) };
             let c = if v.fx.mix > 0.0 { mix(c, emph, v.fx.mix) } else { c };
             if v.dim > 0.0 { mix(c, t.background, v.dim) } else { c }
         };
         let plain = |v: &Visible| v.alpha >= 1.0 && v.fx == EdgeFx::default();
         let size = (width as i32, height as i32);
         let mut mask = self.mask.take().filter(|m| m.size() == size).unwrap_or_else(|| Mask::new(size.0, size.1));
+        // The pulse of a `flow` edge: the selection color, or the color of a colored edge.
+        let pulse = |v: &Visible| if v.sel { t.selection } else { v.ink.unwrap_or(t.selection) };
+        // The edge colors of the frame: one group for each color (None first).
+        let mut inks: Vec<Option<u32>> = vec![None];
+        for v in &visible {
+            if !inks.contains(&v.ink) {
+                inks.push(v.ink);
+            }
+        }
         for dimmed in [true, false] {
             for sel in [false, true] {
                 for style in 0..3 {
-                    let g: Vec<_> = visible
-                        .iter()
-                        .filter(|v| (v.dim > 0.0) == dimmed && v.sel == sel && plain(v) && dash_style(v.e.kind) == style)
-                        .collect();
-                    if !g.is_empty() && style == 2 && self.flow_pulse {
-                        route::pulse_group(cr, &mut mask, &g, color(g[0]), t.selection, 1.0, px, self.time)?;
-                    } else if !g.is_empty() {
-                        edge_group(cr, &mut mask, &g, color(g[0]), 1.0, px, self.time)?;
+                    for ink in &inks {
+                        let g: Vec<_> = visible
+                            .iter()
+                            .filter(|v| (v.dim > 0.0) == dimmed && v.sel == sel && plain(v) && dash_style(v.e.kind) == style && v.ink == *ink)
+                            .collect();
+                        if !g.is_empty() && style == 2 && self.flow_pulse {
+                            route::pulse_group(cr, &mut mask, &g, color(g[0]), pulse(g[0]), 1.0, px, self.time)?;
+                        } else if !g.is_empty() {
+                            edge_group(cr, &mut mask, &g, color(g[0]), 1.0, px, self.time)?;
+                        }
                     }
                 }
             }
         }
         for v in visible.iter().filter(|v| !plain(v)) {
             if self.flow_pulse && dash_style(v.e.kind) == 2 {
-                route::pulse_group(cr, &mut mask, &[v], color(v), t.selection, v.alpha, px, self.time)?;
+                route::pulse_group(cr, &mut mask, &[v], color(v), pulse(v), v.alpha, px, self.time)?;
             } else {
                 edge_group(cr, &mut mask, &[v], color(v), v.alpha, px, self.time)?;
             }
@@ -2264,11 +2399,16 @@ impl Scene {
                 let alpha = v.alpha * v.fx.length;
                 rgba(cr, t.background, alpha);
                 cr.fill_preserve()?;
-                let (mut border, mut ink) = if v.sel { (t.selection, t.selection) } else { (t.border, t.text) };
+                // A colored edge has a pill border in its color.
+                let (mut border, mut ink) = match (v.sel, v.ink) {
+                    (true, _) => (t.selection, t.selection),
+                    (false, Some(c)) => (mix(c, t.background, LABEL_INK_SOFT), t.text),
+                    (false, None) => (t.border, t.text),
+                };
                 if v.fx != EdgeFx::default() || v.dim > 0.0 {
                     // A wider edge has a stronger pill border, in the tone of the edge.
                     let strong = ((v.fx.width - 1.0) * 2.0).clamp(0.0, 1.0);
-                    border = mix(border, if v.sel { t.selection } else { t.edge }, strong);
+                    border = mix(border, if v.sel { t.selection } else { v.ink.unwrap_or(t.edge) }, strong);
                     border = mix(border, emph, v.fx.mix);
                     ink = mix(ink, emph, v.fx.mix);
                     border = mix(border, t.background, v.dim);
@@ -3375,3 +3515,7 @@ mod tests {
 #[cfg(test)]
 #[path = "fx_tests.rs"]
 mod fx_tests;
+
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod look_tests;

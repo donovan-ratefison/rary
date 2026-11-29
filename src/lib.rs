@@ -911,3 +911,30 @@ fn set_flow_style(board: i64, style: String) -> Result<()> {
         Ok(())
     })
 }
+
+/// Set the background pattern: PATTERN "dots" (default), "grid", "cross", "lines" or "none".
+#[defun]
+fn set_pattern(board: i64, pattern: String) -> Result<()> {
+    let p = render::Pattern::parse(&pattern).ok_or_else(|| Error::msg(format!("Bad pattern {pattern}")))?;
+    with_board(board, |s| {
+        s.pattern = p;
+        Ok(())
+    })
+}
+
+/// Set the color of edge ID, or nil for the theme edge color. `put-edge` keeps it,
+/// `remove-edge` removes it and `set-edges` sets all edges back to nil.
+#[defun]
+fn set_edge_color(board: i64, id: String, color: Value<'_>) -> Result<()> {
+    let c = color.is_not_nil().then(|| self::color(color)).transpose()?;
+    with_board(board, |s| {
+        if !s.edges.iter().any(|e| e.id == id) {
+            return Err(unknown("edge", &id));
+        }
+        match c {
+            Some(c) => s.edge_colors.insert(id, c),
+            None => s.edge_colors.remove(&id),
+        };
+        Ok(())
+    })
+}
