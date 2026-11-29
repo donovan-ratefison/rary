@@ -25,6 +25,9 @@ Emacs 32 with the canvas image type; the install script builds one.
 - [Moving around](#moving-around)
 - [Guides and snapping](#guides-and-snapping)
 - [Context menu and clipboard](#context-menu-and-clipboard)
+- [Action bar](#action-bar)
+- [Images](#images)
+- [Groups](#groups)
 - [Linking](#linking)
 - [Edge styles](#edge-styles)
 - [Org and Markdown](#org-and-markdown)
@@ -35,6 +38,7 @@ Emacs 32 with the canvas image type; the install script builds one.
 - [Visual feedback](#visual-feedback)
 - [Minimap](#minimap)
 - [Dark themes](#dark-themes)
+- [Appearance and background](#appearance-and-background)
 - [Auto layout](#auto-layout)
 - [Showcase](#showcase)
 - [Build your own tool](#build-your-own-tool)
@@ -48,6 +52,12 @@ Emacs 32 with the canvas image type; the install script builds one.
 - **The board.** Cards with Org or Markdown text, links that you
   click, edges with labels, a minimap, undo, copy and paste, board
   files that diff well.
+- **Hands on the cards.** A small action bar shows on a hovered card.
+  Paste, drop or insert images as nodes, and put cards in groups that
+  move with their members.
+- **Light or dark.** A sun and moon button switches a board between a
+  light and a dark look, whatever the Emacs theme. Choose a background
+  pattern and color, and color the arrows.
 - **Visual feedback.** A card lifts under the pointer and its
   connections come into focus. Dragged cards snap to the others with
   alignment and spacing guides. A link snaps to its target, new cards
@@ -74,6 +84,8 @@ Emacs 32 with the canvas image type; the install script builds one.
 | ![Org notes and their links, colored by tag](docs/org-graph.png) | ![TODO headings in TODO, NEXT and DONE columns](docs/agenda.png) |
 | **Visual feedback: hover and focus** | **Guides and snapping** |
 | ![A hovered card is lifted, its edges and neighbors are in focus, the other cards fade](docs/hover-focus.png) | ![A dragged card aligns with its row and the equal gaps show their length](docs/guides.png) |
+| **The action bar of a hovered card** | **The dark appearance with a grid** |
+| ![A hovered card with its action bar: Edit, Copy, Duplicate, Color and Delete, and the tip of the Copy button](docs/action-bar.png) | ![A board in the dark appearance on a grid, with colored cards and colored arrows](docs/dark-grid.png) |
 | **The film, in a dark theme** | **Your own tool: an Org mind map** |
 | ![The call graph of rary in modus-vivendi](docs/film.png) | ![The outline of an Org file as a mind map](docs/mindmap.png) |
 
@@ -319,11 +331,16 @@ On a board:
 | Two-finger scroll on a touchpad | Pan. |
 | Pinch on a touchpad | Zoom at the fingers. |
 | Click or drag in the minimap | Center the view on that point, move the view. |
+| Rest the pointer on a card | Show its action bar. See [Action bar](#action-bar). |
+| Drop an image file on the board | Add an image node at the pointer. See [Images](#images). |
+| Click the round button at the top right | Switch the board between the light and the dark appearance. See [Appearance and background](#appearance-and-background). |
 | `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
 | `RET`, double click on a live node | Focus: show the real buffer of the node over it. A press on the board, or `C-c C-]`, ends it. See [Live nodes](#live-nodes). |
 | `<menu>`, `S-<f10>` | Open the context menu of the selection. |
 | `M-w`, `C-w`, `C-y` | Copy, cut, paste the selected nodes (also between two boards). |
+| `C-y` with an image on the clipboard of another program | Add an image node. See [Images](#images). |
 | `d` | Duplicate the selected nodes. |
+| `G` | Put the selected nodes in a new group. See [Groups](#groups). |
 | `c` | Set the color of the selected nodes. |
 | `r` | Rename the selected node. |
 | `o` | Open the editor of the selected node in a side window. |
@@ -340,6 +357,7 @@ On a board:
 | `z` | Show the selected nodes (all nodes when none is selected). |
 | `0` | Zoom 1 around the center of the view. |
 | `m` | Show or hide the minimap. |
+| `T` | Switch the board between the light and the dark appearance. |
 | `L` | Lay out the nodes (the selected nodes when two or more are selected). |
 | `C-x h` | Select all nodes. |
 | `C-g`, `<escape>` | Clear the selection. |
@@ -352,7 +370,7 @@ On a board:
 | `q` | Bury the board buffer. |
 | `C-x C-s`, `C-x C-w`, `M-x revert-buffer` | Save, save as, read again (board files). |
 
-The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`. A note graph board and an agenda board add their own keys: see [Org boards](#org-boards).
+The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`. `G` comes from `rary-group`. A note graph board and an agenda board add their own keys: see [Org boards](#org-boards).
 
 The mouse pointer shows what a press does at its place:
 
@@ -376,10 +394,11 @@ In the editor of a node:
 
 | Key | Action |
 |---|---|
-| `C-c C-c` | Save the text and close the editor. In an Org editor, on a check box, in a table, on a heading with tags, or on a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, run the Org action of `C-c C-c` instead. On other `#+` lines, Org would restart its mode and turn off the editor, so `C-c C-c` saves there. |
+| `C-c C-c` | Save the text and close the editor. In an Org editor, on a check box, in a table, on a heading with tags, or on a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, run the Org action of `C-c C-c` instead. On other `#+` lines, Org only restarts its mode, so `C-c C-c` saves there. |
 | `C-c C-k` | Close the editor without a save. |
 | `C-x C-s` | Save the text. The editor stays open. |
 | `C-c C-d` | Move the editor to its next place: child frame, side window at the right, side window at the bottom, child frame again. The text, the undo history and point stay. The next editors of the session open at that place. |
+| `C-c C-x w` | Turn the wrap of long lines on or off (`visual-line-mode`). The wrap changes the display, never the text. Org and Markdown use `C-c C-x` for their toggles, and `w` is free in both. |
 
 `M-x rary-text-edit-to-side`, `rary-text-edit-to-bottom` and
 `rary-text-edit-to-frame` move the editor to one place.
@@ -388,12 +407,24 @@ The editor child frame has the size of the node on the screen, at
 least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
 stays in the frame of the board. Its header line has the buttons
 Save (save and close, also on an Org check box), Cancel (it asks before
-it drops changed text) and Move, then the node title. The Move button
-names its next place with an icon: To right, To bottom, To float. The tooltip of each button shows its
-key. Drag the title part of the header line to move the child frame,
-drag its border to resize it. A press on the board outside a child frame editor saves
-and closes the editor, as in other canvas applications. A side window
-editor stays open: drag its divider to make it larger.
+it drops changed text) and Move, then the Wrap check box, then the node
+title. The Move button names its next place with an icon: To right, To
+bottom, To float. A click on the Wrap check box turns the wrap of long
+lines on or off, and the box shows the state at once. A new editor
+wraps when the option `rary-text-edit-wrap` is non-nil (the default),
+for Org, Markdown and plain nodes. The tooltip of each button shows its
+key. In a narrow child frame, the end of the title is cut first. Drag
+the title part of the header line to move the child frame, drag its
+border to resize it. A press on the board outside a child frame editor
+saves and closes the editor, as in other canvas applications. A side
+window editor stays open: drag its divider to make it larger.
+
+You can change the major mode of an editor, for example with
+`M-x org-mode`, `M-x markdown-mode`, `M-x text-mode` or
+`M-x normal-mode`. The editor stays on: its header line, its keys, its
+node and its wrap state stay. An editor of a referenced heading stays
+narrowed to the heading and keeps the live sync. `M-x revert-buffer` in
+such an editor reverts the source file, and the editor stays on.
 
 ## Moving around
 
@@ -473,18 +504,24 @@ act on all selected nodes. The menu key and `S-<f10>` open the same
 menu for the selection, at the selected node.
 
 - Node: Edit, Edit in side window, Edit at the bottom, Rename..., Link
-  to a new node, Color, Copy, Cut, Duplicate, Delete, Zoom to node,
-  Bring to front, Fit height to text. A node with a
+  to a new node, Color, Copy, Cut, Duplicate, Group, Delete, Zoom to
+  node, Bring to front, Fit height to text. A node with a
   source adds Visit source and Detach from source. A click on a link
-  adds Follow link.
-- Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow, Step), Delete.
-- Background: New node here, Paste here, Paste text as node, Add Org
-  heading here..., Add file here..., Select all, Fit view, Lay out,
-  Minimap (a toggle), Undo, Redo. With `rary-live` loaded, the
+  adds Follow link. A group adds Ungroup and Select members. An image
+  node adds View image and Replace image....
+- Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow, Step), Color,
+  Delete.
+- Background: New node here, Paste here (nodes, or an image of the
+  clipboard), Paste text as node, Add Org heading here..., Add file
+  here..., Insert image..., New group, Select all, Fit view, Lay out,
+  Minimap (a toggle), Appearance (Auto, Light, Dark), Background
+  (Color, Pattern), Undo, Redo. With `rary-live` loaded, the
   submenu Live adds live nodes.
 
 The colors come from the option `rary-colors`. `c` asks for a color
 name, "Default" (the theme color) or "Custom..." (any Emacs color).
+The Color item of the edge menu uses the same colors for the selected
+edges (see [Appearance and background](#appearance-and-background)).
 
 `M-w` copies the selected nodes and the edges between them. The copy
 is for all boards. It also puts the titles and texts in the kill ring,
@@ -510,6 +547,135 @@ returns the menu:
   menu)
 (add-hook 'rary-context-menu-functions #'my-board-menu)
 ```
+
+## Action bar
+
+Rest the pointer on a card for a short time (`rary-fx-focus-delay`,
+0.25 s): a small bar of icon buttons fades in above the top right
+corner of the card (0.16 s, ease-out, with a rise of 4 pixels). When
+there is no room above the card, the bar goes in the card, at its top
+right. Each button shows a tip with its key.
+
+| Node | Buttons |
+|---|---|
+| Card or text node | Edit (`RET`), Copy (`M-w`), Duplicate (`d`), Color (`c`), Delete (`DEL`) |
+| Node with a source (an Org heading, a file) | Edit, Visit source (`C-c C-j`), Copy, Color, Delete |
+| Image node | View, Copy, Replace image..., Delete |
+| Live node | Focus (`RET`), Restart, Delete |
+| Frame, caption | No bar |
+
+- The bar follows the card when the view pans or zooms. It has a
+  constant size on the screen at all zooms.
+- The pointer can go from the card to the bar: the bar stays while the
+  pointer is on the card or on the bar, and 0.3 s after it leaves them.
+  Then it fades out (0.12 s). The card stays lifted while the pointer is
+  on its bar.
+- When a bar shows, the next card that the pointer enters takes it at
+  once.
+- A press on the board outside the bar hides it at once. There is no bar
+  during a drag.
+- A click on a button selects the card and runs the action. Delete asks
+  first, as `DEL` does. Color opens the Color menu at the pointer.
+- View moves the view to show the image large (0.35 s, ease-in-out, a
+  margin of 48 pixels, zoom 4 at most). `f` shows all nodes again. The
+  board stays in place, so the image keeps its context: rary does not
+  open a separate image buffer.
+
+Turn the bar off for one board with `(setq-local rary-action-bar nil)`,
+for example in a game. A client package adds buttons with the hook
+`rary-node-actions-functions`. Each function gets the node and returns
+a list of buttons. A button is a plist: `:key` (a symbol), `:icon` (an
+absolute SVG or PNG file name, drawn in the text color), `:tip` and
+`:run` (a function of the node ID). A bar has 5 buttons at most:
+
+```elisp
+(defun my-zoom-button (node)
+  "Add a Zoom button to the action bar of an image NODE."
+  (when (eq (rary-node-kind node) 'image)
+    (list (list :key 'zoom :icon "/path/to/zoom.svg" :tip "Zoom"
+                :run (lambda (_id) (rary-zoom-to-selection))))))
+(add-hook 'rary-node-actions-functions #'my-zoom-button)
+```
+
+The icons of rary are in the directory `icons/` (24 x 24, line icons
+with strokes of 1.5).
+
+## Images
+
+- **Insert.** Insert image... in the background menu (or `M-x
+  rary-insert-image`) reads an image file and adds an image node at the
+  point of the click. The node has the proportions of the image: its
+  long side is the size of the image, from 96 to 480 world units.
+- **Paste.** `C-y` and Paste here paste an image when another program
+  put one on the clipboard: PNG data (a screenshot, an image copied in a
+  browser), a copied image file of a file manager (a `file:` URI list),
+  or the absolute name of an image file as text. Several files give
+  several nodes, 24 units apart, in one undo step. In all other cases,
+  `C-y` pastes the nodes of `M-w` as before. When Emacs owns the
+  clipboard (after `M-w` in Emacs), `C-y` pastes the nodes.
+- **Drop.** A drop of an image file from a file manager adds an image
+  node at the pointer. A drop of another file opens it as before.
+- **Formats.** The module draws PNG and SVG files. A JPEG, GIF, WebP,
+  BMP or TIFF file becomes a PNG file with `image-convert`, which needs
+  ImageMagick, GraphicsMagick or ffmpeg. Without one of them, rary says
+  so. ImageMagick merges the frames of an animated GIF into one image.
+- **Assets.** The images go in the directory `NAME.rary.assets/` next to
+  the board file `NAME.rary`: a pasted image as
+  `pasted-YYYYMMDD-HHMMSS.png`, an inserted or dropped file as a copy
+  with its name. An image file that is in the directory of the board
+  file, or below it, stays where it is. A board with no file keeps its
+  images in a directory under `temporary-file-directory`. The first
+  save with `rary-file-write` copies them to the assets directory of
+  the new file, and the temporary directory goes when the board buffer
+  is killed.
+- **Board files** save the name of an image file in the directory of
+  the board file, or below it, relative to the board file, so a board
+  and its assets move together. Other image names stay absolute.
+- The context menu of an image node has View image and Replace
+  image.... A new image keeps the width and the center of the node and
+  takes its own proportions.
+
+rary only reads image files and copies them. Nothing from the clipboard
+or from a drop runs.
+
+## Groups
+
+A group is a frame that owns other nodes.
+
+- **Make a group.** Select nodes and press `G` (or Group in the node
+  menu): a frame wraps them with a margin of 24 units, below them, and
+  rary asks for its title (default "Group"). New group in the
+  background menu adds an empty group at the point of the click.
+- **Move.** Drag the border or the title of the group: its members move
+  with it, and the group comes to the front with them. `S-<arrow>`
+  moves a selected group and its members. A resize of the group does not
+  move or scale the members.
+- **In and out.** Drop a node with its center in the box of a group: it
+  joins the group. During the drag, the group that takes the node shows
+  a border and a light tint in the selection color. Drop a member out of
+  its group: it leaves the group. A move in the group keeps the member
+  in it.
+- **Copy.** A copy, a cut or a duplicate of a group takes its members,
+  and the copies are in the new group. A node that you paste with its
+  center in a group joins it.
+- **Delete.** `DEL` on a group asks whether its members go too. Yes:
+  they go with it. No: they stay, out of the group. A cut, and a call of
+  `rary-delete-selection` from Lisp, delete the members.
+- **Ungroup** (node menu of a group, `M-x rary-ungroup`) removes the
+  frame and keeps the members. **Select members** selects them. Rename
+  and Color work as for all nodes.
+- **Nested groups** work: a group can be a member of another group. A
+  new group goes in the group of its nodes when they all have the same
+  one.
+- **Layout.** `L` does not move the members of a group: they keep their
+  places in their frame. The other nodes move around them.
+- Each group command, and each drag, is one undo step.
+
+A group is a node of kind `frame` with `:group t` in its data. A member
+has the ID of its group as `:parent` in its data (as `parentId` in React
+Flow). Board files save both. A `:parent` that names no group is no
+parent. A frame without `:group t` (for example a column of an agenda
+board) is not a group.
 
 ## Linking
 
@@ -632,6 +798,19 @@ one edge on each line, so that a diff shows the changed nodes:
 
 - `rary` is the format version. rary refuses a file with a higher
   version and does not change it.
+- The optional object `board`, after `view`, keeps the board settings
+  that are not the default: `appearance` (`"light"` or `"dark"`),
+  `background` (a color) and `pattern` (`"grid"`, `"cross"`,
+  `"lines"` or `"none"`), for example
+  `"board": {"appearance":"dark","pattern":"grid"}`. An edge with a
+  color has the key `color`.
+- A group is a node of kind `frame` with `:group t` in its data, and
+  a member has the ID of its group as `:parent` in its data (see
+  [Groups](#groups)).
+- The name of an image file in the directory of the board file, or
+  below it, is relative to the board file. The images that rary adds
+  go in the directory `NAME.rary.assets/` next to `NAME.rary` (see
+  [Images](#images)).
 - The nodes are in z-order: the top node is the last.
 - A key with its default value is not written: `format` `plain`,
   `kind` `card` or `arrow`, no `color`, an empty `label`, empty `data`.
@@ -1036,7 +1215,53 @@ theme again.
 
 The background dots are a small lightness step from the background
 color (a smaller step in a dark theme), and they fade when the view
-is zoomed out.
+is zoomed out. To use a dark board in a light Emacs theme (or the
+reverse), see [Appearance and background](#appearance-and-background).
+
+## Appearance and background
+
+A board has an appearance: `auto` (default) follows the Emacs theme,
+`light` and `dark` use two built-in palettes, whatever the Emacs theme
+is. The dark palette is a dark gray, not black, with light gray text,
+like the dark mode of a design tool. The two palettes keep a contrast
+of 4.5 or more for the text and 3 or more for the edges and the
+selection. The node editor and the context menu keep the Emacs theme.
+
+- The round button at the top right of the board (a moon on a light
+  board, a sun on a dark board) switches between light and dark. Its
+  tip names the appearance that a click gives.
+- `T` (`rary-toggle-appearance`) does the same. From `auto`, it goes
+  to the appearance that is not the look of the Emacs theme.
+- The background menu has Appearance (Auto, Light, Dark) and
+  Background: Color (the tints Paper, Slate, Sage, Lavender, Rose,
+  Default and Custom...) and Pattern (Dots, Grid, Cross, Lines, None).
+
+The board crossfades to the new look in 0.3 seconds (no crossfade
+when `rary-fx` or `rary-animate` is nil). A tint has a light and a dark
+color (`rary-background-colors`): the board shows the color of its
+appearance, so a tint stays calm in both. A custom color stays as it
+is. The patterns follow the zoom like the dots: the spacing doubles
+when the marks are too dense, and they fade when the view is zoomed
+out. A backdrop of `rary-set-backdrop` hides the pattern.
+
+An edge can have a color: the edge menu has Color, with the colors of
+`rary-colors`, Default and Custom.... It sets the color of all
+selected edges as one undo step. The line, the arrow head, the border
+of the label and the dashes or pulses of a `flow` edge take the color.
+The selection and the hover focus show over it. The node colors are
+light fills, so an edge color with too little contrast on the board
+shows a tone of the same hue: a darker one on a light board, a less
+bright one on a dark board (a contrast of 3 to 6.5).
+`rary-exact-colors` turns the tone off.
+
+The board file keeps the appearance, the background and the edge
+colors. The background change is an undo step, the appearance is not.
+Set `rary-appearance-button` to nil to hide the button (with
+`setq-local` in the body of a mode derived from `rary-mode`, or call
+`rary-refresh-theme` after the change). When a client sets a toolbar
+with `rary-set-toolbar`, the button is at the end of that toolbar,
+after a separator, and a click on it does not run
+`rary-toolbar-functions`.
 
 ## Auto layout
 
@@ -1204,7 +1429,7 @@ emacs -Q -L . -l examples/rary-flow.el -f rary-flow
 The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
 color image tint flip data`, an edge is a `rary-edge` struct with the
-slots `id from to label kind data`. The node kinds are `card`, `text`,
+slots `id from to label kind data color`. The node kinds are `card`, `text`,
 `frame`, `image` and `caption`. A node of kind `image` draws the SVG or
 PNG file of its `image` slot (an absolute file name), filled with the
 color `tint` when it is not nil, mirrored when `flip` is non-nil, with
@@ -1239,6 +1464,30 @@ handles. `rary-hover-functions` gets the
 element under the pointer each time it changes, and
 `rary-drop-functions` gets the moved node IDs at the end of a drag.
 
+`(rary-set-appearance APPEARANCE)` sets `auto`, `light` or `dark`, and
+`(rary-appearance)` returns it. `(rary-set-background &key color
+pattern)` sets the background color (nil for the theme color) and the
+pattern (`dots`, `grid`, `cross`, `lines` or `none`); a key that is not
+given does not change, and `(rary-background)` returns the plist
+`(:color COLOR :pattern PATTERN)`. `(rary-set-edge-color COLOR)` sets
+the color of the selected edges, and `rary-add-edge` and
+`rary-update-edge` take the key `:color`. `rary-board-changed-hook`
+runs after a change of the appearance or the background. The module
+functions are `rary-core-set-pattern` and `rary-core-set-edge-color`.
+
+`rary-members-functions` gets node IDs and returns the nodes that go
+with them: a drag, a nudge and a copy take these nodes too, and the
+layout does not move the nodes that go with a frame. `rary-drag-functions`
+gets the moved node IDs at each move of a drag. `rary-paste-functions`
+gets the alist (OLD-ID . NEW-ID) of a paste. `rary-delete-selection-functions`
+runs in `rary-delete-selection` after its confirmation and can change
+the selection. `rary-file-before-write-functions` gets the file name
+before `rary-file-write`. `rary-hit` gives `(actions ID KEY)` on the
+action bar. The node effect `drop` of `rary-fx-tween` shows a drop
+target. The module functions are `rary-core-set-action-bar`,
+`rary-core-set-action-bar-state` and `rary-core-image-size`
+([docs/module-api.md](docs/module-api.md), "Action bar").
+
 Emacs gives no key release to Lisp. For a game, `rary-key-tracking-start`
 follows the keys held down, and `(rary-keys-down)` gives their GDK names,
 for example `("Right" "space")`. `(rary-key-down-p "Left")` tests one key.
@@ -1258,6 +1507,11 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Edges and linking | `(rary-link)`, `(rary-link-new-node)`, `rary-default-edge-kind`, `rary-flow-style` |
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
+| Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
+| Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-action-bar-functions` |
+| Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)` |
+| Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |
+| Hooks of the board | `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-file-before-write-functions` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |
@@ -1348,7 +1602,8 @@ contract between Emacs Lisp and the module is in
   directory shows "Source missing".
 - No scroll in a node: the text that does not fit is cut. `C-c C-f`
   fits the height of a node to its text.
-- No inline images in nodes.
+- No inline images in the text of a node: an image is a node of its
+  own (see [Images](#images)).
 - The selection is not saved in the board file. A relative source
   file name stays relative to the board directory: `C-x C-w` to another
   directory does not change it.
@@ -1375,7 +1630,7 @@ contract between Emacs Lisp and the module is in
   a hover transition ran at 40 to 58 frames per second with a machine
   load of 2 to 3, the same band as the view animation of `+` and `-`.
 - The crossfade copy is a still picture: a pan during the 0.3 s of a
-  theme change moves only the new frame.
+  theme or appearance change moves only the new frame.
 - A node that a client faded with `rary-fade-node` (for example the
   nodes out of a note graph neighborhood) leaves at full opacity.
 - Alt turns the snap off only when it is held at the press: Emacs gives
@@ -1387,6 +1642,20 @@ contract between Emacs Lisp and the module is in
 - `rary-flow-style` is a global option: a buffer-local value works
   after `rary-refresh-theme`. The pulse segment keeps the plain edge
   width: it does not grow with the hover.
+- A board with a toolbar of `rary-set-toolbar` shows the appearance
+  button at the end of that toolbar: a client that does not want it
+  sets `rary-appearance-button` to nil.
+- Emacs keeps the width of a truncation glyph free at the right side
+  of a line with no fringe. A board makes that glyph 1 pixel wide, and
+  its canvas stops 2 pixels before the right side of the window: these
+  pixels have the board background, so cards stop 2 pixels early there.
+- A buffer shown in two windows of other sizes has one canvas: the
+  last window that changed size sets it.
+- Drag and drop of an image file from a file manager was not tested in
+  a GUI (Xvfb has no drag source).
+- A save to another directory does not copy `NAME.rary.assets/`: the
+  image names are then saved as absolute names, which still work.
+  Asset files that no node uses stay in the assets directory.
 
 ### Live nodes
 

@@ -95,6 +95,18 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A double click on an edge or its label edits the label.
 - Module linking: `rary-core-set-edge-side`, `rary-core-edge-ends`, `rary-core-set-link`, `rary-core-set-flow-style`; the hit test finds an edge label box.
 - Module layout: `rary-core-layout-start`, `rary-core-layout-step` and `rary-core-layout-stop` (docs/module-api.md, "Layout"): the force layout of `rary-layout` in Rust, with a Barnes-Hut quadtree for the repulsion of far nodes.
+- Wrap check box in the header line of the node editor, key `C-c C-x w`, option `rary-text-edit-wrap` (default `t`): soft wrap of long lines with `visual-line-mode`, the text does not change.
+- Board appearance: `auto` follows the Emacs theme, `light` and `dark` use two built-in palettes (text contrast 4.5 or more). A round button at the top right (sun or moon, with a tip), `T` (`rary-toggle-appearance`) and the background menu switch it, with a crossfade. `rary-set-appearance`, `rary-appearance`, `rary-appearance-button`.
+- Edge colors: the edge menu has Color (the colors of `rary-colors`, Default, Custom...), for all selected edges as one undo step (`rary-set-edge-color`, the key `:color` of `rary-add-edge` and `rary-update-edge`). The line, the head, the label border and the flow dashes or pulses take the color, in a tone with enough contrast on the board unless `rary-exact-colors`.
+- Background color and pattern: the background menu has Background, with Color (calm tints with a light and a dark color, `rary-background-colors`, Default, Custom...) and Pattern (Dots, Grid, Cross, Lines, None). The patterns follow the zoom like the dots and cost at most about 0.4 ms for a full HD frame. `rary-set-background`, `rary-background`, `rary-board-changed-hook`.
+- Board files keep the appearance, the background and the edge colors (the optional object `board` and the edge key `color`).
+- Module: `rary-core-set-pattern` and `rary-core-set-edge-color`.
+- Action bar: after 0.25 s on a card, a small bar of icon buttons fades in above its top right corner (in the card when there is no room above), with tips: Edit, Copy, Duplicate, Color, Delete for a card; Edit, Visit source, Copy, Color, Delete for a node with a source; View, Copy, Replace image, Delete for an image; Focus, Restart, Delete for a live node. It follows the card when the view moves, keeps its screen size, stays while the pointer goes from the card to the bar, and hides on a press elsewhere and during a drag. `rary-node-actions-functions` adds buttons, `rary-action-bar` turns it off for a board.
+- Images: Insert image... in the background menu and `rary-insert-image` add an image node with the proportions of the image (96 to 480 world units on its long side). `C-y` and Paste here paste an image of the clipboard of another program (PNG data, a copied image file, an image file name). A drop of an image file adds an image node at the pointer. JPEG, GIF, WebP, BMP and TIFF files become PNG files with `image-convert`.
+- Image assets: pasted, inserted and dropped images go in `NAME.rary.assets/` next to the board file; a board with no file keeps them in a temporary directory until its first save. View image and Replace image... in the node menu of an image.
+- Groups: `G` and Group in the node menu put the selected nodes in a new group frame; New group in the background menu adds an empty one; Ungroup and Select members in the menu of a group. A group moves its members, takes a dropped node (with a drop highlight during the drag) and lets a dragged member out; copy, cut and duplicate take the members; a delete asks whether the members go too; nested groups work; each command is one undo step. Board files save `:group` and `:parent` in the data.
+- Hooks: `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-action-bar-functions`, `rary-file-before-write-functions`.
+- Module: `rary-core-set-action-bar`, `rary-core-set-action-bar-state`, `rary-core-image-size`, the hit type `"actions"` and the node effect `"drop"`. Ten line icons in `icons/`.
 
 ### Changed
 
@@ -126,6 +138,15 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New, pasted and duplicated nodes, Paste text as node and the undo of a delete pop in with the enter effect (or fade in when `rary-fx` is nil).
 - `rary-core-set-nodes` keeps the effects of an ID that stays.
 - The README and the project page show the visual feedback, the guides and the magnetic linking in a new GIF, a new video and two images; the film of `make showcase` shows the pop in of the cards, the card lift and the focus on the connections during the walk, and a magnetic link with a step edge.
+- A board shows the appearance button by default. With a toolbar of `rary-set-toolbar`, the button is at the end of that toolbar, after a separator; a click on it does not run `rary-toolbar-functions`.
+- In a dark theme, a colored card shows a calmer tone (0.42 of the saturation of its color, not 0.55).
+- A card body whose softened title color has too little contrast on its fill draws in the title color.
+- Board files save the name of an image file in the directory of the board file, or below it, relative to the board file.
+- A dragged node comes to the front with the nodes that go with it (the members of a group), above it in their order.
+- `rary-layout` does not move the members of a group.
+- The card stays lifted while the pointer is on its action bar.
+- The toolbar draws with shared bar code (same pixels).
+- The README documents the action bar, the images, the groups, the appearance and the background, with two new images (`docs/action-bar.png`, `docs/dark-grid.png`).
 
 ### Fixed
 
@@ -134,3 +155,6 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A long drag (longer than `echo-keystrokes`) no longer shows its mouse events ("down-mouse-1 drag-mouse-1") in the echo area: `rary-mouse-down` binds `echo-keystrokes` to 0.
 - A live node no longer cuts the end of its snapshot when a row has a glyph of a taller font (an emoji, a CJK character): the node drops the rows that the module cannot show.
 - On an agenda board, when Org takes a note of a state change (`org-log-done` set to `note`, or a state with `@`), the board saves the Org file after the note or its cancel, not before.
+- A change of the major mode in a node editor (`M-x org-mode`, `M-x markdown-mode`, `normal-mode`, a revert) no longer removes the header line buttons, the editor keys and the link to the node; a reference editor stays narrowed and keeps its live sync.
+- A board canvas reaches the right side of its window. Emacs kept one column free for the truncation glyph at the right side of the line, so the last 9 pixels of the canvas (and of a toolbar at the top right, with its tip) did not show. The truncation glyph of a board is now 1 pixel wide, the canvas stops 2 pixels before the side, and the default face of the board buffer fills these pixels in the board background.
+- `make showcase` removes its two `.elc` files also when it is interrupted, so no stale `.elc` file hides newer sources.
