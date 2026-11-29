@@ -1,7 +1,9 @@
-EMACS ?= /home/donovan/apps/emacs-canvas/bin/emacs
+# The first Emacs with canvas found: the author's build, then the one of
+# scripts/install-emacs-canvas.sh, then emacs in the path.
+EMACS ?= $(firstword $(wildcard $(HOME)/apps/emacs-canvas/bin/emacs $(HOME)/.local/opt/emacs-canvas/bin/emacs) emacs)
 CARGO = CARGO_BUILD_JOBS=4 nice -n 10 cargo
 
-.PHONY: build test bench-render demo bench showcase
+.PHONY: build test bench-render demo bench showcase install check
 
 build:
 	$(CARGO) build --release
@@ -36,3 +38,12 @@ bench: build
 
 live-demo: build
 	$(EMACS) -Q -L . -l rary-live -f rary-live-demo
+
+install:
+	scripts/install.sh
+
+# Byte-compile with warnings as errors, look for the em dash, run the tests.
+check: test
+	$(EMACS) -Q --batch -L . -L test --eval "(setq byte-compile-error-on-warn t)" \
+	  -f batch-byte-compile *.el test/*.el; status=$$?; rm -f *.elc test/*.elc; exit $$status
+	! git grep -nP '\x{2014}'
