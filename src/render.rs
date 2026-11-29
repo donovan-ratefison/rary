@@ -262,6 +262,64 @@ struct Slot {
     alpha: f64,
     /// Drawn by an `Image` node.
     image: Option<NodeImage>,
+    /// Visual effects. The default draws the node as without effects.
+    fx: Fx,
+    /// Underlined body text: the characters START..END, in the index space of `text_index_at`.
+    underline: Option<(usize, usize)>,
+}
+
+/// The visual effects of a node (see `Scene::set_node_fx`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fx {
+    /// Scale around the center of the node.
+    pub scale: f64,
+    /// Opacity factor, 0 to 1. It multiplies the opacity of `set_node_opacity`.
+    pub alpha: f64,
+    /// Hover lift, 0 to 1: the card moves up by LIFT_PX and its shadow grows.
+    pub lift: f64,
+    /// Neighbor ring, 0 to 1.
+    pub ring: f64,
+    /// Opacity of the port hint of a node that is not selected, 0 to 1.
+    pub port: f64,
+    /// Growth of the port, 0 to 1.
+    pub grow: f64,
+    /// Selection look, 0 to 1: the glow, the border and the handles of a selected node.
+    pub select: f64,
+    /// A ghost draws but has no hit and is not in the bounds.
+    pub ghost: bool,
+}
+
+impl Default for Fx {
+    fn default() -> Self {
+        Fx { scale: 1.0, alpha: 1.0, lift: 0.0, ring: 0.0, port: 0.0, grow: 0.0, select: 1.0, ghost: false }
+    }
+}
+
+/// The visual effects of an edge (see `Scene::set_edge_fx`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EdgeFx {
+    /// Width factor of the stroke and of the label border.
+    pub width: f64,
+    /// Mix toward the selection color, 0 to 1.
+    pub mix: f64,
+    /// Drawn part of the curve from the source, 0 to 1. The arrow head fades in at the end.
+    pub length: f64,
+    /// Opacity factor, 0 to 1. It multiplies the opacity that the edge gets from its nodes.
+    pub alpha: f64,
+}
+
+impl Default for EdgeFx {
+    fn default() -> Self {
+        EdgeFx { width: 1.0, mix: 0.0, length: 1.0, alpha: 1.0 }
+    }
+}
+
+/// Focus and context: the nodes and edges that are not in the sets fade toward the background.
+struct Focus {
+    /// 0 to 1: the part of the background color in the colors of the other elements.
+    dim: f64,
+    nodes: HashSet<String>,
+    edges: HashSet<String>,
 }
 
 /// Mapping of the minimap of the last frame: a pixel is (OX + K * X, OY + K * Y) for the world point X, Y.
@@ -333,6 +391,11 @@ pub struct Scene {
     /// Frame counter. The halos drop the images that the last frame did not use.
     frame: u64,
     pango: pango::Context,
+    /// Effects of the edges by edge ID. An edge without an entry has the default.
+    edge_fx: HashMap<String, EdgeFx>,
+    focus: Option<Focus>,
+    /// A copy of a frame and its opacity over the next frames (`crossfade_start`).
+    crossfade: Option<(ImageSurface, f64)>,
 }
 
 const PAD: f64 = 10.0;
@@ -358,6 +421,14 @@ const IMAGE_LABEL_W: f64 = 160.0;
 const PORT_PX: f64 = 5.0;
 /// Side of the resize handle.
 const HANDLE_PX: f64 = 9.0;
+/// Growth of the port radius at `Fx::grow` 1.
+const PORT_GROW: f64 = 0.4;
+/// Hover lift of a card at `Fx::lift` 1, in logical pixels.
+const LIFT_PX: f64 = 2.0;
+/// Shadow of a lifted card, drawn over the normal shadow with the opacity `Fx::lift`.
+const LIFT_SHADOW: [(f64, f64, f64); 2] = [(4.0, 6.0, 0.05), (9.0, 14.0, 0.035)];
+/// Ring of a neighbor card in focus: gap and width in logical pixels, opacity at `Fx::ring` 1.
+const RING: (f64, f64, f64) = (3.0, 1.5, 0.45);
 /// Border width of the resize handle.
 const HANDLE_BORDER_PX: f64 = 2.0;
 /// Length of an arrow head.
@@ -513,6 +584,19 @@ fn line_bars(layout: &pango::Layout, x: f64, top: f64) -> Vec<[f64; 4]> {
 }
 
 /// Width available for the text of a node.
+/// Underlines the characters A..B of the text of LAYOUT (a link under the pointer).
+/// The underline has the color of the text.
+fn underline(layout: &pango::Layout, a: usize, b: usize) {
+    let text = layout.text();
+    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i) as u32;
+    let attrs = layout.attributes().and_then(|l| l.copy()).unwrap_or_default();
+    let mut u = pango::AttrInt::new_underline(pango::Underline::Single);
+    u.set_start_index(byte(a));
+    u.set_end_index(byte(b));
+    attrs.insert(u);
+    layout.set_attributes(Some(&attrs));
+}
+
 fn inner_width(n: &Node) -> f64 {
     if n.kind == NodeKind::Frame { n.w } else { n.w - 2.0 * PAD }
 }
@@ -800,8 +884,8 @@ fn bubble(cr: &Context, [x, y, w, h]: [f64; 4], r: f64, tx: f64, t: f64, down: b
 /// and the sides repeat its middle row and column. So a frame draws a halo with one copy and
 /// no blur, and a zoom makes one image for each new box size.
 struct Halo {
-    /// Corner radius in pixels, pixel scale, color and opacity factor of the sprite.
-    key: (f64, f64, u32, f64),
+    /// Corner radius in pixels, pixel scale, color, opacity factor and kind (`halo`) of the sprite.
+    key: (f64, f64, u32, f64, u8),
     sprite: ImageSurface,
     /// The middle row and the middle column of the sprite, repeated.
     row: SurfacePattern,
@@ -819,8 +903,8 @@ struct Halo {
 
 impl Halo {
     /// LAYERS are (y offset, spread, opacity) in pixels. They add up to a soft edge.
-    fn new(key: (f64, f64, u32, f64), layers: &[(f64, f64, f64)]) -> Result<Halo, cairo::Error> {
-        let (r, _, color, k_alpha) = key;
+    fn new(key: (f64, f64, u32, f64, u8), layers: &[(f64, f64, f64)]) -> Result<Halo, cairo::Error> {
+        let (r, _, color, k_alpha, _) = key;
         let max = |f: fn(&(f64, f64, f64)) -> f64| layers.iter().map(f).fold(0.0, f64::max);
         let (side, top, bottom) = (max(|l| l.1), max(|l| l.1 - l.0), max(|l| l.0 + l.1));
         let m = side.max(top).max(bottom);
@@ -856,7 +940,10 @@ impl Halo {
     /// Draws the halo around the box X0 Y0 X1 Y1 in whole pixels in FRAME. CR has the
     /// identity matrix. A box smaller than the corner parts gets no halo. A box larger than
     /// HALO_MAX_PX gets its nine parts each time, so that the cache stays small.
-    fn draw(&mut self, cr: &Context, [x0, y0, x1, y1]: [f64; 4], frame: u64) -> Result<(), cairo::Error> {
+    /// ALPHA under 1 paints the halo with that opacity.
+    // ponytail: the nine-part path of a box larger than HALO_MAX_PX ignores ALPHA; such a
+    // box is a very large selected node or card at a large zoom.
+    fn draw(&mut self, cr: &Context, [x0, y0, x1, y1]: [f64; 4], frame: u64, alpha: f64) -> Result<(), cairo::Error> {
         let (k, side, top, bottom) = (self.k, self.side, self.top, self.bottom);
         let (w, h) = (x1 - x0, y1 - y0);
         if w < 2.0 * k + 1.0 || h < 2.0 * k + 1.0 {
@@ -889,7 +976,13 @@ impl Halo {
                 cr.rectangle(x, y, w, h);
             }
         }
-        cr.fill()
+        if alpha >= 1.0 {
+            return cr.fill();
+        }
+        cr.save()?;
+        cr.clip();
+        cr.paint_with_alpha(alpha)?;
+        cr.restore()
     }
 
     /// Draws the halo of the box X0 Y0 X1 Y1 in nine parts.
@@ -922,6 +1015,12 @@ impl Halo {
     }
 }
 
+/// Theme T with each color mixed with the background by D (the focus fade).
+fn dim_theme(t: &Theme, d: f64) -> Theme {
+    let f = |c: u32| mix(c, t.background, d);
+    Theme { fill: f(t.fill), border: f(t.border), title: f(t.title), text: f(t.text), edge: f(t.edge), selection: f(t.selection), ..t.clone() }
+}
+
 /// Color A mixed with color B: T = 0 gives A, T = 1 gives B.
 pub(crate) fn mix(a: u32, b: u32, t: f64) -> u32 {
     let ch = |s: u32| {
@@ -938,6 +1037,22 @@ struct Visible<'a> {
     /// The edge or one of its nodes is selected.
     sel: bool,
     alpha: f64,
+    fx: EdgeFx,
+    /// The fade of the focus toward the background, 0 when the edge is in focus.
+    dim: f64,
+}
+
+/// NODE moved up by its hover lift, PX world units per logical pixel.
+fn lifted(n: &Node, fx: Fx, px: f64) -> Node {
+    Node { y: n.y - fx.lift * LIFT_PX * px, ..n.clone() }
+}
+
+/// The part of the Bezier curve P from its start to the parameter T (de Casteljau).
+fn sub_curve(p: &[(f64, f64); 4], t: f64) -> [(f64, f64); 4] {
+    let l = |a: (f64, f64), b: (f64, f64)| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    let (p01, p12, p23) = (l(p[0], p[1]), l(p[1], p[2]), l(p[2], p[3]));
+    let (p012, p123) = (l(p01, p12), l(p12, p23));
+    [p[0], p01, p012, l(p012, p123)]
 }
 
 /// Dash style of an edge kind: 0 solid, 1 dashed, 2 flow.
@@ -954,25 +1069,39 @@ fn dash_style(k: EdgeKind) -> u8 {
 /// Solid edges go through MASK (see stroke.rs): Cairo strokes many long edges much slower.
 fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: f64, px: f64, time: f64) -> Result<(), cairo::Error> {
     let sel = g[0].sel;
-    let head = HEAD_PX * px * if sel { 1.15 } else { 1.0 };
-    let width = (if sel { EDGE_SEL_PX } else { EDGE_PX }) * px;
+    // The effects of the first edge: a group of more than one edge has the default effects.
+    let fx = g[0].fx;
+    let head = HEAD_PX * px * if sel { 1.15 } else { 1.0 } * fx.width.sqrt();
+    let width = (if sel { EDGE_SEL_PX } else { EDGE_PX }) * px * fx.width;
+    // A growing edge draws the first part of its curve, and its head fades in at the tip.
+    let len = fx.length;
+    if len <= 0.0 {
+        return Ok(());
+    }
+    let part = |v: &Visible| if len < 1.0 { sub_curve(&v.p, len) } else { v.p };
+    let head_alpha = if len < 1.0 { ((len - 0.7) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+    let cut = head_alpha >= 1.0;
     if dash_style(g[0].e.kind) == 0 {
         // The same curves as `add_curve`, in pixels.
         let m = cr.matrix();
         for v in g {
-            let p = if v.e.kind == EdgeKind::Line { v.p } else { cut_end(&v.p, head * 0.7) };
+            let q = part(v);
+            let p = if v.e.kind == EdgeKind::Line || !cut { q } else { cut_end(&q, head * 0.7) };
             mask.curve(&p.map(|(x, y)| m.transform_point(x, y)), width * m.xx() / 2.0);
         }
         let f = |s: u32| ((color >> s) & 0xff) as f64 / 255.0;
         mask.paint(cr, (f(16), f(8), f(0), alpha))?;
-        for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
-            add_head(cr, &v.p, head);
+        if head_alpha <= 0.0 {
+            return Ok(());
         }
-        rgba(cr, color, alpha);
+        for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
+            add_head(cr, &part(v), head);
+        }
+        rgba(cr, color, alpha * head_alpha);
         return cr.fill();
     }
     for v in g {
-        add_curve(cr, &v.p, (v.e.kind != EdgeKind::Line).then_some(head));
+        add_curve(cr, &part(v), (v.e.kind != EdgeKind::Line && cut).then_some(head));
     }
     cr.set_line_width(width);
     match dash_style(g[0].e.kind) {
@@ -990,9 +1119,13 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
     rgba(cr, color, alpha);
     cr.stroke()?;
     cr.set_dash(&[], 0.0);
-    for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
-        add_head(cr, &v.p, head);
+    if head_alpha <= 0.0 {
+        return Ok(());
     }
+    for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
+        add_head(cr, &part(v), head);
+    }
+    rgba(cr, color, alpha * head_alpha);
     cr.fill()
 }
 
@@ -1038,6 +1171,9 @@ impl Default for Scene {
             mask: None,
             frame: 0,
             pango,
+            edge_fx: HashMap::new(),
+            focus: None,
+            crossfade: None,
         }
     }
 }
@@ -1066,7 +1202,7 @@ impl Scene {
     }
 
     /// Replaces all nodes. Keeps the layouts of a node whose text and size did not change,
-    /// and the image of a node whose ID stays.
+    /// and the image, the effects and the underline of a node whose ID stays.
     /// Returns the duplicate ID if there is one; the scene does not change then.
     pub fn set_nodes(&mut self, nodes: Vec<Node>) -> Result<(), String> {
         let mut index = HashMap::with_capacity(nodes.len());
@@ -1079,8 +1215,8 @@ impl Scene {
         self.slots = nodes
             .into_iter()
             .map(|node| match old.remove(&node.id) {
-                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image },
-                None => Slot { node, text: None, alpha: 1.0, image: None },
+                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, fx: s.fx, underline: s.underline },
+                None => Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), underline: None },
             })
             .collect();
         self.index = index;
@@ -1099,7 +1235,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None });
+                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), underline: None });
             }
         }
     }
@@ -1138,6 +1274,93 @@ impl Scene {
         true
     }
 
+    /// Sets the effect PROP of the node to V: "scale" (0 to 4), "alpha", "lift", "ring", "port",
+    /// "grow", "select" (0 to 1) or "ghost" (non-zero is true). Err for an unknown ID, an
+    /// unknown PROP or a value out of range.
+    pub fn set_node_fx(&mut self, id: &str, prop: &str, v: f64) -> Result<(), String> {
+        let &i = self.index.get(id).ok_or_else(|| format!("Unknown node ID: {id}"))?;
+        let fx = &mut self.slots[i].fx;
+        let (slot, max) = match prop {
+            "scale" => (&mut fx.scale, 4.0),
+            "alpha" => (&mut fx.alpha, 1.0),
+            "lift" => (&mut fx.lift, 1.0),
+            "ring" => (&mut fx.ring, 1.0),
+            "port" => (&mut fx.port, 1.0),
+            "grow" => (&mut fx.grow, 1.0),
+            "select" => (&mut fx.select, 1.0),
+            "ghost" => {
+                fx.ghost = v != 0.0;
+                return Ok(());
+            }
+            _ => return Err(format!("Unknown node effect: {prop}")),
+        };
+        if !(0.0..=max).contains(&v) {
+            return Err(format!("Bad value {v} for the node effect {prop}"));
+        }
+        *slot = v;
+        Ok(())
+    }
+
+    /// Sets the effect PROP of the edge to V: "width" (0.5 to 4), "mix", "length" or "alpha"
+    /// (0 to 1).
+    /// Err for an unknown ID, an unknown PROP or a value out of range.
+    pub fn set_edge_fx(&mut self, id: &str, prop: &str, v: f64) -> Result<(), String> {
+        if !self.edges.iter().any(|e| e.id == id) {
+            return Err(format!("Unknown edge ID: {id}"));
+        }
+        let (range, f): (_, fn(&mut EdgeFx) -> &mut f64) = match prop {
+            "width" => (0.5..=4.0, |f| &mut f.width),
+            "mix" => (0.0..=1.0, |f| &mut f.mix),
+            "length" => (0.0..=1.0, |f| &mut f.length),
+            "alpha" => (0.0..=1.0, |f| &mut f.alpha),
+            _ => return Err(format!("Unknown edge effect: {prop}")),
+        };
+        if !range.contains(&v) {
+            return Err(format!("Bad value {v} for the edge effect {prop}"));
+        }
+        let fx = self.edge_fx.entry(id.to_string()).or_default();
+        *f(fx) = v;
+        if *fx == EdgeFx::default() {
+            self.edge_fx.remove(id);
+        }
+        Ok(())
+    }
+
+    /// Fades the nodes and edges that are not in NODES and EDGES toward the background by DIM
+    /// (0 to 1). DIM 0 turns the focus off.
+    pub fn set_focus(&mut self, dim: f64, nodes: HashSet<String>, edges: HashSet<String>) {
+        self.focus = (dim > 0.0).then_some(Focus { dim: dim.min(1.0), nodes, edges });
+    }
+
+    /// Underlines the body characters START..END of the node, or nothing for None.
+    /// Returns false when the ID is unknown.
+    pub fn set_underline(&mut self, id: &str, range: Option<(usize, usize)>) -> bool {
+        let Some(&i) = self.index.get(id) else { return false };
+        let s = &mut self.slots[i];
+        if s.underline != range {
+            s.underline = range;
+            s.text = None;
+        }
+        true
+    }
+
+    /// Keeps a copy of PIXELS (a frame of W x H pixels, ARGB32). The next renders paint it
+    /// over the new frame with the opacity of `set_crossfade` (1 at the start).
+    pub fn crossfade_start(&mut self, pixels: &[u32], w: i32, h: i32) -> Result<(), cairo::Error> {
+        let data: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
+        let copy = ImageSurface::create_for_data(data, Format::ARgb32, w, h, w * 4)?;
+        self.crossfade = Some((copy, 1.0));
+        Ok(())
+    }
+
+    /// Sets the opacity of the crossfade copy, 0 to 1. 0 drops the copy.
+    pub fn set_crossfade(&mut self, alpha: f64) {
+        match &mut self.crossfade {
+            Some(c) if alpha > 0.0 => c.1 = alpha.min(1.0),
+            _ => self.crossfade = None,
+        }
+    }
+
     /// Sets the image of the node: the file at PATH (`.svg` or PNG), or no image for None.
     /// Returns None when the ID is unknown, else true when the file is read.
     pub fn set_node_image(&mut self, id: &str, path: Option<&Path>, tint: Option<u32>, flip: bool) -> Option<bool> {
@@ -1150,7 +1373,7 @@ impl Scene {
 
     /// Bounding box [X Y W H] of all nodes, or None when there is no node.
     pub fn bounds(&self) -> Option<[f64; 4]> {
-        let mut it = self.nodes();
+        let mut it = self.slots.iter().filter(|s| !s.fx.ghost).map(|s| &s.node);
         let n = it.next()?;
         let b = it.fold([n.x, n.y, n.x + n.w, n.y + n.h], |b, n| {
             [b[0].min(n.x), b[1].min(n.y), b[2].max(n.x + n.w), b[3].max(n.y + n.h)]
@@ -1188,6 +1411,7 @@ impl Scene {
 
     /// Replaces all edges.
     pub fn set_edges(&mut self, edges: Vec<Edge>) {
+        self.edge_fx.retain(|id, _| edges.iter().any(|e| &e.id == id));
         self.edges = edges;
         self.labels.clear();
     }
@@ -1205,6 +1429,7 @@ impl Scene {
         let Some(i) = self.edges.iter().position(|e| e.id == id) else { return false };
         self.edges.remove(i);
         self.selected_edges.remove(id);
+        self.edge_fx.remove(id);
         true
     }
 
@@ -1294,6 +1519,9 @@ impl Scene {
             // The same layout as `text_height`. A height limit only when the body does not
             // fit: Pango can drop the last line at a limit equal to the height of the text.
             let body = body_layout(&self.pango, &self.font, n);
+            if let Some((a, b)) = self.slots[i].underline {
+                underline(&body, a, b);
+            }
             let room = n.h - PAD - body_top;
             if units(body.size().1) > room + 0.01 {
                 body.set_height(((room * pango::SCALE as f64) as i32).max(1));
@@ -1360,16 +1588,21 @@ impl Scene {
     pub fn hit(&mut self, x: f64, y: f64, tol: f64) -> Option<(&'static str, String, &'static str)> {
         let px = self.pixel_scale / self.zoom;
         for i in (0..self.slots.len()).rev() {
-            let n = &self.slots[i].node;
-            if n.kind == NodeKind::Caption {
+            let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
+            if n.kind == NodeKind::Caption || fx.ghost {
                 continue;
             }
             let (nx, ny, w, h) = (n.x, n.y, n.w, n.h);
-            // An image node has no port and no resize handle.
-            if n.kind != NodeKind::Image && self.selected_nodes.contains(&n.id) {
-                if ((x - nx - w).powi(2) + (y - ny - h / 2.0).powi(2)).sqrt() <= PORT_PX * px + tol {
-                    return Some(("node", n.id.clone(), "port"));
-                }
+            let selected = self.selected_nodes.contains(&n.id);
+            // An image node has no port and no resize handle. A port hint that shows is a port.
+            let port = selected || (fx.port >= 0.5 && matches!(n.kind, NodeKind::Card | NodeKind::Text));
+            if n.kind != NodeKind::Image
+                && port
+                && ((x - nx - w).powi(2) + (y - ny - h / 2.0).powi(2)).sqrt() <= PORT_PX * (1.0 + PORT_GROW * fx.grow) * px + tol
+            {
+                return Some(("node", n.id.clone(), "port"));
+            }
+            if n.kind != NodeKind::Image && selected {
                 let half = HANDLE_PX / 2.0 * px + tol;
                 if (x - nx - w).abs() <= half && (y - ny - h).abs() <= half {
                     return Some(("node", n.id.clone(), "resize"));
@@ -1413,26 +1646,37 @@ impl Scene {
         };
         let cr = Context::new(&surface)?;
         self.draw(&cr, width as f64, height as f64, view)?;
+        // The crossfade copy over the new frame. A copy of another size does not draw.
+        if let Some((copy, a)) = &self.crossfade {
+            if (copy.width(), copy.height()) == (width, height) {
+                cr.identity_matrix();
+                cr.set_source_surface(copy, 0.0, 0.0)?;
+                cr.paint_with_alpha(*a)?;
+            }
+        }
         drop(cr);
         surface.flush();
         Ok(())
     }
 
-    /// The shadow (GLOW false) or the glow (GLOW true) for the corner radius R in pixels.
-    fn halo(&mut self, r: f64, glow: bool) -> Result<&mut Halo, cairo::Error> {
+    /// The shadow (KIND 0), the glow (KIND 1) or the lift shadow (KIND 2) for the corner
+    /// radius R in pixels.
+    fn halo(&mut self, r: f64, kind: u8) -> Result<&mut Halo, cairo::Error> {
         let s = self.pixel_scale;
         let t = &self.theme;
+        let glow = kind == 1;
         let key = match glow {
-            true => (r, s, t.selection, 1.0),
-            false => (r, s, 0x000000, if tone::dark(t.background) { 3.0 } else { 1.0 }),
+            true => (r, s, t.selection, 1.0, kind),
+            false => (r, s, 0x000000, if tone::dark(t.background) { 3.0 } else { 1.0 }, kind),
         };
         if let Some(i) = self.halos.iter().position(|h| h.key == key) {
             return Ok(&mut self.halos[i]);
         }
         let whole = |v: f64| (v * s).round();
-        let layers: Vec<_> = match glow {
-            true => GLOW.iter().map(|&(w, a)| (0.0, whole(w), a)).collect(),
-            false => SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
+        let layers: Vec<_> = match kind {
+            1 => GLOW.iter().map(|&(w, a)| (0.0, whole(w), a)).collect(),
+            0 => SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
+            _ => LIFT_SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
         };
         // ponytail: a small cache that drops all sprites when it is full; a zoom makes at most
         // one sprite for each whole pixel of corner radius.
@@ -1690,7 +1934,7 @@ impl Scene {
         let (node, accent) = (p.node.clone(), p.accent);
         let buttons: Vec<_> = p.buttons.iter().map(|(k, i)| (k.clone(), i.clone())).collect();
         let frame = self.frame;
-        self.halo((POP_RADIUS * s).round(), false)?.draw(cr, [x, y, x + w, y + h], frame)?;
+        self.halo((POP_RADIUS * s).round(), 0)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
         let (r, tip, lw) = (POP_RADIUS * s, POP_TIP * s, s.round().max(1.0));
         let tx = cx.clamp(x + r + tip, x + w - r - tip);
         bubble(cr, [x + lw / 2.0, y + lw / 2.0, w - lw, h - lw], r, tx, tip, down);
@@ -1756,7 +2000,7 @@ impl Scene {
         let (x0, y0) = ((width - m - w).round(), (height - m - h).round());
         let line = s.round().max(1.0);
         let frame = self.frame;
-        self.halo((RADIUS * s).round(), false)?.draw(cr, [x0, y0, x0 + w, y0 + h], frame)?;
+        self.halo((RADIUS * s).round(), 0)?.draw(cr, [x0, y0, x0 + w, y0 + h], frame, 1.0)?;
         let t = &self.theme;
         rounded(cr, x0 + line / 2.0, y0 + line / 2.0, w - line, h - line, RADIUS * s);
         rgba(cr, t.fill, 0.92);
@@ -1867,16 +2111,22 @@ impl Scene {
         self.draw_decor(cr, false, world, view, vis, px)?;
 
         // Edges: one stroke and one fill for each group (selected, dash style) of opaque
-        // edges, then one for each faded edge.
+        // edges (the faded edges of the focus first), then one for each faded edge or edge
+        // with effects.
+        let focus_dim = self.focus.as_ref().map_or(0.0, |f| f.dim);
         let mut visible = Vec::new();
         for e in &self.edges {
             let (Some(&ia), Some(&ib)) = (self.index.get(&e.from), self.index.get(&e.to)) else { continue };
             let (a, b) = (&self.slots[ia], &self.slots[ib]);
-            let alpha = a.alpha.min(b.alpha);
+            let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
+            let alpha = (a.alpha * a.fx.alpha).min(b.alpha * b.fx.alpha) * fx.alpha;
             if alpha <= 0.0 {
                 continue;
             }
-            let p = curve(&a.node, &b.node);
+            let p = match (a.fx.lift, b.fx.lift) {
+                (0.0, 0.0) => curve(&a.node, &b.node),
+                _ => curve(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px)),
+            };
             let xs = p.map(|q| q.0);
             let ys = p.map(|q| q.1);
             let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
@@ -1885,25 +2135,37 @@ impl Scene {
                 let sel = self.selected_edges.contains(&e.id)
                     || (!self.selected_nodes.is_empty()
                         && (self.selected_nodes.contains(&e.from) || self.selected_nodes.contains(&e.to)));
-                visible.push(Visible { p, e, sel, alpha });
+                let dim = match &self.focus {
+                    Some(f) if !f.edges.contains(&e.id) => focus_dim,
+                    _ => 0.0,
+                };
+                visible.push(Visible { p, e, sel, alpha, fx, dim });
             }
         }
-        let color = |sel: bool| if sel { t.selection } else { t.edge };
+        // The color of an edge: the selection mix of its effects, then the fade of the focus.
+        let color = |v: &Visible| {
+            let c = if v.sel { t.selection } else { t.edge };
+            let c = if v.fx.mix > 0.0 { mix(c, t.selection, v.fx.mix) } else { c };
+            if v.dim > 0.0 { mix(c, t.background, v.dim) } else { c }
+        };
+        let plain = |v: &Visible| v.alpha >= 1.0 && v.fx == EdgeFx::default();
         let size = (width as i32, height as i32);
         let mut mask = self.mask.take().filter(|m| m.size() == size).unwrap_or_else(|| Mask::new(size.0, size.1));
-        for sel in [false, true] {
-            for style in 0..3 {
-                let g: Vec<_> = visible
-                    .iter()
-                    .filter(|v| v.sel == sel && v.alpha >= 1.0 && dash_style(v.e.kind) == style)
-                    .collect();
-                if !g.is_empty() {
-                    edge_group(cr, &mut mask, &g, color(sel), 1.0, px, self.time)?;
+        for dimmed in [true, false] {
+            for sel in [false, true] {
+                for style in 0..3 {
+                    let g: Vec<_> = visible
+                        .iter()
+                        .filter(|v| (v.dim > 0.0) == dimmed && v.sel == sel && plain(v) && dash_style(v.e.kind) == style)
+                        .collect();
+                    if !g.is_empty() {
+                        edge_group(cr, &mut mask, &g, color(g[0]), 1.0, px, self.time)?;
+                    }
                 }
             }
         }
-        for v in visible.iter().filter(|v| v.alpha < 1.0) {
-            edge_group(cr, &mut mask, &[v], color(v.sel), v.alpha, px, self.time)?;
+        for v in visible.iter().filter(|v| !plain(v)) {
+            edge_group(cr, &mut mask, &[v], color(v), v.alpha, px, self.time)?;
         }
         self.mask = Some(mask);
         if draw_text {
@@ -1924,12 +2186,24 @@ impl Scene {
                 let (mx, my) = bezier(&v.p, 0.5);
                 let radius = if l.line_count() > 1 { LABEL_RADIUS } else { (lh + 4.0) / 2.0 };
                 rounded(cr, mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, lw + 12.0, lh + 4.0, radius);
-                rgba(cr, t.background, v.alpha);
+                // A growing edge shows its label with the part of the curve that it draws.
+                let alpha = v.alpha * v.fx.length;
+                rgba(cr, t.background, alpha);
                 cr.fill_preserve()?;
-                rgba(cr, if v.sel { t.selection } else { t.border }, v.alpha);
-                cr.set_line_width(px);
+                let (mut border, mut ink) = if v.sel { (t.selection, t.selection) } else { (t.border, t.text) };
+                if v.fx != EdgeFx::default() || v.dim > 0.0 {
+                    // A wider edge has a stronger pill border, in the tone of the edge.
+                    let strong = ((v.fx.width - 1.0) * 2.0).clamp(0.0, 1.0);
+                    border = mix(border, if v.sel { t.selection } else { t.edge }, strong);
+                    border = mix(border, t.selection, v.fx.mix);
+                    ink = mix(ink, t.selection, v.fx.mix);
+                    border = mix(border, t.background, v.dim);
+                    ink = mix(ink, t.background, v.dim);
+                }
+                rgba(cr, border, alpha);
+                cr.set_line_width(px * v.fx.width.max(1.0));
                 cr.stroke()?;
-                rgba(cr, if v.sel { t.selection } else { t.text }, v.alpha);
+                rgba(cr, ink, alpha);
                 text_at(mx - lw / 2.0 - lx, my - lh / 2.0);
                 pangocairo::functions::show_layout(cr, l);
                 cr.set_matrix(world);
@@ -1939,11 +2213,20 @@ impl Scene {
         let dark = tone::dark(t.background) && !self.exact_colors;
         // Text colors by fill color: few colors, many cards.
         let mut colors: HashMap<u32, (u32, u32)> = HashMap::new();
+        // The theme of the nodes that the focus fades.
+        let faded_theme = self.focus.as_ref().map(|f| dim_theme(&t, f.dim));
         self.drawn = 0;
         for i in 0..self.slots.len() {
-            let alpha = self.slots[i].alpha;
+            let fx = self.slots[i].fx;
             let nd = &self.slots[i].node;
             let (x, y, w, h, kind, color) = (nd.x, nd.y, nd.w, nd.h, nd.kind, nd.color);
+            let d = match &self.focus {
+                Some(f) if !f.nodes.contains(&nd.id) => f.dim,
+                _ => 0.0,
+            };
+            // An image fades with its opacity: it has no theme colors.
+            let alpha = self.slots[i].alpha * fx.alpha * if kind == NodeKind::Image { 1.0 - d } else { 1.0 };
+            let y = if fx.lift != 0.0 { y - fx.lift * LIFT_PX * px } else { y };
             // The box of the node and its text: a frame title is above the frame, the label
             // of an image is below it.
             let [bx0, by0, bx1, by1] = match kind {
@@ -1977,7 +2260,24 @@ impl Scene {
                 (false, Some(c)) if kind == NodeKind::Card => mix(c, title_c, 0.18),
                 _ => t.border,
             };
-            let bw = whole(if selected { 2.0 } else { 1.0 });
+            // The selection look grows in, and a lifted card has a stronger border.
+            let border = match (selected, color) {
+                (true, Some(c)) if fx.select < 1.0 && kind == NodeKind::Card => mix(mix(c, title_c, 0.18), t.selection, fx.select),
+                (true, _) if fx.select < 1.0 => mix(t.border, t.selection, fx.select),
+                (false, _) if fx.lift > 0.0 => mix(border, title_c, 0.15 * fx.lift),
+                _ => border,
+            };
+            let bw = whole(if selected { 1.0 + fx.select } else { 1.0 });
+            // The focus fades the colors of the other nodes toward the background.
+            let (fill, title_c, text_c, border, color) = match d > 0.0 {
+                true => (mix(fill, t.background, d), mix(title_c, t.background, d), mix(text_c, t.background, d),
+                         mix(border, t.background, d), color.map(|c| mix(c, t.background, d))),
+                false => (fill, title_c, text_c, border, color),
+            };
+            let t = match &faded_theme {
+                Some(ft) if d > 0.0 => ft,
+                _ => &t,
+            };
             let (x0, y0) = (snap_x(x), snap_y(y));
             let (x1, y1) = (snap_x(x + w).max(x0 + dev), snap_y(y + h).max(y0 + dev));
             // Corner radius in whole screen pixels. Under 2 pixels or the border width, the corners are square.
@@ -1985,7 +2285,7 @@ impl Scene {
             let r = if r < 2.0 * dev || r < bw { 0.0 } else { r };
             // A faded node draws into a group of its size (with its shadow and handles), then
             // paints it with its opacity. An opaque node needs no group.
-            let faded = alpha < 1.0;
+            let faded = alpha < 1.0 || fx.scale != 1.0;
             if faded {
                 let m = (GLOW_PX + HANDLE_PX + 4.0) * px;
                 cr.save()?;
@@ -2002,11 +2302,15 @@ impl Scene {
                 let to_px = |v: f64, o: f64| ((v - o) * z).round();
                 let b = [to_px(x0, view.x), to_px(y0, view.y), to_px(x1, view.x), to_px(y1, view.y)];
                 cr.identity_matrix();
+                let shade = 1.0 - d;
                 if tools {
-                    self.halo((r * z).round(), true)?.draw(cr, b, frame)?;
+                    self.halo((r * z).round(), 1)?.draw(cr, b, frame, fx.select * shade)?;
                 }
                 if shadow {
-                    self.halo((r * z).round(), false)?.draw(cr, b, frame)?;
+                    self.halo((r * z).round(), 0)?.draw(cr, b, frame, shade)?;
+                    if fx.lift > 0.0 {
+                        self.halo((r * z).round(), 2)?.draw(cr, b, frame, fx.lift * shade)?;
+                    }
                 }
                 cr.set_matrix(world);
             }
@@ -2021,6 +2325,15 @@ impl Scene {
                 }
                 rgb(cr, if kind == NodeKind::Frame && !selected { mix(t.border, t.background, 0.2) } else { border });
                 cr.set_line_width(bw);
+                cr.stroke()?;
+            }
+            if fx.ring > 0.0 {
+                // A neighbor in focus: a thin ring in the selection color around the node.
+                let (gap, rw, ra) = RING;
+                let g = (gap + rw / 2.0) * px;
+                rounded(cr, x0 - g, y0 - g, x1 - x0 + 2.0 * g, y1 - y0 + 2.0 * g, r + g);
+                rgba(cr, t.selection, ra * fx.ring);
+                cr.set_line_width(rw * px);
                 cr.stroke()?;
             }
 
@@ -2129,28 +2442,48 @@ impl Scene {
                 }
             }
 
-            if tools {
+            // The port of a selected node, or the port hint of a card that is not selected.
+            let port = match tools {
+                true => fx.select,
+                false if matches!(kind, NodeKind::Card | NodeKind::Text) => fx.port,
+                false => 0.0,
+            };
+            let ink = |c: u32, a: f64| if a >= 1.0 { rgb(cr, c) } else { rgba(cr, c, a) };
+            if port > 0.0 {
                 // Port: a disc with a ring in the background color.
                 let (cx, cy) = (x + w, y + h / 2.0);
-                rgb(cr, t.background);
-                cr.arc(cx, cy, (PORT_PX + 1.5) * px, 0.0, std::f64::consts::TAU);
+                let k = 1.0 + PORT_GROW * fx.grow;
+                ink(t.background, port);
+                cr.arc(cx, cy, (PORT_PX * k + 1.5) * px, 0.0, std::f64::consts::TAU);
                 cr.fill()?;
-                rgb(cr, t.selection);
-                cr.arc(cx, cy, PORT_PX * px, 0.0, std::f64::consts::TAU);
+                ink(t.selection, port);
+                cr.arc(cx, cy, PORT_PX * k * px, 0.0, std::f64::consts::TAU);
                 cr.fill()?;
+            }
+            if tools {
                 // Resize handle: a hollow square centered on the corner, on pixel edges.
                 let (hx, hy) = (snap_x(x + w - HANDLE_PX / 2.0 * px), snap_y(y + h - HANDLE_PX / 2.0 * px));
                 let side = whole(HANDLE_PX);
-                rgb(cr, t.selection);
+                ink(t.selection, fx.select);
                 cr.rectangle(hx, hy, side, side);
                 cr.fill()?;
-                rgb(cr, t.background);
+                ink(t.background, fx.select);
                 let b = whole(HANDLE_BORDER_PX);
                 cr.rectangle(hx + b, hy + b, side - 2.0 * b, side - 2.0 * b);
                 cr.fill()?;
             }
             if faded {
-                cr.pop_group_to_source()?;
+                if fx.scale != 1.0 {
+                    // Scale the group around the center of the node, in pixels. The pattern
+                    // matrix of the group is the world matrix.
+                    let group = cr.pop_group()?;
+                    let (cx, cy) = world.transform_point(x + w / 2.0, y + h / 2.0);
+                    let k = 1.0 / fx.scale;
+                    group.set_matrix(Matrix::multiply(&group.matrix(), &Matrix::new(k, 0.0, 0.0, k, cx * (1.0 - k), cy * (1.0 - k))));
+                    cr.set_source(&group)?;
+                } else {
+                    cr.pop_group_to_source()?;
+                }
                 cr.paint_with_alpha(alpha)?;
                 cr.restore()?;
             }
@@ -2949,3 +3282,7 @@ mod tests {
         assert_ne!(minimap(vec![node("a", 0.0, 0.0), Node { kind: NodeKind::Card, x: 20.0, y: 10.0, w: 40.0, h: 20.0, ..cap }]), card);
     }
 }
+
+#[cfg(test)]
+#[path = "fx_tests.rs"]
+mod fx_tests;

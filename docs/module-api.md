@@ -70,6 +70,12 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
 | `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
+| `(rary-core-set-node-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of node ID to the number VALUE. See "Effects" below. |
+| `(rary-core-set-edge-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of edge ID to the number VALUE. See "Effects" below. |
+| `(rary-core-set-focus BOARD DIM NODE-IDS EDGE-IDS)` | Fade the nodes and edges that are not in the vectors NODE-IDS and EDGE-IDS toward the background by DIM (0.0 to 1.0). 0.0 turns the focus off. See "Effects" below. |
+| `(rary-core-set-node-underline BOARD ID START END)` | Underline the body characters START to END (0-based, END not included, the index space of `rary-core-text-index-at`) of node ID, in the color of the text. START nil removes the underline. The node text is laid out again. |
+| `(rary-core-crossfade-start BOARD CANVAS)` | Keep a copy of the pixels of the canvas image CANVAS: the last frame. The next renders paint the copy over the new frame with the opacity of `rary-core-set-crossfade`, 1.0 at the start. A copy of another size than the canvas does not draw. |
+| `(rary-core-set-crossfade BOARD ALPHA)` | Set the opacity of the crossfade copy, 0.0 to 1.0. 0.0 drops the copy. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
 
@@ -77,6 +83,67 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 - `FONT` is a Pango font description string, for example `"Sans 10"`. The
   title uses the semibold variant of this font (bold when the font has no
   semibold face).
+
+## Effects
+
+Small visual states for hover, enter and leave animations. The Elisp side
+changes them at each frame of a transition (see `rary-fx.el`). A node, an
+edge and a board with the default values draw exactly as without effects:
+no group and no extra surface.
+
+`(rary-core-set-node-fx BOARD ID PROP VALUE)`, PROP a string:
+
+| PROP | Default | Range | Effect |
+|---|---|---|---|
+| `"scale"` | 1.0 | 0.0 to 4.0 | Scale of the node around its center. A node with a scale other than 1.0 draws in a group, as a faded node. The hit test does not change. |
+| `"alpha"` | 1.0 | 0.0 to 1.0 | Opacity factor. It multiplies the opacity of `rary-core-set-node-opacity`. |
+| `"lift"` | 0.0 | 0.0 to 1.0 | Hover lift: the node draws 2 logical pixels higher at 1.0, with its edges. A `"card"` gets a second, larger and softer shadow with this opacity, and its border mixes 15 % toward the title color. The hit test does not change. |
+| `"ring"` | 0.0 | 0.0 to 1.0 | A thin ring (1.5 logical pixels, 3 logical pixels out of the box) in the selection color, with an opacity of 0.45 at 1.0. |
+| `"port"` | 0.0 | 0.0 to 1.0 | Opacity of the port of a `"card"` or `"text"` node that is not selected. From 0.5, the hit test finds the port (`"port"` part), as on a selected node. |
+| `"grow"` | 0.0 | 0.0 to 1.0 | Growth of the port: the radius is 1.4 times larger at 1.0, in the draw and in the hit test. |
+| `"select"` | 1.0 | 0.0 to 1.0 | The selection look of a selected node: the opacity of the glow, of the port and of the resize handle, the border color from the normal border to the selection color, and a border width of 1 + VALUE logical pixels. |
+| `"ghost"` | 0 | any number | Non-zero: the node draws, but the hit test skips it and `rary-core-bounds` does not count it. For a node that leaves the model and fades out. |
+
+`(rary-core-set-edge-fx BOARD ID PROP VALUE)`, PROP a string:
+
+| PROP | Default | Range | Effect |
+|---|---|---|---|
+| `"width"` | 1.0 | 0.5 to 4.0 | Width factor of the stroke. The arrow head grows with its square root. Over 1.0, the label box has a border that is wider by the same factor and mixes toward the edge color (fully at 1.5). |
+| `"mix"` | 0.0 | 0.0 to 1.0 | Mix of the stroke, the head, the label border and the label text toward the selection color. |
+| `"length"` | 1.0 | 0.0 to 1.0 | The drawn part of the curve from the source (a Bezier parameter). The arrow head is at the tip of the drawn part and fades in from 0.7 to 1.0. The label has this opacity factor. 0.0 draws nothing. |
+| `"alpha"` | 1.0 | 0.0 to 1.0 | Opacity factor. It multiplies the opacity of the edge (the smaller opacity of its two nodes). |
+
+- An error for an unknown ID, an unknown PROP or a VALUE out of its range.
+  The effects do not change then.
+- `put-node` and `set-nodes` keep the effects and the underline of an ID that
+  stays. `remove-node` removes them. `put-edge` keeps the effects of an
+  edge, `remove-edge` removes them, `set-edges` keeps the effects of an ID
+  that stays.
+- An edge with an effect other than the default draws alone, not in a
+  group of edges.
+
+`(rary-core-set-focus BOARD DIM NODE-IDS EDGE-IDS)`
+
+- The nodes that are not in NODE-IDS and the edges that are not in EDGE-IDS
+  draw with each color mixed with the background color by DIM: fill, border,
+  text, shadow and glow opacity, edge stroke and label. On a plain
+  background this is the look of an opacity of 1 - DIM, without a group for
+  each node. An `"image"` node out of focus draws with the opacity factor
+  1 - DIM.
+- The z-order does not change.
+- DIM 0.0 turns the focus off. The sets replace the sets of the last call.
+
+`(rary-core-crossfade-start BOARD CANVAS)` and
+`(rary-core-set-crossfade BOARD ALPHA)`
+
+- Call `crossfade-start` before the board changes its look (for example a
+  theme change), while the canvas still shows the last frame. The module
+  keeps a copy of the canvas pixels.
+- Each render paints the copy over the new frame, above all (also the HUD
+  and the minimap), with the opacity ALPHA. The Elisp clock moves ALPHA from
+  1.0 to 0.0. 0.0 frees the copy.
+- The copy is a still picture: a pan during the crossfade moves only the
+  new frame.
 
 ## Images
 
@@ -340,13 +407,15 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
 | TYPE | PART | Meaning |
 |---|---|---|
 | `"node"` | `"body"` | The point is on the node. |
-| `"node"` | `"port"` | The point is on the link port of a selected node. A drag from the port makes an edge. |
+| `"node"` | `"port"` | The point is on the link port of a selected node, or of a node whose port hint shows. A drag from the port makes an edge. |
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 
 The popover wins over all other elements. A port and a resize handle exist
-only on a selected node that is not of kind `"image"`. Their size is in
+only on a selected node that is not of kind `"image"`. A port also exists on
+a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
+"Effects"), and a node with the `"ghost"` effect is never hit. Their size is in
 pixels at the zoom and pixel scale of the last `rary-core-render` (zoom 1
 before the first one), plus TOLERANCE. A node wins over an edge. The edge
 test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so

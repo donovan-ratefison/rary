@@ -669,3 +669,58 @@ fn layout_stop<'e>(env: &'e Env, board: i64, end: Value<'e>) -> Result<Option<Ve
     };
     Ok(Some(layout_put(env, board, &l, &pos, false)?))
 }
+
+/// Set the visual effect PROP of node ID to VALUE. See docs/module-api.md.
+#[defun]
+fn set_node_fx(board: i64, id: String, prop: String, value: Value<'_>) -> Result<()> {
+    let v = num(value)?;
+    with_board(board, |s| s.set_node_fx(&id, &prop, v).map_err(Error::msg))
+}
+
+/// Set the visual effect PROP of edge ID to VALUE. See docs/module-api.md.
+#[defun]
+fn set_edge_fx(board: i64, id: String, prop: String, value: Value<'_>) -> Result<()> {
+    let v = num(value)?;
+    with_board(board, |s| s.set_edge_fx(&id, &prop, v).map_err(Error::msg))
+}
+
+/// Fade the nodes and edges that are not in NODE-IDS and EDGE-IDS by DIM (0 turns it off).
+#[defun]
+fn set_focus(board: i64, dim: Value<'_>, node_ids: Vector<'_>, edge_ids: Vector<'_>) -> Result<()> {
+    let d = num(dim)?;
+    if !(0.0..=1.0).contains(&d) {
+        return Err(Error::msg(format!("Bad focus dim {d}")));
+    }
+    let (n, e) = (ids(node_ids)?, ids(edge_ids)?);
+    with_board(board, |s| Ok(s.set_focus(d, n, e)))
+}
+
+/// Underline the body characters START to END of node ID, or nothing when START is nil.
+#[defun]
+fn set_node_underline(board: i64, id: String, start: Option<i64>, end: Option<i64>) -> Result<()> {
+    let range = match (start, end) {
+        (Some(a), Some(b)) if 0 <= a && a <= b => Some((a as usize, b as usize)),
+        (None, _) => None,
+        _ => return Err(Error::msg(format!("Bad underline range {start:?} {end:?}"))),
+    };
+    with_board(board, |s| if s.set_underline(&id, range) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
+/// Keep a copy of the pixels of CANVAS (the last frame). The next renders paint it over the
+/// new frame with the opacity of `set-crossfade`, 1.0 at the start.
+#[defun]
+fn crossfade_start(board: i64, canvas: Value<'_>) -> Result<()> {
+    with_board(board, |_| Ok(()))?;
+    let (px, w, h) = canvas.with_canvas_data(|d| (d.buffer.to_vec(), d.width, d.height))?;
+    with_board(board, |s| s.crossfade_start(&px, w as i32, h as i32).map_err(Error::from))
+}
+
+/// Set the opacity of the crossfade copy, 0.0 to 1.0. 0.0 drops the copy.
+#[defun]
+fn set_crossfade(board: i64, alpha: Value<'_>) -> Result<()> {
+    let a = num(alpha)?;
+    if !(0.0..=1.0).contains(&a) {
+        return Err(Error::msg(format!("Bad crossfade opacity {a}")));
+    }
+    with_board(board, |s| Ok(s.set_crossfade(a)))
+}
