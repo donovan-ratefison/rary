@@ -446,7 +446,7 @@
       (rary-select nil '("ab"))
       (let* ((m (rary-context-menu '(edge "ab") 0 0))
              (kinds (nth 2 (rary-test--item m 'kind))))
-        (should (equal (rary-test--keys m) '(edit-label kind delete)))
+        (should (equal (rary-test--keys m) '(edit-label kind color delete)))
         (should (rary-test--enabled m 'edit-label))
         (should (equal (rary-test--keys kinds) '(arrow line dashed flow step)))
         (should (equal (plist-get (nthcdr 3 (rary-test--item kinds 'line)) :button) '(:radio . t)))
@@ -456,7 +456,7 @@
       (let ((m (rary-context-menu nil 10 20)))
         (should (equal (rary-test--keys m)
                        '(new-node paste paste-text sep-view select-all fit-view layout minimap
-                         undo redo)))
+                         appearance background undo redo)))
         (should-not (rary-test--enabled m 'paste))
         (should-not (rary-test--enabled m 'paste-text))
         (should (rary-test--enabled m 'undo))
@@ -1136,6 +1136,8 @@ EVENTS is a list of (X . Y).  The last position is the release."
 
 (ert-deftest rary-test-toolbar ()
   (rary-test--with-board
+    ;; The toolbar of the client alone (test/rary-look-test.el has the appearance button).
+    (setq-local rary-appearance-button nil)
     (let ((real (symbol-function 'rary-core-set-toolbar))
           (icon (expand-file-name "examples/assets/check.svg" rary--directory))
           sent)

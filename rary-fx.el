@@ -31,6 +31,7 @@
 (declare-function rary-core-set-focus "rary-core" (board dim node-ids edge-ids))
 (declare-function rary-core-set-node-highlight "rary-core" (board id start end))
 (declare-function rary-core-crossfade-start "rary-core" (board canvas))
+(declare-function rary-core-set-edge-color "rary-core" (board id color))
 (declare-function rary-core-set-crossfade "rary-core" (board alpha))
 (declare-function rary-core-put-node "rary-core" (board node))
 (declare-function rary-core-put-edge "rary-core" (board edge))
@@ -477,6 +478,8 @@ nodes got the effect.  This is in `rary-node-enter-functions'."
         (aset v i (rary-fx--ghost-id (aref v i)))))
     (puthash gid (list 'edge id v) rary-fx--ghosts)
     (rary-core-put-edge rary--board v)
+    (when (rary-edge-color e)
+      (rary-core-set-edge-color rary--board gid (rary-edge-color e)))
     (dolist (prop '(width mix length))
       (let ((value (rary-fx-value (cl-list* 'edge id prop))))
         (unless (= value (rary-fx--default prop))
@@ -568,17 +571,23 @@ This is in `post-command-hook'."
 
 ;;; Theme
 
+(defun rary-fx-crossfade ()
+  "Crossfade the current board from its last frame to its next frames.
+Call it before a change of the look of the board, for example a new
+appearance.  Do nothing when `rary-fx' is nil or the board cannot
+animate."
+  (when (and rary-fx (derived-mode-p 'rary-mode) rary--board (rary-fx--running-p)
+             (> (rary--width) 1))
+    (rary-fx--init)
+    (rary-core-crossfade-start rary--board rary--canvas)
+    (rary-fx-tween '(board . crossfade) 0.0 (rary-fx--duration 'crossfade) 'in-out 1.0)))
+
 (defun rary-fx--theme-changed (&rest _)
   "Crossfade each shown board from its last frame to the new theme.
 This is in `enable-theme-functions' and `disable-theme-functions'."
-  (when rary-fx
-    (dolist (buf (buffer-list))
-      (with-current-buffer buf
-        (when (and (derived-mode-p 'rary-mode) rary--board (rary-fx--running-p)
-                   (> (rary--width) 1))
-          (rary-fx--init)
-          (rary-core-crossfade-start rary--board rary--canvas)
-          (rary-fx-tween '(board . crossfade) 0.0 (rary-fx--duration 'crossfade) 'in-out 1.0))))))
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (rary-fx-crossfade))))
 
 (add-hook 'rary-hover-functions #'rary-fx--hover)
 (add-hook 'rary-pointer-move-functions #'rary-fx--motion)

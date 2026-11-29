@@ -20,6 +20,11 @@
 ;;    "edges": [
 ;;     {"id":"e1","from":"n1","to":"n2"}]}
 ;;
+;; The optional object "board" keeps the board settings that are not
+;; the default: "appearance" ("light" or "dark"), "background" (a
+;; color) and "pattern" ("grid", "cross", "lines" or "none"), for
+;; example {"appearance":"dark","pattern":"grid"}.  It is after "view".
+;;
 ;; Nodes are in z-order (the top node last).  A key with its default
 ;; value is not written.  The node data is a JSON object.  Its values
 ;; can be strings, numbers, t, plists with keyword keys and lists or
@@ -91,7 +96,16 @@ PLIST is the value of KEY in the data of ID."
              (unless (member (rary-edge-label e) '(nil "")) (list :label (rary-edge-label e)))
              (unless (memq (rary-edge-kind e) '(nil arrow))
                (list :kind (symbol-name (rary-edge-kind e))))
+             (and (rary-edge-color e) (list :color (rary-edge-color e)))
              (and data (list :data data))))))
+
+(defun rary-file--board-json ()
+  "Return the settings of the board that are not the default, a plist or nil."
+  (pcase-let ((`(:color ,color :pattern ,pattern) (rary-background)))
+    (append (unless (eq (rary-appearance) 'auto)
+              (list :appearance (symbol-name (rary-appearance))))
+            (and color (list :background color))
+            (unless (eq pattern 'dots) (list :pattern (symbol-name pattern))))))
 
 (defun rary-file--lines (items)
   "Return the JSON strings ITEMS as array elements, one on each line."
@@ -100,9 +114,11 @@ PLIST is the value of KEY in the data of ID."
 (defun rary-file--text ()
   "Return the current board as the text of a board file.
 The text is a unibyte UTF-8 string, like the result of `json-serialize'."
-  (pcase-let ((`(,x ,y ,zoom) (rary-view)))
+  (pcase-let ((`(,x ,y ,zoom) (rary-view))
+              (board (rary-file--board-json)))
     (concat (format "{\"rary\": %d,\n \"view\": " rary-file--version)
             (json-serialize (list :x x :y y :zoom zoom))
+            (if board (concat ",\n \"board\": " (json-serialize board)) "")
             ",\n \"nodes\": [" (rary-file--lines (mapcar #'rary-file--node-json (rary-nodes)))
             "],\n \"edges\": [" (rary-file--lines (mapcar #'rary-file--edge-json (rary-edges)))
             "]}\n")))
@@ -139,8 +155,21 @@ Signal a `user-error' before any write when a data value cannot be saved."
 
 (defconst rary-file--edge-spec
   '((:id rary--id-p t) (:from rary--id-p t) (:to rary--id-p t)
-    (:label stringp) (:kind stringp) (:data rary-file--object-p))
+    (:label stringp) (:kind stringp) (:color rary--color-p) (:data rary-file--object-p))
   "Keys of an edge object: (KEY PREDICATE REQUIRED).")
+
+(defun rary-file--appearance-p (v)
+  "Return non-nil when V is the name of an appearance of a board file."
+  (member v '("auto" "light" "dark")))
+
+(defun rary-file--pattern-p (v)
+  "Return non-nil when V is the name of a background pattern."
+  (member v (mapcar #'symbol-name rary--patterns)))
+
+(defconst rary-file--board-spec
+  '((:appearance rary-file--appearance-p) (:background rary--color-p)
+    (:pattern rary-file--pattern-p))
+  "Keys of the board object: (KEY PREDICATE REQUIRED).")
 
 (defconst rary-file--view-spec
   '((:x numberp t) (:y numberp t) (:zoom numberp t))
@@ -167,18 +196,20 @@ the value null is a missing key."
       (user-error "%s: %s is not an array" file (substring (symbol-name key) 1)))))
 
 (defun rary-file--parse (file)
-  "Read the board file FILE and return (VIEW NODES EDGES).
+  "Read the board file FILE and return (VIEW NODES EDGES BOARD).
 VIEW is (X Y ZOOM).  NODES is a list of argument lists for
-`rary-add-node', EDGES for `rary-add-edge'.  An empty file is an empty
-board.  Drop the edges to unknown nodes with a warning.  Signal a
-`user-error' when FILE is not a valid board file."
+`rary-add-node', EDGES for `rary-add-edge'.  BOARD is the plist
+\(:appearance A :background COLOR :pattern P) of the board settings,
+with the defaults for the keys that the file does not have.  An empty
+file is an empty board.  Drop the edges to unknown nodes with a
+warning.  Signal a `user-error' when FILE is not a valid board file."
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8))
       (insert-file-contents file))
     (goto-char (point-min))
     (skip-chars-forward " \t\r\n")
     (if (eobp)
-        (list '(0 0 1) nil nil)
+        (list '(0 0 1) nil nil (rary-file--board nil))
       (let ((json (condition-case err
                       (json-parse-buffer :object-type 'plist :array-type 'list
                                          :null-object nil :false-object nil)
@@ -195,6 +226,8 @@ board.  Drop the edges to unknown nodes with a warning.  Signal a
             (user-error "%s: board file version %d; update rary to open it" file version)))
         (when (plist-get json :view)
           (rary-file--check (plist-get json :view) rary-file--view-spec "the view" file))
+        (when (plist-get json :board)
+          (rary-file--check (plist-get json :board) rary-file--board-spec "the board" file))
         (cl-loop for n in (rary-file--list json :nodes file) for i from 1 do
                  (rary-file--check n rary-file--node-spec (format "node %d" i) file)
                  (let ((id (plist-get n :id)))
@@ -221,6 +254,7 @@ board.  Drop the edges to unknown nodes with a warning.  Signal a
                      (push (list (plist-get e :from) (plist-get e :to) :id id
                                  :label (plist-get e :label)
                                  :kind (intern (or (plist-get e :kind) "arrow"))
+                                 :color (plist-get e :color)
                                  :data (plist-get e :data))
                            edges))))
         (when dropped
@@ -228,15 +262,23 @@ board.  Drop the edges to unknown nodes with a warning.  Signal a
                                          file (string-join (nreverse dropped) ", "))))
         (list (let ((v (plist-get json :view)))
                 (if v (list (plist-get v :x) (plist-get v :y) (plist-get v :zoom)) '(0 0 1)))
-              (nreverse nodes) (nreverse edges))))))
+              (nreverse nodes) (nreverse edges) (rary-file--board (plist-get json :board)))))))
+
+(defun rary-file--board (json)
+  "Return the board settings of the parsed board object JSON, a plist.
+A missing key gives its default."
+  (list :appearance (intern (or (plist-get json :appearance) "auto"))
+        :background (plist-get json :background)
+        :pattern (intern (or (plist-get json :pattern) "dots"))))
 
 (defun rary-file-read (file)
   "Replace the content of the current board with the board file FILE.
-Restore the view of the file and empty the undo stacks.  Run
-`rary-file-after-load-hook' at the end.  When FILE is not a valid
-board file, signal a `user-error' and do not change the board."
+Restore the view and the board settings of the file and empty the
+undo stacks.  Run `rary-file-after-load-hook' at the end.  When FILE
+is not a valid board file, signal a `user-error' and do not change
+the board."
   (rary--check)
-  (pcase-let ((`(,view ,nodes ,edges) (rary-file--parse file)))
+  (pcase-let ((`(,view ,nodes ,edges ,board) (rary-file--parse file)))
     (let ((rary--bulk t))
       (rary-clear)
       (dolist (n nodes)
@@ -244,6 +286,9 @@ board file, signal a `user-error' and do not change the board."
       (dolist (e edges)
         (apply #'rary-add-edge e)))
     (rary--sync)
+    (let ((rary-inhibit-undo t))
+      (rary-set-appearance (plist-get board :appearance))
+      (rary-set-background :color (plist-get board :background) :pattern (plist-get board :pattern)))
     (apply #'rary-set-view view)
     (run-hooks 'rary-file-after-load-hook)))
 
@@ -256,7 +301,8 @@ board file, signal a `user-error' and do not change the board."
   (setq-local revert-buffer-function #'rary-file--revert))
 
 (defun rary-file--changed (&rest _)
-  "Mark the buffer modified.  This is in `rary-change-functions'."
+  "Mark the buffer modified.
+This is in `rary-change-functions' and `rary-board-changed-hook'."
   (unless (buffer-modified-p)
     (set-buffer-modified-p t)))
 
@@ -317,6 +363,7 @@ makes a backup file as for a normal file.  Auto-save is off.
   (rary-file--setup)
   (add-hook 'write-contents-functions #'rary-file--save nil t)
   (add-hook 'rary-change-functions #'rary-file--changed nil t)
+  (add-hook 'rary-board-changed-hook #'rary-file--changed nil t)
   (add-hook 'after-set-visited-file-name-hook #'rary-file--setup nil t))
 
 ;; Like `special-mode': a new file name does not change the mode.

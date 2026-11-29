@@ -86,6 +86,9 @@
 (declare-function rary-core-remove-nodes "rary-core" (board ids))
 (declare-function rary-core-set-toolbar "rary-core" (board toolbar))
 (declare-function rary-core-set-toolbar-hover "rary-core" (board key))
+(declare-function rary-core-set-pattern "rary-core" (board pattern))
+(declare-function rary-core-set-edge-color "rary-core" (board id color))
+(declare-function rary-fx-crossfade "rary-fx" ())
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -279,8 +282,11 @@ arrow with dashes that move from FROM to TO, see `rary-animate' and
 `rary-flow-style') or `step' (an arrow on a rounded orthogonal path).
 DATA is a free plist for client applications; the framework reads only
 its key :from-side, the side of FROM where the edge starts (\"left\",
-\"right\", \"top\" or \"bottom\"; without it, the facing sides)."
-  id from to label kind data)
+\"right\", \"top\" or \"bottom\"; without it, the facing sides).
+COLOR is an integer #xRRGGBB or nil for the edge color of the theme.
+A color with too little contrast on the board draws in a tone of
+the same hue (see `rary-exact-colors')."
+  id from to label kind data color)
 
 ;;; Options and hooks
 
@@ -399,12 +405,34 @@ An alist (NAME . COLOR), COLOR is an integer #xRRGGBB."
   :type '(alist :key-type string :value-type natnum))
 
 (defcustom rary-exact-colors nil
-  "Non-nil means that cards show their colors as they are in a dark theme.
+  "Non-nil means that cards and edges show their colors as they are.
 Nil means that in a dark theme a card with a color shows a dark tone
 of the same hue, so that light colors do not shine on a dark board.
-The stored color does not change.  Set it before the board shows, or
-reload the theme."
+An edge color with too little contrast on the board (for example a
+light fill of `rary-colors' on a light board) shows a tone of the
+same hue with a contrast of 3 to 6.5.  The stored color does not
+change.  Set it before the board shows, or reload the theme."
   :type 'boolean)
+
+(defcustom rary-appearance-button t
+  "Non-nil means that boards show the appearance button.
+The button is a round button with a sun or a moon at the top right of
+the board.  A click switches the board between the light and the dark
+appearance (see `rary-toggle-appearance').  When the board has a
+toolbar of `rary-set-toolbar', the button is at the end of that
+toolbar.  After a change, call `rary-refresh-theme' in the open
+boards, or set it with `setq-local' in the body of a mode derived from
+`rary-mode'."
+  :type 'boolean)
+
+(defcustom rary-background-colors
+  '(("Paper" #xf7f5f0 #x1f1e1b) ("Slate" #xf1f4f8 #x181b21) ("Sage" #xf0f4f0 #x181c19)
+    ("Lavender" #xf4f3f9 #x1c1b22) ("Rose" #xf8f2f2 #x1f1a1b))
+  "Background tints of the context menu and of `rary-set-background'.
+A list of (NAME LIGHT DARK): LIGHT is the color on a light board and
+DARK the color on a dark board, integers #xRRGGBB.  A board with one
+of these colors shows the color of its appearance."
+  :type '(repeat (list string natnum natnum)))
 
 (defcustom rary-animate t
   "Non-nil means that boards animate.
@@ -537,6 +565,18 @@ its opacity from 0.0 to 1.0.  See `rary--guides-step'.")
 (defvar-local rary--guide-colors nil
   "Colors (GUIDE . BACKGROUND) of the drag guides.  See `rary--guide-colors'.")
 (defvar-local rary--pinch-scale nil "Scale of the last pinch event, or nil.")
+(defvar-local rary--appearance 'auto
+  "Appearance of the board: `auto', `light' or `dark'.  See `rary-set-appearance'.")
+(defvar-local rary--background-color nil
+  "Background color of `rary-set-background', or nil for the theme color.")
+(defvar-local rary--pattern 'dots
+  "Background pattern of `rary-set-background'.")
+
+(defvar rary-board-changed-hook nil
+  "Normal hook run after a change of the board settings.
+The settings are the appearance (`rary-set-appearance') and the
+background (`rary-set-background').  The hook runs in the board
+buffer.  `rary-file-mode' uses it to mark the buffer modified.")
 
 (defvar rary--bulk nil
   "When non-nil, mutations do not update the module and do not record undo.
@@ -548,6 +588,23 @@ Bind it around many mutations, then call `rary--sync'.")
 (defconst rary--default-theme
   [#xf6f7f9 #xffffff #xc5cbd6 #x1f2937 #x4b5563 #x8a94a6 #x2563eb "Sans 10"]
   "Theme vector when the faces have no colors (for example in batch).")
+
+;; The text has a contrast of 4.5 or more on the fill and on the
+;; background, the edge and the selection 3 or more on the background
+;; (src/look_tests.rs checks it).
+(defconst rary--light-theme
+  [#xf5f6f8 #xffffff #xd6dae1 #x16181d #x4a5160 #x868e9c #x2f6fed nil]
+  "Colors of the `light' appearance.  The font comes from the theme.")
+
+(defconst rary--dark-theme
+  [#x1b1c20 #x25272c #x3b3e46 #xececef #xa6abb5 #x6f7584 #x6d9bff nil]
+  "Colors of the `dark' appearance.  The font comes from the theme.")
+
+(defconst rary--patterns '(dots grid cross lines none)
+  "Background patterns of `rary-set-background'.")
+
+(defconst rary--appearance-key 'rary-appearance
+  "Key of the appearance button in the toolbar.")
 
 ;;; Internals
 
@@ -580,7 +637,7 @@ Bind it around many mutations, then call `rary--sync'.")
   "Keys of `rary-update-node' with their predicates.")
 
 (defconst rary--edge-keys
-  '((:label . string-or-null-p) (:kind . symbolp) (:data . listp))
+  '((:label . string-or-null-p) (:kind . symbolp) (:data . listp) (:color . rary--color-p))
   "Keys of `rary-update-edge' with their predicates.")
 
 (defun rary--slot (key)
@@ -648,6 +705,11 @@ A value that is not a side name is no side.  Do nothing when
     (rary--send #'rary-core-set-edge-side (rary-edge-id edge)
                 (car (member side '("left" "right" "top" "bottom"))))))
 
+(defun rary--send-edge-color (edge)
+  "Send the color of EDGE to the module.
+Do nothing when `rary--bulk' is non-nil."
+  (rary--send #'rary-core-set-edge-color (rary-edge-id edge) (rary-edge-color edge)))
+
 (defun rary--send-image (node)
   "Send the image, the tint and the flip of NODE to the module.
 Do nothing when `rary--bulk' is non-nil."
@@ -666,7 +728,9 @@ Do nothing when `rary--bulk' is non-nil."
   (let ((rary--bulk nil))
     (dolist (e (rary-edges))
       (when (plist-get (rary-edge-data e) :from-side)
-        (rary--send-side e))))
+        (rary--send-side e))
+      (when (rary-edge-color e)
+        (rary--send-edge-color e))))
   (rary-core-set-selection rary--board (vconcat rary--selected-nodes)
                            (vconcat rary--selected-edges))
   (rary--schedule)
@@ -846,15 +910,21 @@ graphic display, return the default theme of the module."
                       (/ (face-attribute 'default :height nil t) 10.0))))))
 
 (defun rary-refresh-theme ()
-  "Send the theme of `rary-theme-function' to the module and redraw.
-Call it after a change of `rary-theme-function', `rary-exact-colors'
-or `rary-flow-style', for example a buffer-local theme function in a
-mode derived from `rary-mode'."
+  "Send the theme of the board to the module and redraw.
+The theme is the vector of `rary-theme-function', or a built-in
+palette in the `light' and `dark' appearances (see
+`rary-set-appearance').  Call it after a change of
+`rary-theme-function', `rary-exact-colors', `rary-flow-style' or
+`rary-appearance-button', for example a buffer-local theme function in
+a mode derived from `rary-mode'."
   (interactive)
   (rary--check)
-  (rary-core-set-theme rary--board (funcall rary-theme-function))
+  (rary-core-set-theme rary--board (rary--look-theme))
   (rary-core-set-exact-colors rary--board rary-exact-colors)
   (rary-core-set-flow-style rary--board (if (eq rary-flow-style 'pulse) "pulse" "dashes"))
+  (rary-core-set-pattern rary--board (symbol-name rary--pattern))
+  ;; The appearance button shows the other appearance.
+  (rary--sync-toolbar)
   (rary--schedule))
 
 (defalias 'rary--send-theme #'rary-refresh-theme)
@@ -865,6 +935,117 @@ mode derived from `rary-mode'."
     (with-current-buffer buf
       (when (and (derived-mode-p 'rary-mode) rary--board)
         (rary--send-theme)))))
+
+;;; Appearance and background
+
+(defun rary--luminance (c)
+  "Return the relative luminance (WCAG) of the color C, an integer #xRRGGBB."
+  (cl-loop for sh in '(16 8 0) for w in '(0.2126 0.7152 0.0722)
+           sum (let ((v (/ (logand (ash c (- sh)) 255) 255.0)))
+                 (* w (if (<= v 0.03928) (/ v 12.92) (expt (/ (+ v 0.055) 1.055) 2.4))))))
+
+(defun rary--look-palette ()
+  "Return the theme vector of the appearance of the board, a new vector.
+In the appearance `auto', the vector of `rary-theme-function'.  In
+`light' and `dark', the built-in palette with the font of that vector."
+  (let* ((base (funcall rary-theme-function))
+         (v (copy-sequence (pcase rary--appearance
+                             ('light rary--light-theme)
+                             ('dark rary--dark-theme)
+                             (_ base)))))
+    (aset v 7 (aref base 7))
+    v))
+
+(defun rary--dark-p (&optional palette)
+  "Return non-nil when the board has a dark look.
+The look is dark when the background of PALETTE (default: the palette
+of `rary--look-palette') has a relative luminance under 0.2, as in the
+module.  The color of `rary-set-background' does not change the look."
+  (< (rary--luminance (aref (or palette (rary--look-palette)) 0)) 0.2))
+
+(defun rary--background-tone (color dark)
+  "Return the background COLOR as it shows on a board with a DARK look.
+A tint of `rary-background-colors' gives its color for the look.
+Another color stays."
+  (let ((tint (cl-find-if (lambda (e) (memql color (cdr e))) rary-background-colors)))
+    (cond ((not tint) color)
+          (dark (nth 2 tint))
+          (t (nth 1 tint)))))
+
+(defun rary--look-theme ()
+  "Return the theme vector of the board for the module.
+It is the palette of `rary--look-palette', with the background color
+of `rary-set-background' when the board has one."
+  (let ((v (rary--look-palette)))
+    (when rary--background-color
+      (aset v 0 (rary--background-tone rary--background-color (rary--dark-p v))))
+    v))
+
+(defun rary-appearance ()
+  "Return the appearance of the board: `auto', `light' or `dark'."
+  (rary--check)
+  rary--appearance)
+
+(defun rary-set-appearance (appearance)
+  "Set the APPEARANCE of the board: `auto', `light' or `dark'.
+`auto' follows the Emacs theme (`rary-theme-function').  `light' and
+`dark' use built-in palettes, whatever the Emacs theme is.  The node
+editor and the context menu keep the Emacs theme.  The board
+crossfades to the new look (see `rary-fx').  The appearance is not an
+undo step.  `rary-file-mode' saves it in the board file.
+Interactively, read the appearance."
+  (interactive (progn (rary--check)
+                     (list (intern (completing-read "Appearance: " '("auto" "light" "dark")
+                                                    nil t nil nil (symbol-name rary--appearance))))))
+  (rary--check)
+  (unless (memq appearance '(auto light dark))
+    (error "Bad appearance, need auto, light or dark: %S" appearance))
+  (unless (eq appearance rary--appearance)
+    (when (fboundp 'rary-fx-crossfade)
+      (rary-fx-crossfade))
+    (setq rary--appearance appearance)
+    (rary-refresh-theme)
+    (run-hooks 'rary-board-changed-hook)))
+
+(defun rary-toggle-appearance ()
+  "Switch the board between the light and the dark appearance.
+From `auto', go to the appearance that is not the look of the Emacs
+theme.  `rary-set-appearance' goes back to `auto'."
+  (interactive)
+  (rary--check)
+  (rary-set-appearance (if (rary--dark-p) 'light 'dark)))
+
+(defun rary-background ()
+  "Return the background of the board as a plist (:color COLOR :pattern PATTERN).
+See `rary-set-background'."
+  (rary--check)
+  (list :color rary--background-color :pattern rary--pattern))
+
+(cl-defun rary-set-background (&key (color nil color-p) (pattern nil pattern-p))
+  "Set the background of the board.
+COLOR is an integer #xRRGGBB, or nil for the background color of the
+theme.  A tint of `rary-background-colors' shows its color for the
+appearance of the board.  PATTERN is `dots' (nil is `dots'), `grid'
+\(thin lines), `cross' (small plus marks), `lines' (horizontal lines)
+or `none'.  The pattern follows the zoom: its spacing doubles when it
+is too dense, and it fades at a small zoom.  A key that is not given
+does not change.  A backdrop of `rary-set-backdrop' hides the pattern.
+The change is one undo step.  `rary-file-mode' saves the background in
+the board file."
+  (rary--check)
+  (unless (rary--color-p color)
+    (signal 'wrong-type-argument (list 'rary--color-p color)))
+  (unless (memq pattern (cons nil rary--patterns))
+    (error "Bad pattern, need one of %S: %S" rary--patterns pattern))
+  (let ((old (rary-background)))
+    (when color-p
+      (setq rary--background-color color))
+    (when pattern-p
+      (setq rary--pattern (or pattern 'dots)))
+    (unless (equal old (rary-background))
+      (rary--record (cons #'rary-set-background old))
+      (rary-refresh-theme)
+      (run-hooks 'rary-board-changed-hook))))
 
 ;;; Public API: boards and nodes
 
@@ -1095,7 +1276,7 @@ the top node first, with INDEX 0 for the top.  EDGES is a list of
 
 (defun rary-add-edge (from to &rest plist)
   "Add an edge from node FROM to node TO and return its ID.
-PLIST keys: :id :label :kind :data.  Default kind `arrow'.  FROM and TO
+PLIST keys: :id :label :kind :data :color.  Default kind `arrow'.  FROM and TO
 must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
   (rary--check)
   (rary--get-node from)
@@ -1109,6 +1290,8 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
     (puthash id edge rary--edges)
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
     (rary--send-side edge)
+    (when (rary-edge-color edge)
+      (rary--send-edge-color edge))
     (rary--record (list #'rary-delete-edge id))
     (rary--changed 'add 'edge id)
     (when (eq (rary-edge-kind edge) 'flow)
@@ -1116,12 +1299,13 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
     id))
 
 (defun rary-update-edge (id &rest plist)
-  "Change edge ID from PLIST.  Keys: :label :kind :data."
+  "Change edge ID from PLIST.  Keys: :label :kind :data :color."
   (rary--check)
   (let* ((edge (rary--get-edge id))
          (old (rary--set 'rary-edge edge rary--edge-keys plist)))
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
     (rary--send-side edge)
+    (rary--send-edge-color edge)
     (rary--record (cl-list* #'rary-update-edge id old))
     (rary--changed 'update 'edge id)
     (when (eq (rary-edge-kind edge) 'flow)
@@ -1418,11 +1602,36 @@ Return nil when an icon file cannot be read, else t."
   (unless (and (memq place rary--toolbar-places) (proper-list-p buttons))
     (error "Bad toolbar, need PLACE in %S and a list of buttons: %S"
            rary--toolbar-places (list place buttons)))
-  (prog1 (rary-core-set-toolbar rary--board
-                                (vector (symbol-name place)
-                                        (vconcat (mapcar #'rary--toolbar-button buttons))))
-    (setq rary--toolbar (list place (copy-sequence buttons)))
-    (rary--schedule)))
+  (mapc #'rary--toolbar-button buttons)
+  (setq rary--toolbar (list place (copy-sequence buttons)))
+  (rary--sync-toolbar))
+
+(defun rary--framework-buttons ()
+  "Return the toolbar buttons of the framework, a list of plists.
+The list has the appearance button when `rary-appearance-button' is
+non-nil.  The button shows the appearance that a click gives."
+  (when rary-appearance-button
+    (let* ((dark (rary--dark-p))
+           (key (where-is-internal #'rary-toggle-appearance nil t))
+           (tip (if dark "Light appearance" "Dark appearance")))
+      (list (list :key rary--appearance-key
+                  :icon (expand-file-name (if dark "icons/sun.svg" "icons/moon.svg") rary--directory)
+                  :tip (if key (format "%s (%s)" tip (key-description key)) tip))))))
+
+(defun rary--sync-toolbar ()
+  "Send the toolbar of `rary-set-toolbar' and the framework buttons to the module.
+The framework buttons (`rary--framework-buttons') are a slot at the
+end of the toolbar, after a separator, or a bar at the top right when
+the board has no toolbar.  `rary-toolbar' gives only the buttons of
+`rary-set-toolbar'.  Return nil when an icon file cannot be read, else t."
+  (pcase-let* ((own (rary--framework-buttons))
+               (`(,place ,buttons) rary--toolbar)
+               (all (if (and buttons own) (append buttons '(nil) own) (or buttons own))))
+    (prog1 (rary-core-set-toolbar
+            rary--board (and (or place own)
+                             (vector (symbol-name (or place 'top-right))
+                                     (vconcat (mapcar #'rary--toolbar-button all)))))
+      (rary--schedule))))
 
 (defun rary-set-toolbar (place buttons)
   "Show a bar of buttons BUTTONS at the place PLACE of the canvas.
@@ -1449,15 +1658,17 @@ key, and changes neither the selection nor the view.  `rary-hit' and
 `rary-hover-functions' give (toolbar KEY) on the toolbar, with KEY nil
 outside the active buttons.  `rary-update-toolbar-button' changes one
 button.  The toolbar is not an undo step and is not saved.
-`rary-clear' keeps it.
+`rary-clear' keeps it.  The appearance button of
+`rary-appearance-button' is at the end of the toolbar, after a
+separator, with the key `rary-appearance': a click on it does not run
+`rary-toolbar-functions'.
 
 Return nil when an icon file cannot be read, else t."
   (rary--check)
   (if (null place)
-      (progn (rary-core-set-toolbar rary--board nil)
-             (rary-core-set-toolbar-hover rary--board nil)
+      (progn (rary-core-set-toolbar-hover rary--board nil)
              (setq rary--toolbar nil rary--toolbar-hover nil)
-             (rary--schedule)
+             (rary--sync-toolbar)
              t)
     (rary--send-toolbar place buttons)))
 
@@ -2384,7 +2595,7 @@ GUIDE is the foreground of the face `rary-guide', BACKGROUND the
 background of the theme."
   (let ((fg (and (display-graphic-p) (face-foreground 'rary-guide nil t))))
     (cons (if fg (rary--rgb fg) #xd6336c)
-          (aref (funcall rary-theme-function) 0))))
+          (aref (rary--look-theme) 0))))
 
 (defun rary--mix (c1 c2 u)
   "Return the color C1 mixed with U of the color C2.  Colors are #xRRGGBB."
@@ -2890,7 +3101,9 @@ except with Alt (Meta) at the press."
           ('popover (when (and (nth 2 hit) (not (or moved double)))
                       (run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
           ('toolbar (when (and (cadr hit) (not (or moved double)))
-                      (run-hook-with-args 'rary-toolbar-functions (cadr hit))))
+                      (if (eq (cadr hit) rary--appearance-key)
+                          (rary-toggle-appearance)
+                        (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))
                        (when-let* ((v (rary-motion-velocity
                                        (cons (list (/ (or (posn-timestamp (event-end ev)) 0) 1000.0)
@@ -3047,6 +3260,22 @@ Interactively, read a name of `rary-colors', \"Default\" or
     (dolist (id rary--selected-nodes)
       (rary-update-node id :color color))))
 
+(defun rary-set-edge-color (color)
+  "Set the COLOR of the selected edges as one undo step.
+COLOR is an integer #xRRGGBB, or nil for the edge color of the theme.
+The arrow head, the label border and the dashes or pulses of a `flow'
+edge take the color.  The selection and the hover focus show over it.
+Interactively, read a name of `rary-colors', \"Default\" or
+\"Custom...\" (any color name)."
+  (interactive (progn (rary--check)
+                      (unless rary--selected-edges
+                        (user-error "Select edges first"))
+                      (list (rary--read-color))))
+  (rary--check)
+  (rary-undo-group
+    (dolist (id rary--selected-edges)
+      (rary-update-edge id :color color))))
+
 (defun rary-raise-selection ()
   "Move the selected nodes to the top of the z-order, as one undo step.
 The selected nodes keep their order among themselves."
@@ -3176,14 +3405,47 @@ item inactive.  PLIST has more menu item properties."
   (define-key-after map (vector key)
     `(menu-item ,name ,command :enable ,enable ,@plist)))
 
-(defun rary--color-menu (current)
-  "Return the Color submenu.  CURRENT is the color of the clicked node."
-  (let ((map (make-sparse-keymap)))
+(defun rary--color-menu (current &optional setter)
+  "Return the Color submenu.  CURRENT is the color of the clicked element.
+SETTER is the function that sets a color, default `rary-set-color'."
+  (let ((map (make-sparse-keymap))
+        (setter (or setter #'rary-set-color)))
     (pcase-dolist (`(,name . ,color) (append rary-colors '(("Default"))))
-      (rary--item map (intern name) name (lambda () (interactive) (rary-set-color color))
+      (rary--item map (intern name) name (lambda () (interactive) (funcall setter color))
                   t `(:button (:radio . ,(eql color current)))))
     (rary--item map 'custom "Custom..."
-                (lambda () (interactive) (rary-set-color (rary--read-custom-color))) t)
+                (lambda () (interactive) (funcall setter (rary--read-custom-color))) t)
+    map))
+
+(defun rary--background-menu ()
+  "Return the Background submenu of the board: Color and Pattern."
+  (let ((map (make-sparse-keymap))
+        (colors (make-sparse-keymap))
+        (patterns (make-sparse-keymap))
+        (current rary--background-color))
+    (pcase-dolist (`(,name ,light ,dark) rary-background-colors)
+      (rary--item colors (intern name) name
+                  (lambda () (interactive) (rary-set-background :color (if (rary--dark-p) dark light)))
+                  t `(:button (:radio . ,(and (memql current (list light dark)) t)))))
+    (rary--item colors 'default "Default" (lambda () (interactive) (rary-set-background :color nil))
+                t `(:button (:radio . ,(null current))))
+    (rary--item colors 'custom "Custom..."
+                (lambda () (interactive) (rary-set-background :color (rary--read-custom-color))) t)
+    (dolist (p rary--patterns)
+      (rary--item patterns p (capitalize (symbol-name p))
+                  (lambda () (interactive) (rary-set-background :pattern p))
+                  t `(:button (:radio . ,(eq p rary--pattern)))))
+    (define-key-after map [color] `(menu-item "Color" ,colors))
+    (define-key-after map [pattern] `(menu-item "Pattern" ,patterns))
+    map))
+
+(defun rary--appearance-menu ()
+  "Return the Appearance submenu of the board: Auto, Light and Dark."
+  (let ((map (make-sparse-keymap)))
+    (dolist (a '(auto light dark))
+      (rary--item map a (capitalize (symbol-name a))
+                  (lambda () (interactive) (rary-set-appearance a))
+                  t `(:button (:radio . ,(eq a rary--appearance)))))
     map))
 
 (defun rary-context-menu (hit x y)
@@ -3220,6 +3482,9 @@ not change the board."
          (rary--item map 'edit-label "Edit label..." #'rary-edit-edge-label
                      (= (length rary--selected-edges) 1))
          (define-key-after map [kind] `(menu-item "Kind" ,kinds))
+         (define-key-after map [color]
+           `(menu-item "Color" ,(rary--color-menu (rary-edge-color (rary-edge id))
+                                                  #'rary-set-edge-color)))
          (rary--item map 'delete "Delete" #'rary-delete-selection t)))
       (_
        (rary--item map 'new-node "New node here" (lambda () (interactive) (rary-new-node x y)) t)
@@ -3234,6 +3499,8 @@ not change the board."
        (rary--item map 'layout "Lay out" #'rary-layout (and rary--order t))
        (rary--item map 'minimap "Minimap" #'rary-toggle-minimap t
                    `(:button (:toggle . ,rary--minimap)))
+       (define-key-after map [appearance] `(menu-item "Appearance" ,(rary--appearance-menu)))
+       (define-key-after map [background] `(menu-item "Background" ,(rary--background-menu)))
        (rary--item map 'undo "Undo" #'rary-undo (and rary--undo t))
        (rary--item map 'redo "Redo" #'rary-redo (and rary--redo t))))
     (run-hook-wrapped 'rary-context-menu-functions
@@ -3516,6 +3783,7 @@ motion and no angle: its scale is the start scale."
   "Z" #'rary-fit-view
   "z" #'rary-zoom-to-selection
   "m" #'rary-toggle-minimap
+  "T" #'rary-toggle-appearance
   "L" #'rary-layout
   "+" #'rary-zoom-in
   "=" #'rary-zoom-in
@@ -3575,6 +3843,9 @@ Keys:
   \\[rary-zoom-out] move the view with a short animation.
 - \\[rary-layout] places the nodes with a force-directed layout.  Any input
   stops it.  \\[rary-undo] puts all nodes back.
+- \\[rary-toggle-appearance] switches between the light and the dark appearance, as
+  the round button at the top right does.  The background menu sets
+  the appearance, the background color and the background pattern.
 
 Animations: `flow' edges have moving dashes, the view moves and new
 nodes fade in.  Set `rary-animate' to nil to turn them off.
@@ -3609,6 +3880,9 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
     (insert (propertize " " 'display rary--canvas 'pointer 'arrow 'help-echo #'rary--hover-echo))
     (goto-char (point-min)))
   (rary--send-theme)
+  ;; A mode derived from `rary-mode' can set `rary-appearance-button' in
+  ;; its body: send the toolbar again after all mode bodies.
+  (add-hook 'after-change-major-mode-hook #'rary--sync-toolbar nil t)
   ;; Hover, enter and leave effects (see `rary-fx').
   (require 'rary-fx))
 
