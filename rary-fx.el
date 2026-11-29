@@ -375,7 +375,8 @@ This is in `rary-hover-functions'."
         (rary-fx--clear)
       (let ((old-node rary-fx--hover-node)
             (old-edge rary-fx--hover-edge))
-        (setq rary-fx--hover-node (and (eq (car hit) 'node) (cadr hit))
+        ;; The action bar of a node keeps the hover of the node.
+        (setq rary-fx--hover-node (and (memq (car hit) '(node actions)) (cadr hit))
               rary-fx--hover-part (and (eq (car hit) 'node) (nth 2 hit))
               rary-fx--hover-edge (and (eq (car hit) 'edge) (cadr hit)))
         (dolist (id (delete-dups (delq nil (list old-node rary-fx--hover-node))))

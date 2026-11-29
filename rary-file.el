@@ -49,6 +49,21 @@
 
 (defconst rary-file--version 1 "Version of the board file format.")
 
+(defvar rary-file-before-write-functions nil
+  "Functions called with the absolute FILE name before `rary-file-write'.
+They run in the board buffer, before the board becomes text.")
+
+(defvar rary-file--directory nil
+  "Directory of the board file that is written or read, or nil.
+An image file in it or below it is saved with a relative name.")
+
+(defun rary-file--image-out (file)
+  "Return the image FILE name for a board file: relative in `rary-file--directory'."
+  (if (and rary-file--directory (file-name-absolute-p file)
+           (file-in-directory-p file rary-file--directory))
+      (file-relative-name file rary-file--directory)
+    file))
+
 ;;; Write
 
 (defun rary-file--value (v id key)
@@ -83,7 +98,7 @@ PLIST is the value of KEY in the data of ID."
              (unless (memq (rary-node-kind n) '(nil card))
                (list :kind (symbol-name (rary-node-kind n))))
              (and (rary-node-color n) (list :color (rary-node-color n)))
-             (and (rary-node-image n) (list :image (rary-node-image n)))
+             (and (rary-node-image n) (list :image (rary-file--image-out (rary-node-image n))))
              (and (rary-node-tint n) (list :tint (rary-node-tint n)))
              (and (rary-node-flip n) (list :flip t))
              (and data (list :data data))))))
@@ -127,10 +142,14 @@ The text is a unibyte UTF-8 string, like the result of `json-serialize'."
   "Write the current board to FILE as a board file.
 Write a temporary file in the same directory, then rename it to FILE:
 FILE is never partly written.  Keep the modes of FILE when it exists.
-Signal a `user-error' before any write when a data value cannot be saved."
+Signal a `user-error' before any write when a data value cannot be saved.
+An image file in the directory of FILE, or below it, is saved with a
+name relative to that directory."
   (rary--check)
-  (let* ((text (rary-file--text))
-         (file (file-truename (expand-file-name file)))
+  (run-hook-with-args 'rary-file-before-write-functions (expand-file-name file))
+  (let* ((file (file-truename (expand-file-name file)))
+         (text (let ((rary-file--directory (file-name-directory file)))
+                 (rary-file--text)))
          (tmp (make-temp-file (expand-file-name ".rary-" (file-name-directory file)))))
     (unwind-protect
         (let ((coding-system-for-write 'no-conversion))
@@ -239,7 +258,12 @@ warning.  Signal a `user-error' when FILE is not a valid board file."
                                :title (plist-get n :title) :text (plist-get n :text)
                                :format (intern (or (plist-get n :format) "plain"))
                                :kind (intern (or (plist-get n :kind) "card"))
-                               :color (plist-get n :color) :image (plist-get n :image)
+                               :color (plist-get n :color)
+                               ;; A relative image name is relative to the board file.
+                               :image (and (plist-get n :image)
+                                           (expand-file-name (plist-get n :image)
+                                                             (file-name-directory
+                                                              (expand-file-name file))))
                                :tint (plist-get n :tint) :flip (plist-get n :flip)
                                :data (plist-get n :data))
                          nodes)))

@@ -114,10 +114,11 @@ Kill the buffers that visit files in it."
         (rary-file-write file)
         (setq state (rary-file-test--state)))
       (let ((text (rary-file-test--contents file)))
-        (should (string-search (format "{\"id\":\"i\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":%S,\"tint\":2450411,\"flip\":true}" svg)
+        ;; An image in the directory of the board file has a relative name.
+        (should (string-search "{\"id\":\"i\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":\"s.svg\",\"tint\":2450411,\"flip\":true}"
                                text))
         ;; Nil values are not written.
-        (should (string-search (format "{\"id\":\"j\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":%S}" svg)
+        (should (string-search "{\"id\":\"j\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":\"s.svg\"}"
                                text)))
       (rary-file-test--with-board
         (rary-file-read file)

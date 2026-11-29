@@ -397,6 +397,36 @@ no drag runs.  Keep them fast: they run at each move.")
 The IDs are the nodes that the drag moved.  The hook runs only when
 the nodes moved, after the last move, in the undo step of the drag.")
 
+(defvar rary-drag-functions nil
+  "Functions called with the list of moved node IDs during a node drag.
+They run after each move of the nodes, before the draw.  Keep them
+fast: they run at each pointer move.")
+
+(defvar rary-members-functions nil
+  "Functions called with a list of node IDs, that return other node IDs.
+Each function returns the nodes that go with the nodes IDS, for
+example the members of a group.  A node drag and `rary-nudge' move
+these nodes too, a copy of the selection takes them too, and
+`rary-layout' does not move the nodes that go with a frame.")
+
+(defvar rary-paste-functions nil
+  "Functions called after a paste with an alist (OLD-ID . NEW-ID).
+The alist maps each copied node ID to the ID of its new node.  The
+functions run in the undo step of the paste, after the new edges.")
+
+(defvar rary-delete-selection-functions nil
+  "Functions called by `rary-delete-selection' before the delete.
+Each function gets CONFIRM, non-nil for an interactive call.  The
+functions run after the confirmation, in the undo step of the delete.
+A function can change the selection, for example to add the members
+of a group.")
+
+(defvar rary-action-bar-functions nil
+  "Functions called with ID and KEY after a click on an action bar button.
+ID is the node of the action bar and KEY the symbol of the button.
+The functions run in the board buffer, in the undo step of the click.
+See `rary-actions'.")
+
 (defcustom rary-colors
   '(("Blue" . #xdbeafe) ("Green" . #xdcfce7) ("Yellow" . #xfef3c7) ("Pink" . #xfce7f3)
     ("Purple" . #xede9fe) ("Orange" . #xffedd5) ("Red" . #xfee2e2) ("Gray" . #xe5e7eb))
@@ -661,6 +691,16 @@ Return the old values as a plist."
 KEYS is an alist (KEY . PREDICATE)."
   (cl-loop for (key) in keys
            nconc (list key (cl-struct-slot-value type (rary--slot key) obj))))
+
+(defun rary--with-members (ids)
+  "Return IDS and the node IDs that `rary-members-functions' adds to them.
+The list has no duplicates."
+  (if (not rary-members-functions)
+      ids
+    (let ((all (copy-sequence ids)))
+      (run-hook-wrapped 'rary-members-functions
+                        (lambda (fn) (setq all (append all (funcall fn ids))) nil))
+      (delete-dups all))))
 
 (defun rary--new-id (prefix table)
   "Return a new ID with PREFIX that is not a key of TABLE."
@@ -1858,8 +1898,10 @@ left.  The view moves with a short animation."
 The result is (node ID PART) with PART `body', `port' or `resize',
 \(edge ID), (popover ID KEY) with KEY the symbol of the button, or
 nil outside the buttons, or (toolbar KEY) with KEY the symbol of an
-active button, or nil on the rest of the toolbar.  The toolbar is on
-top of all, then the popover.  A node of
+active button, or nil on the rest of the toolbar, or (actions ID KEY)
+on the action bar of node ID (see `rary-actions'), with KEY nil
+outside the buttons.  The toolbar is on top of all, then the action
+bar, then the popover.  A node of
 kind `image' has no port and no resize handle.  A node of kind
 `caption' is never hit.  The tolerance for
 edges is 6 pixels."
@@ -1873,6 +1915,8 @@ edges is 6 pixels."
            (list 'toolbar (and (> (length (aref hit 1)) 0) (intern (aref hit 1)))))
           ((equal (aref hit 0) "popover")
            (list 'popover (aref hit 1) (and (> (length (aref hit 2)) 0) (intern (aref hit 2)))))
+          ((equal (aref hit 0) "actions")
+           (list 'actions (aref hit 1) (and (> (length (aref hit 2)) 0) (intern (aref hit 2)))))
           (t (list 'node (aref hit 1) (intern (aref hit 2)))))))
 
 (defun rary-node-fit-height (id)
@@ -2087,13 +2131,21 @@ When no function shows them, fade them in quickly."
 
 (defun rary--layout-nodes (node-ids)
   "Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
-All nodes except frames and captions take part.  FREE is non-nil for a node that
+All nodes except frames, captions and the nodes that go with a frame
+\(see `rary-members-functions') take part.  FREE is non-nil for a node that
 moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
-  (let ((moving (make-hash-table :test #'equal :size (length node-ids))))
+  (let ((moving (make-hash-table :test #'equal :size (length node-ids)))
+        (members (make-hash-table :test #'equal)))
     (dolist (id node-ids)
       (puthash id t moving))
+    (when rary-members-functions
+      (dolist (id (rary--with-members (cl-loop for n in (rary-nodes)
+                                               when (eq (rary-node-kind n) 'frame)
+                                               collect (rary-node-id n))))
+        (puthash id t members)))
     (cl-loop for n in (rary-nodes)
-             unless (memq (rary-node-kind n) '(frame caption))
+             unless (or (memq (rary-node-kind n) '(frame caption))
+                        (gethash (rary-node-id n) members))
              collect (cons n (or (null node-ids) (gethash (rary-node-id n) moving))))))
 
 (defun rary--separate (cx cy hw hh free gap)
@@ -2704,6 +2756,7 @@ diagonal or crosshair shape for the `pointer' property, so the port
 shows a hand too."
   (let ((hit (rary-hit px py)))
     (cond ((eq (car hit) 'toolbar) (if (cadr hit) 'hand 'arrow))
+          ((eq (car hit) 'actions) (if (nth 2 hit) 'hand 'arrow))
           ((rary--minimap-map px py) 'hand)
           ((eq (nth 2 hit) 'resize) 'hdrag)
           ((equal hit (list 'popover (cadr hit) nil)) 'arrow)
@@ -2954,6 +3007,7 @@ except with Alt (Meta) at the press."
            (mode (cond ((eq (car hit) 'toolbar) 'toolbar)
                        (map 'minimap)
                        ((eq (car hit) 'popover) 'popover)
+                       ((eq (car hit) 'actions) 'actions)
                        ((eq (event-basic-type event) 'mouse-2) 'pan)
                        ((eq (car hit) 'edge) 'edge)
                        ((null hit) (if shift 'frame 'pan))
@@ -2990,13 +3044,24 @@ except with Alt (Meta) at the press."
         ('link (setq link (rary--link-start id (car w0) (cdr w0))))
         ('move (unless (member id rary--selected-nodes)
                  (rary-select (list id)))
-               (unless (eq (car rary--order) node)
-                 (rary-raise-node id))
-               ;; The start positions: (ID X . Y) for each selected node.
+               ;; The nodes that go with it (see `rary-members-functions')
+               ;; come to the top with it, above it, in their order.
+               (let* ((with (rary--with-members (list id)))
+                      (n (length with)))
+                 (unless (and (eq (nth (1- n) rary--order) node)
+                              (cl-every (lambda (m) (member (rary-node-id m) with))
+                                        (take n rary--order)))
+                   (rary-raise-node id)
+                   (when (cdr with)
+                     (dolist (m (rary-nodes))
+                       (when (member (rary-node-id m) (cdr with))
+                         (rary-raise-node (rary-node-id m)))))))
+               ;; The start positions: (ID X . Y) for each selected node
+               ;; and each node that goes with it.
                (setq starts (mapcar (lambda (sid)
                                       (let ((n (rary-node sid)))
                                         (cons sid (cons (rary-node-x n) (rary-node-y n)))))
-                                    rary--selected-nodes))))
+                                    (rary--with-members rary--selected-nodes)))))
       (when snap
         (setq rary--guide-colors (rary--guide-colors))
         (setq index (rary--snap-index (if (eq mode 'move) (mapcar #'car starts) (list id)))
@@ -3046,7 +3111,8 @@ except with Alt (Meta) at the press."
                     ('minimap (rary--minimap-center map (- (car xy) (car start))
                                                     (- (cdr xy) (cdr start))))
                     ('move (dolist (st starts)
-                             (rary-move-node (car st) (+ (cadr st) dx cx) (+ (cddr st) dy cy))))
+                             (rary-move-node (car st) (+ (cadr st) dx cx) (+ (cddr st) dy cy)))
+                           (run-hook-with-args 'rary-drag-functions (mapcar #'car starts)))
                     ('resize (rary-update-node id :w (max 40 (+ (max 40 (+ (car starts) dx)) cx))
                                                :h (max 30 (+ (max 30 (+ (cdr starts) dy)) cy))))
                     ('frame (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
@@ -3104,6 +3170,8 @@ except with Alt (Meta) at the press."
                       (if (eq (cadr hit) rary--appearance-key)
                           (rary-toggle-appearance)
                         (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
+          ('actions (when (and (nth 2 hit) (not (or moved double)))
+                      (run-hook-with-args 'rary-action-bar-functions (cadr hit) (nth 2 hit))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))
                        (when-let* ((v (rary-motion-velocity
                                        (cons (list (/ (or (posn-timestamp (event-end ev)) 0) 1000.0)
@@ -3187,6 +3255,7 @@ With CONFIRM non-nil (always for an interactive call), ask first."
                                     (length rary--selected-edges)))))
     (user-error "Nothing deleted"))
   (rary-undo-group
+    (run-hook-with-args 'rary-delete-selection-functions confirm)
     (dolist (id rary--selected-edges)
       (rary-delete-edge id))
     (dolist (id rary--selected-nodes)
@@ -3309,7 +3378,7 @@ The value has the format of `rary--clipboard'."
   (rary--check)
   (unless rary--selected-nodes
     (user-error "Select nodes first"))
-  (let ((ids rary--selected-nodes))
+  (let ((ids (rary--with-members rary--selected-nodes)))
     (cons (cl-loop for n in (rary-nodes)
                    when (member (rary-node-id n) ids)
                    collect (cons (rary-node-id n)
@@ -3367,6 +3436,7 @@ node IDs."
                   (pcase-dolist (`(,from ,to . ,plist) (cdr rary--clipboard))
                     (apply #'rary-add-edge (cdr (assoc from new)) (cdr (assoc to new))
                            (copy-tree plist)))
+                  (run-hook-with-args 'rary-paste-functions new)
                   (mapcar #'cdr new)))))
     (rary-select ids)
     (rary--fade-in ids)
@@ -3534,8 +3604,8 @@ center of the view.  A click on the toolbar shows no menu.  See
                     (setq xy (cons (* s (- (+ (rary-node-x n) 16) rary--view-x))
                                    (* s (- (+ (rary-node-y n) 16) rary--view-y))))))
               (rary--selected-edges (setq hit (list 'edge (car rary--selected-edges)))))))
-    ;; The toolbar has no menu.
-    (unless (eq (car hit) 'toolbar)
+    ;; The toolbar and the action bar have no menu.
+    (unless (memq (car hit) '(toolbar actions))
       (rary-redraw)
       (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
         (popup-menu (rary-context-menu hit (car w) (cdr w))
@@ -3600,7 +3670,7 @@ DIR is `left', `right', `up' or `down'; interactively, the arrow key."
   (rary--check)
   (let ((u (alist-get dir rary--directions)))
     (rary-undo-group
-      (dolist (id rary--selected-nodes)
+      (dolist (id (rary--with-members rary--selected-nodes))
         (let ((n (rary-node id)))
           (rary-move-node id (+ (rary-node-x n) (* 10 (car u)))
                           (+ (rary-node-y n) (* 10 (cdr u)))))))))
@@ -3884,7 +3954,11 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   ;; its body: send the toolbar again after all mode bodies.
   (add-hook 'after-change-major-mode-hook #'rary--sync-toolbar nil t)
   ;; Hover, enter and leave effects (see `rary-fx').
-  (require 'rary-fx))
+  (require 'rary-fx)
+  ;; The action bar, images and groups.
+  (require 'rary-actions)
+  (require 'rary-image)
+  (require 'rary-group))
 
 ;;; Demo and bench
 
