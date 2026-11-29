@@ -348,5 +348,36 @@
                          '(:appearance auto :background nil :pattern dots))))
       (delete-directory dir t))))
 
+(ert-deftest rary-look-test-fit-leaves-the-truncation-edge ()
+  ;; Emacs keeps the width of the truncation glyph free at the right
+  ;; side of a line with no right fringe: the canvas leaves it, plus one
+  ;; pixel that the default face fills in the board background color.
+  (let ((buf (rary-board-create "*rary-look-test*"))
+        (old (window-buffer)))
+    (unwind-protect
+        (progn
+          (switch-to-buffer buf)
+          (let ((glyph (display-table-slot buffer-display-table 'truncation)))
+            (should (eq (glyph-char glyph) ?\s))
+            (should (eq (glyph-face glyph) 'rary--edge-glyph)))
+          (should (= (rary--edge (selected-window)) 0))
+          (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                    ((symbol-function 'string-pixel-width) (lambda (&rest _) 1))
+                    ((symbol-function 'rary-redraw) #'ignore))
+            (should (= (rary--edge (selected-window)) 2))
+            (rary--fit (selected-window))
+            (should (= (rary--width) (- (window-body-width nil t) 2))))
+          ;; The default face has the background of the board, one remap.
+          (let ((bg (lambda () (cl-loop for e in (alist-get 'default face-remapping-alist)
+                                        when (and (consp e) (plist-get e :background))
+                                        collect (plist-get e :background)))))
+            (should (equal (funcall bg) (list (format "#%06x" (aref (rary--look-theme) 0)))))
+            (rary-set-appearance 'dark)
+            (should (equal (funcall bg) (list (format "#%06x" (aref rary--dark-theme 0)))))
+            (rary-set-background :color #x123456)
+            (should (equal (funcall bg) '("#123456")))))
+      (switch-to-buffer old)
+      (kill-buffer buf))))
+
 (provide 'rary-look-test)
 ;;; rary-look-test.el ends here

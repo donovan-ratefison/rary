@@ -824,14 +824,31 @@ Run `rary-selection-changed-hook' when the selection changes."
     (rary-core-board-free rary--board)
     (setq rary--board nil)))
 
+(defface rary--edge-glyph '((t :height 1))
+  "Face of the truncation glyph of a board, a space of about 1 pixel.
+With no right fringe, Emacs keeps the width of the truncation glyph
+free at the right side of each line, so this glyph keeps that space
+small.  See `rary--fit'.")
+
+(defun rary--edge (window)
+  "Return the free logical pixels at the right side of the canvas in WINDOW.
+Emacs keeps the width of the truncation glyph free (see
+`rary--edge-glyph'), and the default face fills the line after its
+last glyph only when there is a gap: the canvas leaves one more pixel
+for that fill.  The fill has the background color of the board (see
+`rary--remap-background').  Zero on a text terminal."
+  (if (display-graphic-p (window-frame window))
+      (1+ (string-pixel-width (propertize " " 'face 'rary--edge-glyph)))
+    0))
+
 (defun rary--fit (window)
   "Resize the canvas to the body of WINDOW and draw when the size changed.
 The canvas has one pixel for each screen pixel: its size is the body
-size times the scale factor of the frame, and its :scale shows it at
-the body size."
+size (less `rary--edge' at the right side) times the scale factor of
+the frame, and its :scale shows it at that size."
   (with-current-buffer (window-buffer window)
     (let* ((scale (frame-scale-factor (window-frame window)))
-           (w (round (* scale (window-body-width window t))))
+           (w (round (* scale (- (window-body-width window t) (rary--edge window)))))
            (h (round (* scale (window-body-height window t))))
            (plist (cdr rary--canvas)))
       (when (and (> w 0) (> h 0)
@@ -949,6 +966,20 @@ graphic display, return the default theme of the module."
               (format "%s %g" (face-attribute 'default :family nil t)
                       (/ (face-attribute 'default :height nil t) 10.0))))))
 
+(declare-function face-remap-remove-relative "face-remap" (cookie))
+
+(defvar-local rary--background-remap nil
+  "Cookie of the remap of the default face background, or nil.")
+
+(defun rary--remap-background (color)
+  "Give the default face of the board buffer the background COLOR.
+The few pixels at the right side of the canvas (see `rary--edge') and
+an area that the canvas does not cover yet show this color."
+  (when rary--background-remap
+    (face-remap-remove-relative rary--background-remap))
+  (setq rary--background-remap
+        (face-remap-add-relative 'default :background (format "#%06x" color))))
+
 (defun rary-refresh-theme ()
   "Send the theme of the board to the module and redraw.
 The theme is the vector of `rary-theme-function', or a built-in
@@ -959,7 +990,9 @@ palette in the `light' and `dark' appearances (see
 a mode derived from `rary-mode'."
   (interactive)
   (rary--check)
-  (rary-core-set-theme rary--board (rary--look-theme))
+  (let ((theme (rary--look-theme)))
+    (rary-core-set-theme rary--board theme)
+    (rary--remap-background (aref theme 0)))
   (rary-core-set-exact-colors rary--board rary-exact-colors)
   (rary-core-set-flow-style rary--board (if (eq rary-flow-style 'pulse) "pulse" "dashes"))
   (rary-core-set-pattern rary--board (symbol-name rary--pattern))
@@ -3925,7 +3958,11 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   (setq-local cursor-type nil
               truncate-lines t
               left-fringe-width 0
-              right-fringe-width 0)
+              right-fringe-width 0
+              buffer-display-table (make-display-table))
+  ;; A narrow truncation glyph: Emacs keeps its width free at the right.
+  (set-display-table-slot buffer-display-table 'truncation
+                          (make-glyph-code ?\s 'rary--edge-glyph))
   (setq rary--board (rary-core-board-create)
         rary--canvas (list 'image :type 'canvas
                            :id (intern (format "rary-%d" rary--board))
