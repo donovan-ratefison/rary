@@ -31,8 +31,9 @@ Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
   module shows it as plain text.
 - `KIND`: string. `"card"` (default look), `"text"` (text only, no fill, no
   border), `"frame"` (a titled region for other nodes), `"image"` (the image
-  of `rary-core-set-node-image` and a label below it). An unknown kind is
-  drawn as `"card"`.
+  of `rary-core-set-node-image` and a label below it), `"caption"` (the
+  MARKUP only, centered in the box, not hit). An unknown kind is drawn as
+  `"card"`.
 
 Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 
@@ -65,6 +66,9 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 | `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
 | `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
+| `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
+| `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
 | `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
@@ -94,6 +98,27 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 - The module keeps the parsed files of the process by path, so two nodes with
   the same file share it. A call reads the file again when its modification
   time changed. The drawn nodes keep the image of their last call.
+
+## Image labels
+
+`(rary-core-set-image-label-style BOARD STYLE)`
+
+- STYLE: a vector `[MODE COLOR OUTLINE SIZE]`.
+- `MODE`: `"pill"` (default) or `"text"`. `"pill"` is the look of an edge
+  label (see "Look"). `"text"` is the TITLE in the semibold variant of the
+  theme font, with no pill.
+- `COLOR`: the text color, or nil for the theme title color.
+- `OUTLINE`: the color of an outline of 2 logical pixels around the
+  glyphs (the zoom does not change it), or nil for no outline.
+- `SIZE`: the font size in points (more than 0, at most 1000), or nil for
+  the size of the theme font. The label follows the zoom, as in the
+  `"pill"` mode, and shows as a bar under the size of
+  `rary-core-set-text-min-px`.
+- COLOR, OUTLINE and SIZE apply only to the `"text"` mode.
+- In the `"text"` mode, the label of a selected node keeps COLOR: the halo
+  on the ground shows the selection.
+- An error for an unknown MODE, a bad vector length or a bad SIZE. The
+  style does not change then.
 
 ## Backdrop
 
@@ -127,6 +152,14 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 - The text has an outline of 3 logical pixels in the background color, so it
   stays readable on the scene. The HUD draws above all, but below the
   minimap.
+
+`(rary-core-set-hud-style BOARD OUTLINE WIDTH)`
+
+- `OUTLINE`: the outline color of all HUD texts, or nil for no outline.
+- `WIDTH`: the outline width in logical pixels, from 0 to 100, or nil
+  for 3. 0 draws no outline.
+- There is no call to go back to the background color of the theme: give
+  that color.
 
 ## Decor
 
@@ -244,7 +277,8 @@ Look (all colors come from the theme, so light and dark themes both work):
   (sprites stand on a ground). An SVG draws at its size on the screen (zoom
   and pixel scale), a PNG is scaled. The node opacity applies. The TITLE
   (when not empty) is one line centered below the box, 4 logical pixels
-  under its bottom, in the look of an edge label. It ends with an ellipsis
+  under its bottom, in the look of an edge label, or as text (see "Image
+  labels"). It ends with an ellipsis
   after max(W, 160) world units. MARKUP and COLOR are not drawn. A node
   without an image (never set, nil, or a file that cannot be read) draws a
   dashed rounded box in the edge color with a "?" in the middle.
@@ -253,11 +287,18 @@ Look (all colors come from the theme, so light and dark themes both work):
   it, a port (disc at the middle of the right side) and a resize handle
   (square centered on the bottom right corner). They have a constant size in
   pixels.
+- `"caption"`: no fill, no border, no shadow, no margin. The MARKUP wraps at
+  word boundaries in the width W, and each line is centered. The text block
+  is centered on the middle of the box on the two axes. It is not cut to
+  the box. COLOR is the text color (nil: the theme text color). TITLE is
+  not drawn. A selected caption looks the same. The minimap does not show
+  it. `rary-core-bounds` counts it.
 - A selected node of kind `"image"` has no border, no glow, no port and no
   resize handle. It has a halo on the ground: an ellipse below the image,
   centered on the middle of the bottom side, 1.3 x W wide and 0.25 x W high,
   with a radial gradient in the selection color from an alpha of 0.55 at the
-  center to 0 at the edge. Its label is in the selection color.
+  center to 0 at the edge. Its label is in the selection color in the
+  `"pill"` mode, and keeps its color in the `"text"` mode.
 - An edge goes between the facing sides of its nodes, on the axis with the
   larger gap (right to left, bottom to top, and the reverse), as a Bezier
   curve. `"arrow"`, `"dashed"` and `"flow"` have an arrow
@@ -277,8 +318,10 @@ Look (all colors come from the theme, so light and dark themes both work):
   line that is wider than the node at a character, also in a `<tt>` table
   line or an `allow_breaks="false"` span (tested with Pango 1.56): make the
   node wide enough for a table.
-- Text smaller than 7 logical pixels shows as placeholder bars. An edge
-  label does not show, an image label shows as one bar. The text draws at
+- Text smaller than 7 logical pixels (`rary-core-set-text-min-px`) shows
+  as placeholder bars. An edge label does not show, an image label shows
+  as one bar. The size of the theme font sets this for all text, except
+  an image label with its own SIZE. The text draws at
   a zoom of sqrt(1.1)^k, the largest step that is not larger than ZOOM (at
   most 4.9 % smaller). The zoom steps of x 1.1 are exact.
 
@@ -287,8 +330,8 @@ Look (all colors come from the theme, so light and dark themes both work):
 | Function | Result |
 |---|---|
 | `(rary-core-hit BOARD X Y TOLERANCE)` | The top element at the world point X, Y, or nil. See below. |
-| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. |
-| `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. |
+| `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. For a node of kind `"caption"`, the height of its text. |
+| `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. Always nil for a `"frame"`, an `"image"` and a `"caption"`. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
@@ -307,4 +350,5 @@ only on a selected node that is not of kind `"image"`. Their size is in
 pixels at the zoom and pixel scale of the last `rary-core-render` (zoom 1
 before the first one), plus TOLERANCE. A node wins over an edge. The edge
 test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so
-that a click in a frame reaches the nodes and the background in it.
+that a click in a frame reaches the nodes and the background in it. A node
+of kind `"caption"` is never hit: the point reaches the elements below it.

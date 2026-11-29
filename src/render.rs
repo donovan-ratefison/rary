@@ -19,6 +19,8 @@ pub enum NodeKind {
     Frame,
     /// The image of the node (`Scene::set_node_image`) and a label below it.
     Image,
+    /// The body only, centered in the box, with no margin. The hit test and the minimap skip it.
+    Caption,
 }
 
 impl NodeKind {
@@ -28,6 +30,7 @@ impl NodeKind {
             "text" => NodeKind::Text,
             "frame" => NodeKind::Frame,
             "image" => NodeKind::Image,
+            "caption" => NodeKind::Caption,
             _ => NodeKind::Card,
         }
     }
@@ -141,6 +144,19 @@ pub struct HudItem {
     pub size: f64,
     /// None is the title color of the theme.
     pub color: Option<u32>,
+}
+
+/// The look of the labels of image nodes. COLOR, OUTLINE and SIZE apply only to the text look.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct ImageLabel {
+    /// True: semibold text with no pill. False: the look of an edge label.
+    pub text: bool,
+    /// Text color. None is the title color of the theme.
+    pub color: Option<u32>,
+    /// Color of an outline of IMAGE_LABEL_OUTLINE_PX logical pixels. None: no outline.
+    pub outline: Option<u32>,
+    /// Font size in points. None is the size of the theme font.
+    pub size: Option<f64>,
 }
 
 /// A color 0xRRGGBB and an opacity from 0 to 1.
@@ -275,6 +291,13 @@ pub struct Scene {
     pub backdrop: Vec<Backdrop>,
     /// Texts above the scene, below the minimap.
     pub hud: Vec<HudItem>,
+    /// Outline of the HUD texts: a color or None (no outline), and a width in logical
+    /// pixels. None: the background color of the theme and HUD_OUTLINE_PX.
+    pub hud_style: Option<(Option<u32>, f64)>,
+    /// Text smaller than this on screen, in logical pixels, shows as placeholder bars.
+    pub text_min_px: f64,
+    /// The look of the labels of image nodes. `set_image_label` sets it.
+    image_label: ImageLabel,
     /// Shapes below the edges and above the nodes, in order.
     pub decor: Vec<Decor>,
     /// Bubble above a node, below the HUD.
@@ -344,8 +367,10 @@ const EDGE_PX: f64 = 1.75;
 const EDGE_SEL_PX: f64 = 2.5;
 /// Space between an image node and its label.
 const IMAGE_LABEL_GAP_PX: f64 = 4.0;
-/// Outline of a HUD text in the background color.
-const HUD_OUTLINE_PX: f64 = 3.0;
+/// Default outline of a HUD text, in the background color.
+pub const HUD_OUTLINE_PX: f64 = 3.0;
+/// Outline of the label of an image node in the text look.
+const IMAGE_LABEL_OUTLINE_PX: f64 = 2.0;
 /// Dash and gap of a `Flow` edge, and the speed of its dashes in logical pixels per second.
 const FLOW_DASH_PX: f64 = 6.0;
 const FLOW_SPEED_PX: f64 = 40.0;
@@ -391,7 +416,7 @@ const PX_PER_PT: f64 = 96.0 / 72.0;
 /// larger than the view zoom. Cairo keeps the glyphs of each scale, so a continuous zoom
 /// makes new glyphs only at each step. The zoom steps of rary.el (x 1.1) are on this grid.
 const TEXT_STEP: f64 = 1.048_808_848_170_151_6; // sqrt(1.1)
-/// Text smaller than this on screen is not readable: it shows as placeholder bars.
+/// Default of `Scene::text_min_px`: smaller text is not readable, it shows as placeholder bars.
 const MIN_TEXT_PX: f64 = 7.0;
 /// Text smaller than this on screen does not show at all.
 const MIN_BAR_PX: f64 = 2.0;
@@ -469,6 +494,22 @@ fn body_layout(pango: &pango::Context, font: &pango::FontDescription, n: &Node) 
     body.set_wrap(pango::WrapMode::WordChar);
     set_body(&body, &n.markup);
     body
+}
+
+/// Placeholder bars [X Y W H] of the lines of LAYOUT drawn at X, TOP.
+fn line_bars(layout: &pango::Layout, x: f64, top: f64) -> Vec<[f64; 4]> {
+    let mut bars = Vec::new();
+    let mut it = layout.iter();
+    loop {
+        let (_, r) = it.line_extents();
+        if r.width() > 0 {
+            let (y, h) = (units(r.y()), units(r.height()));
+            bars.push([x + units(r.x()), top + y + h * 0.3, units(r.width()), h * 0.4]);
+        }
+        if !it.next_line() {
+            return bars;
+        }
+    }
 }
 
 /// Width available for the text of a node.
@@ -976,6 +1017,9 @@ impl Default for Scene {
             overlay_line: None,
             backdrop: Vec::new(),
             hud: Vec::new(),
+            hud_style: None,
+            text_min_px: MIN_TEXT_PX,
+            image_label: ImageLabel::default(),
             decor: Vec::new(),
             popover: None,
             popover_map: None,
@@ -1190,11 +1234,48 @@ impl Scene {
         }
     }
 
+    /// Sets the look of the labels of image nodes.
+    pub fn set_image_label(&mut self, label: ImageLabel) {
+        for s in self.slots.iter_mut().filter(|s| s.node.kind == NodeKind::Image) {
+            s.text = None;
+        }
+        self.image_label = label;
+    }
+
+    /// Font size in world units at zoom 1 of the labels of image nodes.
+    fn image_label_px(&self) -> f64 {
+        match self.image_label {
+            ImageLabel { text: true, size: Some(pt), .. } => pt * PX_PER_PT,
+            _ => self.font_px(),
+        }
+    }
+
     fn text(&mut self, i: usize) -> &Text {
-        if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Image {
-            // The title is a one line label below the node, like an edge label. No body.
+        if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Caption {
+            // The body only, centered on the two axes, with no margin and no clip.
             let n = &self.slots[i].node;
-            let title = new_layout(&self.pango, &self.font, n.w.max(IMAGE_LABEL_W));
+            let body = new_layout(&self.pango, &self.font, n.w);
+            body.set_wrap(pango::WrapMode::WordChar);
+            body.set_alignment(pango::Alignment::Center);
+            set_body(&body, &n.markup);
+            let top = (n.h - units(body.size().1)) / 2.0;
+            let bars = line_bars(&body, 0.0, top);
+            let title = new_layout(&self.pango, &self.bold, 1.0);
+            self.slots[i].text = Some(Text { title, body, title_h: 0.0, body_top: top, fits: true, bars });
+        }
+        if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Image {
+            // The title is a one line label below the node. No body.
+            let n = &self.slots[i].node;
+            let font = match self.image_label {
+                ImageLabel { text: false, .. } => self.font.clone(),
+                ImageLabel { size: None, .. } => self.bold.clone(),
+                ImageLabel { size: Some(pt), .. } => {
+                    let mut f = self.bold.clone();
+                    f.set_size((pt * pango::SCALE as f64) as i32);
+                    f
+                }
+            };
+            let title = new_layout(&self.pango, &font, n.w.max(IMAGE_LABEL_W));
             title.set_ellipsize(pango::EllipsizeMode::End);
             title.set_single_paragraph_mode(true);
             title.set_text(&n.title);
@@ -1233,17 +1314,7 @@ impl Scene {
                 bars.push([x, y + title_h * 0.25, units(title.size().0), title_h * 0.5]);
             }
             if n.kind != NodeKind::Frame && !n.markup.is_empty() {
-                let mut it = body.iter();
-                loop {
-                    let (_, r) = it.line_extents();
-                    if r.width() > 0 {
-                        let (y, h) = (units(r.y()), units(r.height()));
-                        bars.push([PAD + units(r.x()), body_top + y + h * 0.3, units(r.width()), h * 0.4]);
-                    }
-                    if !it.next_line() {
-                        break;
-                    }
-                }
+                bars.extend(line_bars(&body, PAD, body_top));
             }
             self.slots[i].text = Some(Text { title, body, title_h, body_top, fits, bars });
         }
@@ -1253,8 +1324,10 @@ impl Scene {
     /// Height in world units that node ID needs to show all its title and body.
     pub fn text_height(&mut self, id: &str) -> Option<f64> {
         let i = *self.index.get(id)?;
-        if self.slots[i].node.kind == NodeKind::Image {
-            return Some(self.slots[i].node.h);
+        match self.slots[i].node.kind {
+            NodeKind::Image => return Some(self.slots[i].node.h),
+            NodeKind::Caption => return Some(units(self.text(i).body.size().1)),
+            _ => {}
         }
         let body_top = self.text(i).body_top;
         let n = &self.slots[i].node;
@@ -1267,7 +1340,7 @@ impl Scene {
     pub fn text_index_at(&mut self, id: &str, x: f64, y: f64) -> Option<Option<usize>> {
         let i = *self.index.get(id)?;
         let n = self.slots[i].node.clone();
-        if matches!(n.kind, NodeKind::Frame | NodeKind::Image) || !inside(x, y, n.x, n.y, n.w, n.h) {
+        if matches!(n.kind, NodeKind::Frame | NodeKind::Image | NodeKind::Caption) || !inside(x, y, n.x, n.y, n.w, n.h) {
             return Some(None);
         }
         // The text draws at the text zoom, from the top left corner of the padding.
@@ -1288,6 +1361,9 @@ impl Scene {
         let px = self.pixel_scale / self.zoom;
         for i in (0..self.slots.len()).rev() {
             let n = &self.slots[i].node;
+            if n.kind == NodeKind::Caption {
+                continue;
+            }
             let (nx, ny, w, h) = (n.x, n.y, n.w, n.h);
             // An image node has no port and no resize handle.
             if n.kind != NodeKind::Image && self.selected_nodes.contains(&n.id) {
@@ -1483,10 +1559,13 @@ impl Scene {
             let y = if item.py >= 0.0 { item.py * s } else { height + item.py * s - lh };
             cr.set_matrix(cairo::Matrix::new(s, 0.0, 0.0, s, x, y));
             cr.move_to(0.0, 0.0);
-            pangocairo::functions::layout_path(cr, &l);
-            rgb(cr, self.theme.background);
-            cr.set_line_width(2.0 * HUD_OUTLINE_PX);
-            cr.stroke()?;
+            let (outline, lw) = self.hud_style.unwrap_or((Some(self.theme.background), HUD_OUTLINE_PX));
+            if let Some(c) = outline.filter(|_| lw > 0.0) {
+                pangocairo::functions::layout_path(cr, &l);
+                rgb(cr, c);
+                cr.set_line_width(2.0 * lw);
+                cr.stroke()?;
+            }
             rgb(cr, item.color.unwrap_or(self.theme.title));
             cr.move_to(0.0, 0.0);
             pangocairo::functions::show_layout(cr, &l);
@@ -1702,6 +1781,7 @@ impl Scene {
         // One fill for each color and kind. A node without a color has the border color.
         let mut boxes: Vec<(u32, u8, [f64; 4])> = self
             .nodes()
+            .filter(|n| n.kind != NodeKind::Caption)
             .map(|n| {
                 let c = match n.color {
                     Some(c) if n.kind == NodeKind::Card && tone::dark(t.background) && !self.exact_colors => tone::dark_card(c, t.fill),
@@ -1777,8 +1857,12 @@ impl Scene {
         let snap_x = |v: f64| ((v - view.x) * z).round() * dev + view.x;
         let snap_y = |v: f64| ((v - view.y) * z).round() * dev + view.y;
         let font_px = self.font_px() / px;
-        let draw_text = font_px >= MIN_TEXT_PX;
+        let draw_text = font_px >= self.text_min_px;
         let draw_bars = !draw_text && font_px >= MIN_BAR_PX;
+        // The labels of image nodes can have their own font size.
+        let (label, label_px) = (self.image_label, self.image_label_px());
+        let label_text = label_px / px >= self.text_min_px;
+        let label_bars = !label_text && label_px / px >= MIN_BAR_PX;
         let vis = [vx0, vy0, vx1, vy1];
         self.draw_decor(cr, false, world, view, vis, px)?;
 
@@ -1866,7 +1950,7 @@ impl Scene {
                 NodeKind::Frame => [x, y - 4.0 * PAD, x + w, y + h],
                 NodeKind::Image => {
                     let half = (w.max(IMAGE_LABEL_W) / 2.0 + 6.0).max(GROUND_HALO_W * w / 2.0);
-                    let bottom = y + h + (IMAGE_LABEL_GAP_PX * px + 3.0 * self.font_px() + 4.0).max(GROUND_HALO_H * w / 2.0);
+                    let bottom = y + h + (IMAGE_LABEL_GAP_PX * px + 3.0 * label_px + 4.0).max(GROUND_HALO_H * w / 2.0);
                     [x.min(x + w / 2.0 - half), y, (x + w).max(x + w / 2.0 + half), bottom]
                 }
                 _ => [x, y, x + w, y + h],
@@ -1884,6 +1968,7 @@ impl Scene {
             let fill = color.unwrap_or(t.fill);
             let (title_c, text_c) = match kind {
                 NodeKind::Card => *colors.entry(fill).or_insert_with(|| text_colors(&t, fill)),
+                NodeKind::Caption => (t.title, color.unwrap_or(t.text)),
                 _ => (t.title, t.text),
             };
             // A colored card has a border of its own hue, a bit darker or lighter than its fill.
@@ -1911,7 +1996,8 @@ impl Scene {
             // The shadow and the glow draw in pixels. Skip the shadow of a card that is small on screen.
             let shadow = kind == NodeKind::Card && r >= 4.0 * px;
             // A selected image node has a halo on the ground in place of the glow and the border.
-            let tools = selected && kind != NodeKind::Image;
+            // A caption has no selection look.
+            let tools = selected && !matches!(kind, NodeKind::Image | NodeKind::Caption);
             if tools || shadow {
                 let to_px = |v: f64, o: f64| ((v - o) * z).round();
                 let b = [to_px(x0, view.x), to_px(y0, view.y), to_px(x1, view.x), to_px(y1, view.y)];
@@ -1959,15 +2045,29 @@ impl Scene {
                     }
                     None => self.placeholder(cr, [x0, y0, x1, y1], r, px)?,
                 }
-                if draw_text || draw_bars {
+                if label_text || label_bars {
                     let text = self.text(i);
                     if text.title_h > 0.0 {
                         let (lw, lh) = (units(text.title.size().0), text.title_h);
                         let (lx, ly) = (x + w / 2.0 - lw / 2.0, y + h + IMAGE_LABEL_GAP_PX * px + 2.0);
-                        if draw_bars {
-                            rgba(cr, t.text, 0.35);
+                        let ink = if label.text { label.color.unwrap_or(t.title) } else { t.text };
+                        if label_bars {
+                            rgba(cr, ink, 0.35);
                             cr.rectangle(lx, ly + lh * 0.3, lw, lh * 0.4);
                             cr.fill()?;
+                        } else if label.text {
+                            // Text with no pill. It keeps its color when the node is selected.
+                            text_at(lx, ly);
+                            if let Some(o) = label.outline {
+                                pangocairo::functions::layout_path(cr, &text.title);
+                                rgb(cr, o);
+                                cr.set_line_width(2.0 * IMAGE_LABEL_OUTLINE_PX * scale / zt);
+                                cr.stroke()?;
+                                cr.move_to(0.0, 0.0);
+                            }
+                            rgb(cr, ink);
+                            pangocairo::functions::show_layout(cr, &text.title);
+                            cr.set_matrix(world);
                         } else {
                             // The look of an edge label.
                             rounded(cr, lx - 6.0, ly - 2.0, lw + 12.0, lh + 4.0, (lh + 4.0) / 2.0);
@@ -1989,12 +2089,17 @@ impl Scene {
                     for b in &text.bars {
                         let (bx, by) = (snap_x(x + b[0]), snap_y(y + b[1]));
                         let (bx1, by1) = (snap_x(x + b[0] + b[2]).max(bx + dev), snap_y(y + b[1] + b[3]).max(by + dev));
-                        if kind == NodeKind::Frame || by1 <= y1 {
+                        if matches!(kind, NodeKind::Frame | NodeKind::Caption) || by1 <= y1 {
                             cr.rectangle(bx, by, bx1 - bx, by1 - by);
                         }
                     }
                     rgba(cr, text_c, 0.35);
                     cr.fill()?;
+                } else if kind == NodeKind::Caption {
+                    rgb(cr, text_c);
+                    text_at(x, y + text.body_top);
+                    pangocairo::functions::show_layout(cr, &text.body);
+                    cr.set_matrix(world);
                 } else if kind == NodeKind::Frame {
                     if text.title_h > 0.0 {
                         rgb(cr, if selected { t.selection } else { t.text });
@@ -2729,5 +2834,118 @@ mod tests {
         s.exact_colors = true;
         let px = render(&mut s, 420, 80, view);
         assert_eq!(px[50 * 420 + 60], 0xffdbeafe);
+    }
+
+    /// Count of the pixels near the color C in the rows Y0..Y1 of a canvas of width W.
+    fn count(px: &[u32], w: usize, y0: usize, y1: usize, c: u32, tol: i32) -> usize {
+        px[y0 * w..y1 * w].iter().filter(|&&p| near(p, c, tol)).count()
+    }
+
+    #[test]
+    fn image_label_text_look() {
+        // A green ground: the pill fill (the theme background) shows on it.
+        let ground = vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: 0x336633, bottom: 0x336633 }];
+        let mut s = Scene { backdrop: ground, ..Scene::default() };
+        s.put_node(Node { kind: NodeKind::Image, title: "Dentiste".into(), w: 60.0, h: 40.0, ..node("i", 120.0, 20.0) });
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let bg = s.theme.background;
+        // The label rows are below the box (bottom at y 60).
+        let pill = render(&mut s, 300, 100, v);
+        assert!(count(&pill, 300, 62, 100, bg, 2) > 50);
+        // Text look: no pill, the text in COLOR, no outline.
+        s.set_image_label(ImageLabel { text: true, color: Some(0xff0000), outline: None, size: Some(12.0) });
+        let px = render(&mut s, 300, 100, v);
+        assert_eq!(count(&px, 300, 62, 100, bg, 8), 0);
+        assert!(count(&px, 300, 62, 100, 0xff0000, 40) > 20);
+        assert_eq!(count(&px, 300, 62, 100, 0x0000ff, 60), 0);
+        // With an outline.
+        s.set_image_label(ImageLabel { outline: Some(0x0000ff), ..s.image_label });
+        let px = render(&mut s, 300, 100, v);
+        assert!(count(&px, 300, 62, 100, 0x0000ff, 60) > 20);
+        assert!(count(&px, 300, 62, 100, 0xff0000, 40) > 20);
+        // A selected node keeps the color of its label.
+        s.set_selection(["i".to_string()].into(), HashSet::new());
+        let px = render(&mut s, 300, 100, v);
+        assert!(count(&px, 300, 66, 100, 0xff0000, 40) > 20);
+        // The pill look again: the label layout follows.
+        s.set_image_label(ImageLabel::default());
+        s.set_selection(HashSet::new(), HashSet::new());
+        assert_eq!(render(&mut s, 300, 100, v), pill);
+    }
+
+    #[test]
+    fn hud_outline_style() {
+        let mut s = Scene {
+            backdrop: vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: 0x336633, bottom: 0x336633 }],
+            hud: vec![HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000) }],
+            ..Scene::default()
+        };
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let bg = s.theme.background;
+        let px = render(&mut s, 400, 60, v);
+        assert!(count(&px, 400, 0, 60, bg, 8) > 50);
+        s.hud_style = Some((None, 3.0));
+        let px = render(&mut s, 400, 60, v);
+        assert_eq!(count(&px, 400, 0, 60, bg, 8), 0);
+        assert!(count(&px, 400, 0, 60, 0xff0000, 40) > 20);
+        s.hud_style = Some((Some(0x0000ff), 2.0));
+        let px = render(&mut s, 400, 60, v);
+        assert!(count(&px, 400, 0, 60, 0x0000ff, 60) > 20);
+        // A width of 0 draws no outline.
+        s.hud_style = Some((Some(0x0000ff), 0.0));
+        let px = render(&mut s, 400, 60, v);
+        assert_eq!(count(&px, 400, 0, 60, 0x0000ff, 60), 0);
+    }
+
+    #[test]
+    fn text_min_px_sets_the_bars() {
+        let mut s = Scene::default();
+        s.put_node(Node { title: "Title".into(), markup: "Body text".into(), w: 400.0, h: 120.0, ..node("a", 0.0, 0.0) });
+        // Sans 10 is 13.3 pixels at zoom 1: about 5 pixels at zoom 0.375.
+        let v = View { x: 0.0, y: 0.0, zoom: 0.375 };
+        let bars = render(&mut s, 160, 60, v);
+        s.text_min_px = 4.0;
+        let text = render(&mut s, 160, 60, v);
+        assert_ne!(text, bars);
+        s.text_min_px = 0.0;
+        assert_eq!(render(&mut s, 160, 60, v), text);
+    }
+
+    #[test]
+    fn caption_is_centered_and_not_hit() {
+        let mut s = Scene::default();
+        let cap = Node { kind: NodeKind::Caption, title: String::new(), markup: "10 h".into(), color: Some(0xff0000), w: 200.0, h: 100.0, ..node("c", 0.0, 0.0) };
+        s.put_node(cap.clone());
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let px = render(&mut s, 200, 100, v);
+        let red: Vec<(usize, usize)> = (0..200 * 100).filter(|&i| near(px[i], 0xff0000, 60)).map(|i| (i % 200, i / 200)).collect();
+        assert!(red.len() > 10);
+        let (x0, x1) = (red.iter().map(|p| p.0).min().unwrap(), red.iter().map(|p| p.0).max().unwrap());
+        let (y0, y1) = (red.iter().map(|p| p.1).min().unwrap(), red.iter().map(|p| p.1).max().unwrap());
+        assert!(((x0 + x1) as f64 / 2.0 - 100.0).abs() <= 3.0, "x {x0}..{x1}");
+        assert!(((y0 + y1) as f64 / 2.0 - 50.0).abs() <= 4.0, "y {y0}..{y1}");
+        // No card, no border, no selection look.
+        assert_eq!(px[2 * 200 + 2], 0xff000000 | s.theme.background);
+        s.set_selection(["c".to_string()].into(), HashSet::new());
+        assert_eq!(render(&mut s, 200, 100, v), px);
+        // The hit test skips it and finds the node below.
+        assert_eq!(s.hit(100.0, 50.0, 3.0), None);
+        s.set_nodes(vec![node("a", 50.0, 25.0), cap.clone()]).unwrap();
+        assert_eq!(s.hit(100.0, 50.0, 3.0), Some(("node", "a".into(), "body")));
+        assert_eq!(s.text_index_at("c", 100.0, 50.0), Some(None));
+        let th = s.text_height("c").unwrap();
+        assert!(th > 5.0 && th < 30.0, "{th}");
+        // The minimap does not show it: a caption in the box of a card changes nothing.
+        // The view is far from the nodes, so that only the minimap shows them.
+        let far = View { x: 5000.0, y: 0.0, zoom: 1.0 };
+        let minimap = |nodes: Vec<Node>| {
+            let mut t = Scene::default();
+            t.set_nodes(nodes).unwrap();
+            t.set_minimap(true);
+            render(&mut t, 400, 300, far)
+        };
+        let card = minimap(vec![node("a", 0.0, 0.0)]);
+        assert_eq!(minimap(vec![node("a", 0.0, 0.0), Node { id: "c".into(), x: 20.0, y: 10.0, w: 40.0, h: 20.0, ..cap.clone() }]), card);
+        assert_ne!(minimap(vec![node("a", 0.0, 0.0), Node { kind: NodeKind::Card, x: 20.0, y: 10.0, w: 40.0, h: 20.0, ..cap }]), card);
     }
 }

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use emacs::{defun, Env, Error, Result, Value, Vector};
-use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
+use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -500,5 +500,59 @@ fn set_popover(board: i64, popover: Option<Vector<'_>>) -> Result<bool> {
     with_board(board, |s| {
         s.popover = p;
         Ok(ok)
+    })
+}
+
+/// Set the look of the labels of image nodes: STYLE [MODE COLOR OUTLINE SIZE].
+/// MODE is "pill" or "text". COLOR and OUTLINE are colors or nil, SIZE is points or nil.
+#[defun]
+fn set_image_label_style(board: i64, style: Vector<'_>) -> Result<()> {
+    let v = sized(style, 4, "Image label style")?;
+    let text = match v.get::<String>(0)?.as_str() {
+        "pill" => false,
+        "text" => true,
+        m => return Err(Error::msg(format!("Bad image label mode {m}"))),
+    };
+    let size = v.get::<Option<Value>>(3)?.map(num).transpose()?;
+    if size.is_some_and(|s| !(s > 0.0 && s <= 1000.0)) {
+        return Err(Error::msg(format!("Bad image label size {size:?}")));
+    }
+    let label = ImageLabel {
+        text,
+        color: v.get::<Option<Value>>(1)?.map(color).transpose()?,
+        outline: v.get::<Option<Value>>(2)?.map(color).transpose()?,
+        size,
+    };
+    with_board(board, |s| {
+        s.set_image_label(label);
+        Ok(())
+    })
+}
+
+/// Set the outline of the HUD texts: OUTLINE a color or nil (no outline), WIDTH logical pixels
+/// (0 to 100) or nil for 3.
+#[defun]
+fn set_hud_style(board: i64, outline: Option<Value<'_>>, width: Option<Value<'_>>) -> Result<()> {
+    let outline = outline.map(color).transpose()?;
+    let width = width.map(num).transpose()?.unwrap_or(render::HUD_OUTLINE_PX);
+    if !(0.0..=100.0).contains(&width) {
+        return Err(Error::msg(format!("Bad HUD outline width {width}")));
+    }
+    with_board(board, |s| {
+        s.hud_style = Some((outline, width));
+        Ok(())
+    })
+}
+
+/// Set the size in logical pixels (0 to 100) under which text shows as placeholder bars.
+#[defun]
+fn set_text_min_px(board: i64, px: Value<'_>) -> Result<()> {
+    let px = num(px)?;
+    if !(0.0..=100.0).contains(&px) {
+        return Err(Error::msg(format!("Bad text size {px}")));
+    }
+    with_board(board, |s| {
+        s.text_min_px = px;
+        Ok(())
     })
 }

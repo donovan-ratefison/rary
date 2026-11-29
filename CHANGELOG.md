@@ -45,6 +45,11 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Decor (`rary-core-set-decor`, `rary-set-decor`): rectangles, ellipses, polygons and lines in world units, below the edges or above the nodes, with plain, linear or radial fills, a parallax in x, and a saturation operator to show a part of the scene in gray.
 - Popover (`rary-core-set-popover`, `rary-show-popover`, `rary-hide-popover`, `rary-popover`): a card above a node with a title, a subtitle and icon buttons; `rary-hit` and the hover give `(popover ID KEY)`, and a click on a button runs `rary-popover-functions`.
 - Example `scene` (`out/scene.png`, `out/scene-dark.png`) and a decor case in the renderer benchmark.
+- Labels of image nodes as text (`rary-core-set-image-label-style`, `rary-set-image-label-style`): semibold text with no pill, a color, an outline and a size; a selected node keeps the color of its label.
+- `rary-core-set-hud-style` and `rary-set-hud-style`: the color and the width of the outline of the HUD texts, or no outline.
+- `rary-core-set-text-min-px` and `rary-set-text-min-px`: the screen size under which text shows as bars.
+- Node kind `caption`: the text only, centered in its box; the pointer, the selection, the keyboard navigation, the layout and the minimap skip it.
+- `rary-refresh-theme`: send the theme of `rary-theme-function` again and redraw.
 
 ### Changed
 

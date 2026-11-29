@@ -358,17 +358,25 @@ The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
 color image tint flip data`, an edge is a `rary-edge` struct with the
 slots `id from to label kind data`. The node kinds are `card`, `text`,
-`frame` and `image`. A node of kind `image` draws the SVG or PNG file
-of its `image` slot (an absolute file name), filled with the color
-`tint` when it is not nil, mirrored when `flip` is non-nil, with its
-title below. The edge kinds are `arrow`, `line`, `dashed` and `flow`.
+`frame`, `image` and `caption`. A node of kind `image` draws the SVG or
+PNG file of its `image` slot (an absolute file name), filled with the
+color `tint` when it is not nil, mirrored when `flip` is non-nil, with
+its title below. `rary-set-image-label-style` shows this title as a pill
+(default) or as plain semibold text with a color, an outline and a size.
+A node of kind `caption` shows only its text, centered in its box,
+in its `color`: the pointer, the selection, the keyboard navigation,
+the layout and the minimap skip it. The edge kinds are `arrow`, `line`, `dashed` and `flow`.
 The `data` slot is a free plist for your application.
 
 `rary-set-backdrop` draws world rectangles with vertical gradients
 below the scene, `rary-set-decor` draws shapes (rectangles, ellipses,
 polygons, lines) with plain, linear or radial fills below the nodes or
 above them, with a parallax, and `rary-set-hud` draws texts at fixed
-places on the canvas. `rary-clear` keeps them. `rary-show-popover`
+places on the canvas, with the outline of `rary-set-hud-style`.
+`rary-clear` keeps them. `rary-set-text-min-px` sets the screen size
+under which text shows as bars (7 logical pixels by default).
+`rary-refresh-theme` sends the theme of `rary-theme-function` again,
+for example after a mode sets a buffer-local theme function. `rary-show-popover`
 shows a card with a title, a subtitle and icon buttons above a node;
 a click on a button runs `rary-popover-functions`. A selected node of
 kind `image` has a halo on the ground in place of the border and the
@@ -384,7 +392,8 @@ element under the pointer each time it changes, and
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
 | View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
-| Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)` |
+| Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
+| Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |

@@ -12,6 +12,9 @@
 (require 'rary)
 
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
+(declare-function rary-core-set-image-label-style "rary-core" (board style))
+(declare-function rary-core-set-hud-style "rary-core" (board outline width))
+(declare-function rary-core-set-text-min-px "rary-core" (board px))
 
 (defmacro rary-test--with-board (&rest body)
   "Run BODY in a new board buffer, then kill the buffer."
@@ -1211,6 +1214,105 @@ EVENTS is a list of (X . Y).  The last position is the release."
       (should (eq (buffer-modified-p) modified))
       (should (memq anim rary--anims))
       (setq rary--anims (delq anim rary--anims)))))
+
+;;; Client API: styles, captions, theme
+
+(ert-deftest rary-test-styles ()
+  (rary-test--with-board
+    (let ((real-label (symbol-function 'rary-core-set-image-label-style))
+          (real-hud (symbol-function 'rary-core-set-hud-style))
+          (real-min (symbol-function 'rary-core-set-text-min-px))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-image-label-style)
+                 (lambda (board v) (push v sent) (funcall real-label board v)))
+                ((symbol-function 'rary-core-set-hud-style)
+                 (lambda (board o w) (push (list o w) sent) (funcall real-hud board o w)))
+                ((symbol-function 'rary-core-set-text-min-px)
+                 (lambda (board px) (push px sent) (funcall real-min board px))))
+        ;; Image labels: the plist becomes [MODE COLOR OUTLINE SIZE].
+        (rary-set-image-label-style :mode 'text :color #xf1efe9 :outline #x3a3852 :size 11)
+        (should (equal (car sent) ["text" #xf1efe9 #x3a3852 11]))
+        (should (equal rary--image-label-style '(:mode text :color #xf1efe9 :outline #x3a3852 :size 11)))
+        (rary-set-image-label-style)
+        (should (equal (car sent) ["pill" nil nil nil]))
+        (should-not rary--image-label-style)
+        ;; HUD outline and text size.
+        (rary-set-hud-style nil nil)
+        (should (equal (car sent) '(nil nil)))
+        (rary-set-hud-style #x112233 1.5)
+        (should (equal (car sent) '(#x112233 1.5)))
+        (should (equal rary--hud-style '(#x112233 1.5)))
+        (rary-set-text-min-px 4)
+        (should (equal (car sent) 4))
+        (should (equal rary--text-min-px 4))
+        ;; A bad value sends nothing and changes nothing.
+        (setq sent nil)
+        (should-error (rary-set-image-label-style :mode 'box))
+        (should-error (rary-set-image-label-style :mode 'text :color "red"))
+        (should-error (rary-set-image-label-style :outline -1))
+        (should-error (rary-set-image-label-style :size 0))
+        (should-error (rary-set-image-label-style :weight 600))
+        (should-error (rary-set-image-label-style :mode))
+        (should-error (rary-set-hud-style "white" 3) :type 'wrong-type-argument)
+        (should-error (rary-set-hud-style nil -1))
+        (should-error (rary-set-text-min-px 'small))
+        (should-error (rary-set-text-min-px 101))
+        (should-not sent)
+        (should (equal (list rary--image-label-style rary--hud-style rary--text-min-px)
+                       '(nil (#x112233 1.5) 4)))
+        ;; The module checks its own arguments.
+        (should-error (rary-core-set-image-label-style rary--board ["text" nil nil]))
+        (should-error (rary-core-set-image-label-style rary--board ["bold" nil nil nil]))
+        (should-error (rary-core-set-hud-style rary--board nil 101))
+        (should-error (rary-core-set-text-min-px rary--board -1))))))
+
+(ert-deftest rary-test-caption ()
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (rary-add-node :id "b" :x 300 :y 0 :w 100 :h 50)
+    ;; A caption on top of "a", and one alone.
+    (rary-add-node :id "c" :x 0 :y 0 :w 100 :h 50 :kind 'caption :text "9 h")
+    (rary-add-node :id "d" :x 150 :y 200 :w 100 :h 50 :kind 'caption :text "10 h")
+    (should (equal (aref (rary--node-vector (rary-node "c")) 7) "caption"))
+    ;; The hit test skips it: the node below, or nothing.
+    (should (equal (rary-hit 10 10) '(node "a" body)))
+    (should-not (rary-hit 200 225))
+    (should (eq (rary--pointer-at 200 225) 'arrow))
+    ;; The selection and the keyboard navigation skip it.
+    (should (equal (mapcar #'rary-node-id (rary--selectable-nodes)) '("a" "b")))
+    (rary-select-all)
+    (should (equal (rary-selected-nodes) '("a" "b")))
+    (rary-select nil)
+    (rary-select-next)
+    (rary-select-next)
+    (should (equal (rary-selected-nodes) '("b")))
+    (rary-select-next)
+    (should (equal (rary-selected-nodes) '("a")))
+    (rary-select-previous)
+    (should (equal (rary-selected-nodes) '("b")))
+    (rary-select '("a"))
+    (rary-select-toward 'down)
+    (should (equal (rary-selected-nodes) '("a")))
+    (rary-select-toward 'right)
+    (should (equal (rary-selected-nodes) '("b")))
+    ;; The layout does not move it.
+    (should (equal (mapcar (lambda (c) (rary-node-id (car c))) (rary--layout-nodes nil)) '("a" "b")))))
+
+(ert-deftest rary-test-refresh-theme ()
+  (rary-test--with-board
+    (let ((theme [#x101010 #x202020 #x303030 #xf0f0f0 #xe0e0e0 #x808080 #xf3b847 "Sans 9"])
+          sent)
+      (setq-local rary-theme-function (lambda () theme))
+      (setq rary--dirty nil)
+      (cl-letf (((symbol-function 'rary-core-set-theme) (lambda (_board v) (push v sent))))
+        (rary-refresh-theme)
+        (should (equal sent (list theme)))
+        (should rary--dirty)
+        ;; The old private name stays.
+        (rary--send-theme)
+        (should (equal sent (list theme theme))))
+      (with-temp-buffer
+        (should-error (rary-refresh-theme) :type 'user-error)))))
 
 (ert-deftest rary-test-format-loads-rary-text ()
   ;; A board that shows an `org' node loads `rary-text', so the node is

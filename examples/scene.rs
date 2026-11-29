@@ -1,19 +1,21 @@
 //! Decor, ground halo and popover: `cargo run --release --example scene`.
 //! Writes out/scene.png (light theme) and out/scene-dark.png: a sky with gradients and a
 //! sun, clouds, three hills (two with parallax), trees, the ground, a shadow below each
-//! sprite, a "now" line, the past in gray, a selected sprite with its halo, and a
-//! popover with three buttons.
+//! sprite, a "now" line, the past in gray, a selected sprite with its halo, sprite labels
+//! in the text look, hour captions on the ground, and a popover with three buttons.
 
 use std::path::{Path, PathBuf};
 
 use rary_core::image;
-use rary_core::render::{Backdrop, Decor, Fill, HudItem, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
+use rary_core::render::{Backdrop, Decor, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
 
 const W: i32 = 1600;
 const H: i32 = 1000;
-/// World y of the ground, and world x of "now".
+/// World y of the ground, world x of "now" (14:20), and of 7 h, and world units per hour.
 const GROUND: f64 = 800.0;
 const NOW: f64 = 941.0;
+const SEVEN: f64 = 120.0;
+const HOUR: f64 = 112.0;
 
 fn asset(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets").join(name)
@@ -102,7 +104,7 @@ fn scene(dark: bool) -> Scene {
     d.push(back(Shape::Rect([-1e6, GROUND, 1e6, 1e6, 0.0]), (wood, 1.0)));
     d.push(item(false, Shape::Rect([-1e6, GROUND, 1e6, 1e6, 0.0]), Fill::Linear([0.0, GROUND, 0.0, H as f64], (ink, 0.12), (ink, 0.5)), 1.0));
     d.push(back(Shape::Rect([-1e6, GROUND - 2.0, 1e6, GROUND + 5.0, 0.0]), (leaf, 1.0)));
-    let nodes = vec![
+    let mut nodes = vec![
         sprite("rado", 280.0, 40.0, 84.0, "Appeler Rado"),
         sprite("phone", 325.0, 36.0, 72.0, ""),
         sprite("zoe", 545.0, 44.0, 92.0, "Migration base de données"),
@@ -110,8 +112,16 @@ fn scene(dark: bool) -> Scene {
         sprite("dentist", 990.0, 50.0, 104.0, "Dentiste"),
         sprite("report", 1220.0, 44.0, 92.0, "Rapport mensuel"),
     ];
+    // The hours on the ground: captions, centered on their x.
+    for h in 7..=20 {
+        let x = SEVEN + HOUR * (h - 7) as f64;
+        nodes.push(Node {
+            id: format!("h{h}"), x: x - 30.0, y: GROUND + 44.0, w: 60.0, h: 16.0, title: String::new(),
+            markup: format!("{h} h"), kind: NodeKind::Caption, color: Some(c(0xf3e6d6, 0xa7a9bd)),
+        });
+    }
     // A soft shadow below each sprite.
-    for n in &nodes {
+    for n in nodes.iter().filter(|n| n.kind == NodeKind::Image) {
         let (cx, rx) = (n.x + n.w / 2.0, n.w * 0.6);
         d.push(item(false, Shape::Ellipse([cx, GROUND, rx, 6.0]), Fill::Radial([cx, GROUND, rx], (ink, 0.35), (ink, 0.0)), 1.0));
     }
@@ -123,6 +133,8 @@ fn scene(dark: bool) -> Scene {
     d.push(item(true, Shape::Ellipse([NOW, 150.0, 17.0, 17.0]), Fill::Solid((c(0xf3b847, 0xe9d8a6), 1.0)), 1.0));
     s.decor = d;
     s.set_nodes(nodes).expect("unique IDs");
+    // Light semibold labels on the ground, with no pill.
+    s.set_image_label(ImageLabel { text: true, color: Some(c(0xfff7ea, 0xf1efe9)), outline: Some(c(0x6b4a33, 0x2a2018)), size: Some(10.0) });
     let person = asset("person.svg");
     for (id, file, tint, flip) in [
         ("rado", &person, c(0x6b86b8, 0x8ea6d6), false),

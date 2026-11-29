@@ -71,6 +71,9 @@
 (declare-function rary-core-set-hud "rary-core" (board items))
 (declare-function rary-core-set-decor "rary-core" (board items))
 (declare-function rary-core-set-popover "rary-core" (board popover))
+(declare-function rary-core-set-hud-style "rary-core" (board outline width))
+(declare-function rary-core-set-image-label-style "rary-core" (board style))
+(declare-function rary-core-set-text-min-px "rary-core" (board px))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -194,8 +197,12 @@ the source."
   "A node of a board.
 ID is a string.  X, Y, W and H are world units.  TITLE is plain text.
 TEXT is the body source and FORMAT names its format (see
-`rary-format-functions').  KIND is `card', `text', `frame' or `image'.
-COLOR is an integer #xRRGGBB or nil for the theme.  IMAGE is the
+`rary-format-functions').  KIND is `card', `text', `frame', `image' or
+`caption'.  A `caption' shows only its text, centered in its box with
+no margin.  The pointer, the selection, the keyboard navigation, the
+layout and the minimap skip it.
+COLOR is an integer #xRRGGBB or nil for the theme: the text color of a
+`caption'.  IMAGE is the
 absolute file name of an SVG or PNG file, or nil.  Only a node of kind
 `image' draws its image, with its title below it.  TINT is a color or
 nil: with a color, the image is filled with it.  FLIP non-nil draws a
@@ -369,6 +376,9 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--minimap nil "Non-nil when the board shows the minimap.")
 (defvar-local rary--backdrop nil "Rectangles of `rary-set-backdrop'.")
 (defvar-local rary--hud nil "Texts of `rary-set-hud'.")
+(defvar-local rary--hud-style nil "List (OUTLINE WIDTH) of `rary-set-hud-style', or nil.")
+(defvar-local rary--image-label-style nil "Plist of `rary-set-image-label-style', or nil.")
+(defvar-local rary--text-min-px nil "Value of `rary-set-text-min-px', or nil.")
 (defvar-local rary--decor nil "Items of `rary-set-decor'.")
 (defvar-local rary--popover nil "Node ID of the popover, or nil.")
 (defvar-local rary--hovered nil "Element under the pointer.  See `rary-hovered'.")
@@ -669,11 +679,18 @@ graphic display, return the default theme of the module."
               (format "%s %g" (face-attribute 'default :family nil t)
                       (/ (face-attribute 'default :height nil t) 10.0))))))
 
-(defun rary--send-theme ()
-  "Send the theme to the module and schedule a redraw."
+(defun rary-refresh-theme ()
+  "Send the theme of `rary-theme-function' to the module and redraw.
+Call it after a change of `rary-theme-function' or `rary-exact-colors',
+for example a buffer-local theme function in a mode derived from
+`rary-mode'."
+  (interactive)
+  (rary--check)
   (rary-core-set-theme rary--board (funcall rary-theme-function))
   (rary-core-set-exact-colors rary--board rary-exact-colors)
   (rary--schedule))
+
+(defalias 'rary--send-theme #'rary-refresh-theme)
 
 (defun rary--theme-changed (&rest _)
   "Send the new theme to all boards."
@@ -934,6 +951,60 @@ step and is not saved.  `rary-clear' keeps it."
   (setq rary--hud items)
   (rary--schedule))
 
+(defun rary-set-hud-style (outline width)
+  "Set the outline of the HUD texts.
+OUTLINE is an integer #xRRGGBB, or nil for no outline.  WIDTH is the
+outline width in logical pixels, from 0 to 100, or nil for 3.  Without
+a call, the outline is 3 pixels in the background color of the theme.
+The style is not an undo step and is not saved."
+  (rary--check)
+  (unless (rary--color-p outline)
+    (signal 'wrong-type-argument (list 'rary--color-p outline)))
+  (unless (or (null width) (and (numberp width) (<= 0 width 100)))
+    (error "Bad HUD outline width, need nil or 0 to 100: %S" width))
+  (rary-core-set-hud-style rary--board outline width)
+  (setq rary--hud-style (list outline width))
+  (rary--schedule))
+
+(defun rary-set-image-label-style (&rest plist)
+  "Set the look of the labels of the nodes of kind `image'.
+PLIST keys:
+- :mode `pill' (default: the look of an edge label) or `text':
+  semibold text with no pill.  A selected node keeps the color of
+  its label in the `text' mode: its halo shows the selection.
+- :color, the text color: an integer #xRRGGBB, or nil for the title
+  color of the theme.
+- :outline, an outline of 2 logical pixels: a color, or nil for no
+  outline.
+- :size, the font size in points (more than 0), or nil for the size of
+  the theme font.  The label follows the zoom.
+:color, :outline and :size apply only to the `text' mode.  A missing
+key has its default.  The style is not an undo step and is not saved."
+  (rary--check)
+  (cl-loop for (key val) on plist by #'cddr
+           do (unless (pcase key
+                        (:mode (memq val '(pill text)))
+                        ((or :color :outline) (rary--color-p val))
+                        (:size (or (null val) (and (numberp val) (> val 0) (<= val 1000)))))
+                (error "Bad image label style %S: %S" key val)))
+  (rary-core-set-image-label-style
+   rary--board (vector (symbol-name (or (plist-get plist :mode) 'pill))
+                       (plist-get plist :color) (plist-get plist :outline)
+                       (plist-get plist :size)))
+  (setq rary--image-label-style (copy-sequence plist))
+  (rary--schedule))
+
+(defun rary-set-text-min-px (px)
+  "Draw text smaller than PX logical pixels on the screen as bars.
+PX is a number from 0 to 100.  The default is 7.  The value is not an
+undo step and is not saved."
+  (rary--check)
+  (unless (and (numberp px) (<= 0 px 100))
+    (error "Bad text size, need 0 to 100: %S" px))
+  (rary-core-set-text-min-px rary--board px)
+  (setq rary--text-min-px px)
+  (rary--schedule))
+
 ;;; Public API: decor and popover
 
 (defun rary--decor-vector (item)
@@ -1046,6 +1117,10 @@ Return nil when an icon file cannot be read, else t."
   "Return the list of selected node IDs, in selection order."
   (rary--check)
   rary--selected-nodes)
+
+(defun rary--selectable-nodes ()
+  "Return the nodes in z-order without the nodes of kind `caption'."
+  (cl-remove-if (lambda (n) (eq (rary-node-kind n) 'caption)) (rary-nodes)))
 
 (defun rary--toggle (id ids)
   "Return the list IDS without ID when ID is in it, else with ID at the end."
@@ -1161,7 +1236,8 @@ left.  The view moves with a short animation."
 The result is (node ID PART) with PART `body', `port' or `resize',
 \(edge ID), or (popover ID KEY) with KEY the symbol of the button, or
 nil outside the buttons.  The popover is on top of all.  A node of
-kind `image' has no port and no resize handle.  The tolerance for
+kind `image' has no port and no resize handle.  A node of kind
+`caption' is never hit.  The tolerance for
 edges is 6 pixels."
   (rary--check)
   (let* ((w (rary-pixel-to-world px py))
@@ -1374,10 +1450,10 @@ opacity TO at once."
 
 (defun rary--layout-nodes (node-ids)
   "Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
-All nodes except frames take part.  FREE is non-nil for a node that
+All nodes except frames and captions take part.  FREE is non-nil for a node that
 moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
   (cl-loop for n in (rary-nodes)
-           unless (eq (rary-node-kind n) 'frame)
+           unless (memq (rary-node-kind n) '(frame caption))
            collect (cons n (or (null node-ids) (member (rary-node-id n) node-ids)))))
 
 (defun rary--separate (cx cy hw hh free gap)
@@ -1816,7 +1892,7 @@ See `rary-mode'.  All model changes of the drag are one undo step."
           ('frame (when moved
                     (rary-select (delete-dups
                                   (append rary--selected-nodes
-                                          (rary--nodes-in-rect (rary-nodes) (car w0) (cdr w0)
+                                          (rary--nodes-in-rect (rary--selectable-nodes) (car w0) (cdr w0)
                                                                (car w) (cdr w))))
                                  rary--selected-edges)))
           ('link (let ((to (rary-hit (car xy) (cdr xy))))
@@ -2192,10 +2268,10 @@ center of the view.  See `rary-context-menu'."
                           (selected-window)))))))
 
 (defun rary-select-all ()
-  "Select all nodes."
+  "Select all nodes, except the nodes of kind `caption'."
   (interactive)
   (rary--check)
-  (rary-select (mapcar #'rary-node-id (rary-nodes))))
+  (rary-select (mapcar #'rary-node-id (rary--selectable-nodes))))
 
 (defun rary-select-none ()
   "Clear the selection."
@@ -2210,12 +2286,12 @@ center of the view.  See `rary-context-menu'."
 
 (defun rary-select-next (&optional n)
   "Select the node N places after the last selected node in the z-order.
-N defaults to 1; a negative N goes back.  Wrap at the ends.  Reveal the
-node with `rary-reveal-node'."
+N defaults to 1; a negative N goes back.  Wrap at the ends.  Skip the
+nodes of kind `caption'.  Reveal the node with `rary-reveal-node'."
   (interactive "p")
   (rary--check)
   (let* ((n (or n 1))
-         (nodes (rary-nodes))
+         (nodes (rary--selectable-nodes))
          (pos (cl-position (car (last rary--selected-nodes)) nodes
                            :key #'rary-node-id :test #'equal)))
     (when nodes
@@ -2230,13 +2306,13 @@ See `rary-select-next'."
 (defun rary-select-toward (dir)
   "Select the nearest node in direction DIR from the single selected node.
 DIR is `left', `right', `up' or `down'; interactively, the arrow key.
-See `rary--nearest'.  Reveal the node."
+See `rary--nearest'.  Skip the nodes of kind `caption'.  Reveal the node."
   (interactive (list (event-basic-type last-command-event)))
   (rary--check)
   (let ((from (and (= (length rary--selected-nodes) 1) (rary-node (car rary--selected-nodes)))))
     (if (not from)
         (message "Select one node")
-      (when-let* ((to (rary--nearest from (rary-nodes) dir)))
+      (when-let* ((to (rary--nearest from (rary--selectable-nodes) dir)))
         (rary--focus to)))))
 
 (defun rary-nudge (dir)
