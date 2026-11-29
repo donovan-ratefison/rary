@@ -30,3 +30,6 @@ showcase: build
 
 bench: build
 	$(EMACS) -Q -L . -l rary.el --eval "(setq rary-bench-exit t)" -f rary-bench
+
+live-demo: build
+	$(EMACS) -Q -L . -l rary-live -f rary-live-demo

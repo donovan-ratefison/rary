@@ -965,6 +965,10 @@ Return non-nil when there was a link."
 (defvar-local rary-text--edit-id nil "ID of the node of this editor.")
 (defvar-local rary-text--edit-ref nil "Non-nil when this editor shows the source of the node.")
 (defvar-local rary-text--edit-frame nil "Child frame of this editor, or nil.")
+(defvar-local rary-text--edit-close-function #'rary-text-edit-finish
+  "Function that `rary-text--click-outside' calls to close this child frame.
+A buffer that is not a node editor, for example a live node in focus,
+sets it.")
 
 (defvar-keymap rary-text-edit-mode-map
   "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
@@ -1302,7 +1306,7 @@ the save fails, the editor stays open and a message says why."
             (with-current-buffer b
               ;; An error here would remove the function from the hook.
               (condition-case err
-                  (rary-text-edit-finish)
+                  (funcall rary-text--edit-close-function)
                 (error (message "%s" (error-message-string err)))))))))))
 
 (add-hook 'pre-command-hook #'rary-text--click-outside)
