@@ -447,5 +447,40 @@ Return its value."
           (kill-buffer buf))
         (delete-directory dir t)))))
 
+;;; Faces of other sizes
+
+(ert-deftest rary-live-test-org-faces-fit ()
+  ;; An Org buffer whose heading face is larger (as in some themes) and
+  ;; has rows with glyphs of other fonts: the snapshot fits the node, in
+  ;; top and tail mode, and a heading is bold, not larger.
+  (require 'org)
+  (let ((old (face-attribute 'org-level-1 :height)))
+    (unwind-protect
+        (progn
+          (set-face-attribute 'org-level-1 nil :height 1.6)
+          (rary-live-test--with-source src ""
+            (with-current-buffer src
+              (dotimes (i 20)
+                (insert (format "* Heading %d \u2026 \u6f22\u5b57 \U0001F600\n** Sub %d [[https://example.org][link]]\nBody %d\n" i i i)))
+              (org-mode)
+              (font-lock-ensure))
+            (rary-live-test--with-board
+              (let ((id (rary-live-add-buffer src 0 0)))
+                (pcase-let ((`(,lh ,base ,cw ,pad) (rary-live--measure)))
+                  (rary-update-node id :w (+ pad (* 60 cw)) :h (+ base (* 20 lh))))
+                (dolist (view '("top" "tail"))
+                  (rary-update-node id :data (list :live-buffer (buffer-name src) :live-view view))
+                  (rary-live--refresh id)
+                  (let ((node (rary-node id))
+                        (markup (rary-live-format (rary-node id))))
+                    (should (<= (rary-core-text-height rary--board id) (+ (rary-node-h node) 0.5)))
+                    (should (string-match-p "weight=\"bold\"" markup))
+                    (should-not (string-match-p "size=" markup))
+                    ;; Rows were dropped, but the node shows more than half of them.
+                    (should (< 10 (length (split-string markup "\n")) 20))
+                    (should (string-match-p (if (equal view "tail") "Body 19</tt>\\'" "\\`<tt>[^\n]*Heading 0")
+                                            markup))))))))
+      (set-face-attribute 'org-level-1 nil :height old))))
+
 (provide 'rary-live-test)
 ;;; rary-live-test.el ends here

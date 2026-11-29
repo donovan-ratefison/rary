@@ -353,6 +353,23 @@ shows N columns."
                   (list lh (- h1 lh) cw (- w100 (* 100 cw))))
               (rary-core-remove-node rary--board rary-live--probe)))))
 
+(defun rary-live--fit-rows (node rows tail)
+  "Return the ROWS of the snapshot that the module shows in NODE.
+`rary-live--fit' counts rows of the board font.  A row with a glyph of
+another font (an emoji, a CJK character) can be taller: drop rows
+until the module text fits the node.  With TAIL, drop the first rows,
+else the last ones.  Keep one row at least."
+  (let ((h (+ (rary-node-h node) 0.5))
+        probed)
+    (unwind-protect
+        (while (and (cdr rows)
+                    (setq probed t)
+                    (> (rary-live--probe-height (rary-node-w node) (rary-live-rows-markup rows)) h))
+          (setq rows (if tail (cdr rows) (butlast rows))))
+      (when probed
+        (rary-core-remove-node rary--board rary-live--probe)))
+    rows))
+
 (defun rary-live--fit (node)
   "Return (LINES . COLS) that fit in NODE.  At least one of each."
   (pcase-let ((`(,lh ,base ,cw ,pad) (rary-live--measure)))
@@ -393,7 +410,8 @@ shows a state line and its last snapshot."
          (buf (rary-live--source node)))
     (if buf
         (let* ((fit (rary-live--fit node))
-               (rows (rary-live--rows buf (car fit) (cdr fit) (rary-live--tail-p node buf))))
+               (tail (rary-live--tail-p node buf))
+               (rows (rary-live--fit-rows node (rary-live--rows buf (car fit) (cdr fit) tail) tail)))
           (when st
             (setf (rary-live--st-rows st) rows))
           (rary-live-rows-markup rows))
