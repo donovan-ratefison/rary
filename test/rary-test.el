@@ -1086,5 +1086,18 @@ EVENTS is a list of (X . Y).  The last position is the release."
       (should (memq anim rary--anims))
       (setq rary--anims (delq anim rary--anims)))))
 
+(ert-deftest rary-test-format-loads-rary-text ()
+  ;; A board that shows an `org' node loads `rary-text', so the node is
+  ;; not raw markup.  Run in a new Emacs: this one has `rary-text' already.
+  (with-temp-buffer
+    (should (zerop (call-process
+                    (expand-file-name invocation-name invocation-directory) nil t nil
+                    "-Q" "--batch" "-L" rary--directory "-l" "rary" "--eval"
+                    "(with-current-buffer (rary-board-create)
+                       (prin1 (featurep 'rary-text))
+                       (rary-add-node :id \"a\" :format 'org :text \"*bold*\")
+                       (prin1 (list (featurep 'rary-text) (aref (rary--node-vector (rary-node \"a\")) 6))))")))
+    (should (string-search "nil(t \"<b>bold</b>" (buffer-string)))))
+
 (provide 'rary-test)
 ;;; rary-test.el ends here

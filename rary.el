@@ -228,6 +228,14 @@ its end state at once."
 Change it to change what a new node is."
   :type 'function)
 
+(defcustom rary-default-format 'org
+  "Format of the nodes that the user makes.
+`rary-new-node-default', `rary-paste-text' and `rary-demo' use it.
+`rary-add-node' without :format still makes a `plain' node.  The
+formats `org' and `markdown' come from `rary-text', which a board
+loads when it first shows such a node."
+  :type '(choice (const org) (const markdown) (const plain)))
+
 (defvar rary-bench-output "bench-emacs.txt"
   "File for the results of `rary-bench'.
 A relative name is relative to `default-directory' when the bench starts.")
@@ -357,6 +365,9 @@ KEYS is an alist (KEY . PREDICATE)."
   (vector (rary-node-id node) (rary-node-x node) (rary-node-y node)
           (rary-node-w node) (rary-node-h node) (or (rary-node-title node) "")
           (funcall (or (alist-get (rary-node-format node) rary-format-functions)
+                       ;; `rary-text' gives `org' and `markdown': load it once.
+                       (and (require 'rary-text nil t)
+                            (alist-get (rary-node-format node) rary-format-functions))
                        #'rary-format-plain)
                    node)
           (symbol-name (rary-node-kind node)) (rary-node-color node)))
@@ -1608,7 +1619,7 @@ When the hook is empty, load `rary-text' first: it gives the editor."
 (defun rary-new-node-default (x y)
   "Add a node with the title \"New node\" centered on world X, Y.
 Return its ID.  This is the default of `rary-new-node-function'."
-  (let* ((id (rary-add-node :title "New node"))
+  (let* ((id (rary-add-node :title "New node" :format rary-default-format))
          (n (rary-node id)))
     (rary-move-node id (- x (/ (rary-node-w n) 2.0)) (- y (/ (rary-node-h n) 2.0)))
     id))
@@ -1809,7 +1820,8 @@ the new node IDs."
     (rary-paste)))
 
 (defun rary-paste-text (&optional x y)
-  "Add a node with the last killed text, in format `org', and select it.
+  "Add a node with the last killed text and select it.
+The node has the format `rary-default-format'.
 With X and Y, put its top left at world X, Y.  Else, put it at the
 center of the view.  Return the node ID."
   (interactive)
@@ -1817,7 +1829,7 @@ center of the view.  Return the node ID."
   (let* ((text (current-kill 0))
          (c (rary-pixel-to-world (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
          (id (rary-add-node :x (or x (- (car c) 110)) :y (or y (- (cdr c) 55))
-                            :text text :format 'org)))
+                            :text text :format rary-default-format)))
     (rary-select (list id))
     id))
 
@@ -2191,6 +2203,7 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
       (aset ids n (rary-add-node
                    :x (* (% n 25) 260) :y (* (/ n 25) 150)
                    :title (format "Card %d" n)
+                   :format rary-default-format
                    :text (mapconcat (lambda (i)
                                       (aref rary--words
                                             (% (+ (* n 13) (* i 7)) (length rary--words))))

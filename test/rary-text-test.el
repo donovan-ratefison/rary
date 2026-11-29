@@ -462,5 +462,75 @@ Other text.
         (kill-buffer src))
       (delete-directory dir t))))
 
+(ert-deftest rary-text-test-default-format ()
+  (let ((rary-text-edit-display 'window))
+    (rary-text-test--with-board
+      (should (eq rary-default-format 'org))
+      (let ((id (rary-new-node 0 0)))
+        (should (eq (rary-node-format (rary-node id)) 'org))
+        (let ((ed (rary-text-edit id)))
+          (with-current-buffer ed
+            (should (derived-mode-p 'org-mode))
+            (rary-text-edit-abort))))
+      (let ((kill-ring '("pasted *text*")))
+        (should (eq (rary-node-format (rary-node (rary-paste-text 0 0))) 'org)))
+      ;; The Lisp API keeps its default.
+      (should (eq (rary-node-format (rary-node (rary-add-node))) 'plain))
+      (let* ((rary-default-format 'plain)
+             (id (rary-new-node 0 0))
+             (ed (rary-text-edit id)))
+        (should (eq (rary-node-format (rary-node id)) 'plain))
+        (with-current-buffer ed
+          (should (derived-mode-p 'text-mode))
+          (should-not (derived-mode-p 'org-mode))
+          (rary-text-edit-abort))))))
+
+(ert-deftest rary-text-test-ctrl-c-ctrl-c ()
+  (let ((rary-text-edit-display 'window)
+        (text "Intro\n- [ ] task\n| a | b |\n|-|-|\n* Head :tag:\n#+TITLE: T
+#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src\n#+CALL: f()\nEnd\n"))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text text)
+      (rary-add-node :id "p" :format 'plain :text "- [ ] task")
+      (let ((ed (rary-text-edit "a")))
+        (with-current-buffer ed
+          (cl-flet ((at (s) (goto-char (point-min)) (search-forward s) (rary-text--org-action-p)))
+            (should (at "[ ]"))
+            (should (at "| a"))
+            (should (at "Head"))
+            (should (at "#+begin_src"))
+            (should (at "#+CALL"))
+            ;; A keyword line saves: there Org restarts the major mode.
+            (should-not (at "#+TITLE"))
+            (should-not (at "#+end_src"))
+            (should-not (at "Intro"))
+            (should-not (at "End")))
+          ;; On a check box, the Org action runs and the editor stays.
+          (goto-char (point-min))
+          (search-forward "[ ]")
+          (rary-text-edit-ctrl-c-ctrl-c)
+          (should (string-search "- [X] task" (buffer-string)))
+          ;; In a table, the table is aligned and the editor stays.
+          (goto-char (point-min))
+          (search-forward "| a")
+          (rary-text-edit-ctrl-c-ctrl-c)
+          (should (string-search "|---+---|" (buffer-string)))
+          ;; C-x C-s saves and the editor stays.
+          (rary-text-edit-save)
+          (should (buffer-live-p ed))
+          ;; Elsewhere, C-c C-c saves and closes.
+          (goto-char (point-min))
+          (rary-text-edit-ctrl-c-ctrl-c))
+        (should-not (buffer-live-p ed))
+        (should (string-search "- [X] task" (rary-node-text (rary-node "a")))))
+      ;; A plain node opens in Text mode: C-c C-c always saves and closes.
+      (let ((ed (rary-text-edit "p")))
+        (with-current-buffer ed
+          (should-not (derived-mode-p 'org-mode))
+          (search-forward "[ ]")
+          (should-not (rary-text--org-action-p))
+          (rary-text-edit-ctrl-c-ctrl-c))
+        (should-not (buffer-live-p ed))))))
+
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

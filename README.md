@@ -140,7 +140,7 @@ In the editor of a node:
 
 | Key | Action |
 |---|---|
-| `C-c C-c` | Save the text and close the editor. |
+| `C-c C-c` | Save the text and close the editor. In an Org editor, on a check box, in a table, on a heading with tags, or on a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, run the Org action of `C-c C-c` instead. On other `#+` lines, Org would restart its mode and turn off the editor, so `C-c C-c` saves there. |
 | `C-c C-k` | Close the editor without a save. |
 | `C-x C-s` | Save the text. The editor stays open. |
 
@@ -261,7 +261,15 @@ the `.elc` files when Emacs exits.
 
 ## Org and Markdown
 
-Load `rary-text` to get the node formats `org` and `markdown`.
+Load `rary-text` to get the node formats `org` and `markdown`. A
+board also loads it when it first shows a node in one of these
+formats.
+
+- New nodes have the format of the option `rary-default-format`:
+  `org` by default. This is true for `n`, a double click on the
+  background, Paste text as node and `rary-demo`. Their editor is in
+  Org mode. A `plain` node opens in Text mode. `rary-add-node` from
+  Lisp still makes a `plain` node when it gets no `:format`.
 
 - A node can own its text. `RET` or a double click opens the text in
   an editor over the node, in Org mode, or in Markdown mode when it is

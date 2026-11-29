@@ -949,7 +949,7 @@ Return non-nil when there was a link."
 (defvar-local rary-text--edit-frame nil "Child frame of this editor, or nil.")
 
 (defvar-keymap rary-text-edit-mode-map
-  "C-c C-c" #'rary-text-edit-finish
+  "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
   "C-c C-k" #'rary-text-edit-abort
   "C-x C-s" #'rary-text-edit-save)
 
@@ -960,7 +960,7 @@ Return non-nil when there was a link."
   (when rary-text-edit-mode
     (setq-local header-line-format
                 (substitute-command-keys
-                 " \\<rary-text-edit-mode-map>\\[rary-text-edit-finish] save and close   \
+                 " \\<rary-text-edit-mode-map>\\[rary-text-edit-ctrl-c-ctrl-c] save and close   \
 \\[rary-text-edit-abort] close   \\[rary-text-edit-save] save"))))
 
 (defun rary-text--editor (board id)
@@ -1153,6 +1153,32 @@ is already open.  Do nothing for other formats.  Return the editor."
   (interactive)
   (rary-text-edit-save)
   (rary-text--close))
+
+(defun rary-text--org-action-p ()
+  "Return non-nil when \\`C-c C-c' at point has an Org action.
+This is true in Org mode on a check box item, in a table, on a heading
+with tags, and on a #+BEGIN_SRC, #+CALL or #+TBLFM line.  Other \"#+\"
+lines are not in the list: there \\`C-c C-c' restarts Org mode, and
+that would turn off the editor."
+  (and (derived-mode-p 'org-mode)
+       (or (org-at-item-checkbox-p)
+           (org-at-table-p)
+           (and (org-at-heading-p) (org-get-tags nil t))
+           (save-excursion
+             (beginning-of-line)
+             (let ((case-fold-search t))
+               (looking-at-p "[ \t]*#\\+\\(?:begin_src\\|call\\|tblfm\\):?\\_>"))))))
+
+(defun rary-text-edit-ctrl-c-ctrl-c ()
+  "Run the Org action at point, or save the editor and close it.
+On a check box, a table, a heading with tags, or a #+BEGIN_SRC,
+#+CALL or #+TBLFM line of an Org editor, run `org-ctrl-c-ctrl-c'.
+Everywhere else, run `rary-text-edit-finish'.  \\`C-x C-s' always
+saves without a close."
+  (interactive)
+  (if (rary-text--org-action-p)
+      (org-ctrl-c-ctrl-c)
+    (rary-text-edit-finish)))
 
 (defun rary-text-edit-abort ()
   "Close the editor without a save.
