@@ -976,13 +976,26 @@ Return non-nil when there was a link."
 ;;; Editing
 
 (defvar-local rary-text--edit-board nil "Board buffer of the node of this editor.")
-(defvar-local rary-text--edit-id nil "ID of the node of this editor.")
+(defvar-local rary-text--edit-id nil
+  "ID of the node of this editor.
+For an Org entry editor, the node that the child frame is over, or nil.")
 (defvar-local rary-text--edit-ref nil "Non-nil when this editor shows the source of the node.")
+(defvar-local rary-text--edit-entry nil
+  "Marker on the Org heading of an entry editor, or nil for a node editor.
+`rary-text-edit-entry' opens an entry editor.")
 (defvar-local rary-text--edit-frame nil "Child frame of this editor, or nil.")
 (defvar-local rary-text--edit-close-function #'rary-text-edit-finish
   "Function that `rary-text--click-outside' calls to close this child frame.
 A buffer that is not a node editor, for example a live node in focus,
 sets it.")
+
+(defvar rary-text-edit-closed-functions nil
+  "Functions to call when an editor closes.
+Each function gets one argument: the base buffer of the editor (the
+source buffer of a referenced node or of an Org entry), or nil for a
+node that owns its text.  The call is in the editor buffer, before it
+is killed.  All closes call it: save, cancel, a press outside the child
+frame, a kill of the buffer.")
 
 (defvar-keymap rary-text-edit-mode-map
   "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
@@ -1049,10 +1062,41 @@ part is the handle to move the child frame."
           "   Edit: " (string-replace "%" "%%" title)))
 
 (defun rary-text--editor (board id)
-  "Return the live editor of node ID of BOARD, or nil."
+  "Return the live editor of node ID of BOARD, or nil.
+An Org entry editor is not the editor of a node."
   (cl-find-if (lambda (b) (and (eq (buffer-local-value 'rary-text--edit-board b) board)
-                               (equal (buffer-local-value 'rary-text--edit-id b) id)))
+                               (equal (buffer-local-value 'rary-text--edit-id b) id)
+                               (not (buffer-local-value 'rary-text--edit-entry b))))
               (buffer-list)))
+
+(defun rary-text--entry-editor (board base start)
+  "Return the live entry editor of BOARD on the heading at START of BASE, or nil."
+  (cl-find-if (lambda (b) (let ((m (buffer-local-value 'rary-text--edit-entry b)))
+                            (and m (eq (buffer-local-value 'rary-text--edit-board b) board)
+                                 (eq (marker-buffer m) base) (= m start))))
+              (buffer-list)))
+
+(defun rary-text--source-editor (base name &optional start end)
+  "Return a new editor buffer: an indirect buffer of BASE, named from NAME.
+Narrow it to START END when START is non-nil."
+  ;; An indirect buffer: one editor per node, the source buffer keeps
+  ;; its own window state, and closing kills only the view.
+  (let ((buf (make-indirect-buffer base (generate-new-buffer-name name) t)))
+    (with-current-buffer buf
+      (when start
+        (narrow-to-region start end)
+        (goto-char start))
+      (setq rary-text--edit-ref t))
+    buf))
+
+(defun rary-text--edit-setup (buf title)
+  "Turn on the editor mode in BUF, with TITLE in the header line.  Return BUF."
+  (with-current-buffer buf
+    (rary-text-edit-mode 1)
+    ;; Computed at each display: the Move button names its next place.
+    (setq header-line-format `(:eval (rary-text--header ,title)))
+    (add-hook 'kill-buffer-hook #'rary-text--edit-killed nil t))
+  buf)
 
 (defun rary-text--edit-buffer (node)
   "Make the editor buffer of NODE in the current board and return it."
@@ -1081,26 +1125,15 @@ part is the handle to move the child frame."
                                     (goto-char (point-min))
                                     (rary-text--subtree (plist-get data :ref)))))
                               (user-error "ID not found in %s" file)))))
-        ;; An indirect buffer: one editor per node, the source buffer
-        ;; keeps its own window state, and closing kills only the view.
-        (setq buf (make-indirect-buffer base (generate-new-buffer-name name) t))
+        (setq buf (rary-text--source-editor base name (nth 2 bounds) (nth 3 bounds)))
         (with-current-buffer buf
-          (when bounds
-            (narrow-to-region (nth 2 bounds) (nth 3 bounds))
-            (goto-char (nth 2 bounds)))
-          (setq rary-text--edit-ref t)
           (add-hook 'after-change-functions #'rary-text--source-changed nil t))
         (rary-text--schedule-watch)))
-    (with-current-buffer buf
-      (rary-text-edit-mode 1)
-      ;; Computed at each display: the Move button names its next place.
-      (setq header-line-format
-            `(:eval (rary-text--header ,(or (rary-node-title node) (rary-node-id node)))))
-      (add-hook 'kill-buffer-hook #'rary-text--delete-frame nil t))
-    buf))
+    (rary-text--edit-setup buf (or (rary-node-title node) (rary-node-id node)))))
 
 (defun rary-text--child-frame (buf node)
-  "Show BUF in a child frame over NODE of the current board, and return the frame."
+  "Show BUF in a child frame over NODE of the current board, and return the frame.
+When NODE is nil, put the child frame at the center of the board window."
   (let* ((win (or (get-buffer-window nil) (error "The board has no window")))
          (parent (window-frame win))
          (view (rary-view))
@@ -1110,10 +1143,14 @@ part is the handle to move the child frame."
          ;; Room for the border, the fringes and the header line.
          (pw (- (frame-pixel-width parent) 48))
          (ph (- (frame-pixel-height parent) 64))
-         (w (min pw (max (car rary-text-edit-min-size) (round (* (rary-node-w node) s)))))
-         (h (min ph (max (cdr rary-text-edit-min-size) (round (* (rary-node-h node) s)))))
-         (x (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s))))
-         (y (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s))))
+         (w (min pw (max (car rary-text-edit-min-size) (if node (round (* (rary-node-w node) s)) 0))))
+         (h (min ph (max (cdr rary-text-edit-min-size) (if node (round (* (rary-node-h node) s)) 0))))
+         (x (if node
+                (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s)))
+              (/ (- (+ (nth 0 edges) (nth 2 edges)) w) 2)))
+         (y (if node
+                (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s)))
+              (/ (- (+ (nth 1 edges) (nth 3 edges)) h) 2)))
          (frame (make-frame
                  `((parent-frame . ,parent)
                    (minibuffer . ,(minibuffer-window parent))
@@ -1146,7 +1183,8 @@ part is the handle to move the child frame."
 
 (defun rary-text--show (buf node display)
   "Show the editor BUF of NODE as DISPLAY says, and give it the focus.
-DISPLAY is a value of `rary-text-edit-display'.  An editor that is
+DISPLAY is a value of `rary-text-edit-display'.  NODE can be nil: then
+a child frame is at the center of the board window.  An editor that is
 visible already keeps its place.  Call this in the board buffer."
   (let ((frame (buffer-local-value 'rary-text--edit-frame buf)))
     (cond ((frame-live-p frame) (select-frame-set-input-focus frame))
@@ -1186,6 +1224,51 @@ is already open.  Do nothing for other formats.  Return the editor."
           (rary-text--show buf node (or display rary-text--edit-place rary-text-edit-display)))
         buf))))
 
+(defun rary-text--entry-bounds (base marker)
+  "Return (START END TITLE) of the Org subtree at MARKER in BASE.
+MARKER is on the heading or in its subtree."
+  (with-current-buffer base
+    (org-with-wide-buffer
+     (goto-char marker)
+     (org-back-to-heading t)
+     (list (point)
+           (save-excursion (org-end-of-subtree t t) (point))
+           (org-get-heading t t t t)))))
+
+;;;###autoload
+(defun rary-text-edit-entry (marker &optional display title node-id)
+  "Open the editor of the Org heading at MARKER, and return the editor.
+Call this in a board buffer.  MARKER is on the heading or in its
+subtree.  The editor is an indirect buffer of the Org buffer, narrowed
+to the subtree, as for a node that references a heading.  DISPLAY
+overrides `rary-text-edit-display'.  TITLE is the text of the header
+line, by default the heading title.  The child frame is over the node
+NODE-ID, or at the center of the board window when NODE-ID is nil.
+The editor does not change a node, and the board does not follow the
+Org buffer: see `rary-text-edit-closed-functions'.  Select the editor
+when it is already open on the heading for this board."
+  (let* ((board (current-buffer))
+         (mbuf (or (marker-buffer marker) (error "The marker points nowhere")))
+         (base (or (buffer-base-buffer mbuf) mbuf)))
+    (unless (buffer-file-name base)
+      (user-error "The heading is not in a file"))
+    (pcase-let* ((`(,start ,end ,heading) (rary-text--entry-bounds base marker))
+                 (title (or title heading))
+                 (buf (rary-text--entry-editor board base start)))
+      (unless buf
+        (setq buf (rary-text--edit-setup
+                   (rary-text--source-editor base (format "*rary-edit: %s*" title) start end)
+                   title))
+        (with-current-buffer buf
+          (setq rary-text--edit-board board
+                rary-text--edit-id node-id
+                rary-text--edit-entry (set-marker (make-marker) start base))))
+      ;; The caller keeps its current buffer; the editor gets the focus.
+      (save-current-buffer
+        (rary-text--show buf (and node-id (rary-node node-id))
+                         (or display rary-text--edit-place rary-text-edit-display)))
+      buf)))
+
 (defun rary-text-edit-side ()
   "Open the editor of the selected node in the side window."
   (interactive)
@@ -1204,7 +1287,8 @@ is already open.  Do nothing for other formats.  Return the editor."
     (user-error "Not a rary node editor")))
 
 (defun rary-text-edit-save ()
-  "Save the editor: update the node text, or save the source file."
+  "Save the editor: update the node text, or save the source file.
+An Org entry editor only saves the file: it changes no node."
   (interactive)
   (rary-text--edit-check)
   (let ((board rary-text--edit-board)
@@ -1213,15 +1297,16 @@ is already open.  Do nothing for other formats.  Return the editor."
     (when rary-text--edit-ref
       (with-current-buffer (buffer-base-buffer)
         (save-buffer)))
-    (unless (and (buffer-live-p board) (with-current-buffer board (rary-node id)))
-      (user-error "Node %s is not on the board any more%s" id
-                  (if rary-text--edit-ref " (the source file is saved)" "")))
-    (with-current-buffer board
-      (if rary-text--edit-ref
-          (rary-text--refresh-node (rary-node id))
-        (rary-update-node id :text text)))
-    (unless rary-text--edit-ref
-      (set-buffer-modified-p nil))))
+    (unless rary-text--edit-entry
+      (unless (and (buffer-live-p board) (with-current-buffer board (rary-node id)))
+        (user-error "Node %s is not on the board any more%s" id
+                    (if rary-text--edit-ref " (the source file is saved)" "")))
+      (with-current-buffer board
+        (if rary-text--edit-ref
+            (rary-text--refresh-node (rary-node id))
+          (rary-update-node id :text text)))
+      (unless rary-text--edit-ref
+        (set-buffer-modified-p nil)))))
 
 (defun rary-text--delete-frame ()
   "Delete the child frame of the editor in the current buffer."
@@ -1229,6 +1314,17 @@ is already open.  Do nothing for other formats.  Return the editor."
     (let ((frame rary-text--edit-frame))
       (setq rary-text--edit-frame nil)
       (delete-frame frame))))
+
+(defun rary-text--edit-killed ()
+  "Clean up the editor in the current buffer and run the close hook.
+The hook is `rary-text-edit-closed-functions'.  This function is in
+`kill-buffer-hook' of the editor."
+  (rary-text--delete-frame)
+  (when rary-text--edit-entry
+    (set-marker rary-text--edit-entry nil))
+  ;; An error of a client function must not stop the kill.
+  (with-demoted-errors "rary-text-edit-closed-functions: %S"
+    (run-hook-with-args 'rary-text-edit-closed-functions (buffer-base-buffer))))
 
 (defun rary-text--hide (buf)
   "Delete the child frame and the windows of the editor BUF.  Keep BUF."
@@ -1256,8 +1352,11 @@ is already open.  Do nothing for other formats.  Return the editor."
     (rary-text--focus-board)
     (when (buffer-live-p buf)
       (with-current-buffer buf
-        ;; Killing an indirect buffer keeps the edits in the source buffer.
-        (set-buffer-modified-p nil)
+        ;; Killing an indirect buffer keeps the edits in the source
+        ;; buffer.  It shares the modified flag with the source buffer:
+        ;; keep the flag, so that the unsaved edits stay visible.
+        (unless rary-text--edit-ref
+          (set-buffer-modified-p nil))
         (kill-buffer buf)))))
 
 (defun rary-text--place ()
@@ -1286,9 +1385,13 @@ editors of the session open at PLACE."
   (let* ((buf (current-buffer))
          (board rary-text--edit-board)
          (id rary-text--edit-id)
-         (node (or (and (buffer-live-p board) (with-current-buffer board (rary-node id)))
-                   (user-error "Node %s is not on the board any more" id)))
+         (node (and (buffer-live-p board) id (with-current-buffer board (rary-node id))))
          (pt (point)))
+    ;; An entry editor without its node goes to the center of the board.
+    (unless (or node rary-text--edit-entry)
+      (user-error "Node %s is not on the board any more" id))
+    (unless (buffer-live-p board)
+      (user-error "The board is closed"))
     (setq rary-text--edit-place place)
     ;; The editor stays the current buffer.
     (save-current-buffer
@@ -1374,7 +1477,8 @@ saves without a close."
 
 (defun rary-text-edit-abort (&optional confirm)
   "Close the editor without a save.
-Owned text: drop the changes.  A source buffer keeps its changes.
+Owned text: drop the changes.  A source buffer (of a referenced node
+or of an Org entry) keeps its changes: a later save writes them.
 With CONFIRM non-nil (always for an interactive call), ask before
 changed owned text is dropped."
   (interactive (list t))

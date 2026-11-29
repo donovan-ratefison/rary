@@ -304,6 +304,9 @@ formats.
   `M-x rary-text-detach` makes the node own its text.
 - The editor of a referenced node is the source buffer, narrowed to
   the heading. A save writes the source file.
+- `rary-text-edit-entry` opens the same editor on any Org heading, from
+  a marker, without an ID and without a node. Cancel keeps the changes
+  in the Org buffer, unsaved.
 - Links are clickable: web and mail links open in the browser, file
   links and paths open the file, Org `id:` links go to the heading,
   internal links search the source of the node. Other link types are
@@ -400,7 +403,7 @@ element under the pointer each time it changes, and
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-refresh)` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)` |
 
 ## File format
 

@@ -686,6 +686,99 @@ Other text.
         (should-not (buffer-live-p ed))
         (should (equal (rary-node-text (rary-node "a")) "one two"))))))
 
+;; Batch has no child frame: a child frame display falls back to a window.
+(ert-deftest rary-text-test-edit-entry ()
+  (let* ((rary-text-edit-display 'side-window)
+         (rary-text--edit-place nil)
+         (dir (make-temp-file "rary-text-test-" t))
+         (org (rary-text-test--org-file dir))
+         (closed nil)
+         (rary-text-edit-closed-functions (list (lambda (base) (push base closed))))
+         (src (find-file-noselect org))
+         (marker (with-current-buffer src
+                   (goto-char (point-min))
+                   (search-forward "Body line.")
+                   (point-marker)))
+         (disk (lambda () (with-temp-buffer (insert-file-contents org) (buffer-string)))))
+    (unwind-protect
+        (rary-text-test--with-board
+          (rary-add-node :id "a" :format 'org :text "node")
+          (switch-to-buffer (current-buffer))
+          (delete-other-windows)
+          (let ((board (current-buffer))
+                (ed (rary-text-edit-entry marker nil nil "a")))
+            (with-current-buffer ed
+              (should rary-text-edit-mode)
+              (should (derived-mode-p 'org-mode))
+              (should (eq (buffer-base-buffer) src))
+              (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'right))
+              ;; Narrowed to the subtree of the heading.
+              (should (buffer-narrowed-p))
+              (should (string-prefix-p "* TODO First heading" (buffer-string)))
+              (should (string-search "Child text." (buffer-string)))
+              (should-not (string-search "Second" (buffer-string)))
+              (should (string-match-p "  Save    Cancel   .*To bottom    Edit: First heading\\'"
+                                      (substring-no-properties (rary-text-test--header ed)))))
+            (with-current-buffer src
+              (should-not (buffer-narrowed-p)))
+            (with-current-buffer board
+              ;; The node NODE-ID keeps its own editor.
+              (let ((node-ed (rary-text-edit "a")))
+                (should-not (eq node-ed ed))
+                (with-current-buffer node-ed (rary-text-edit-abort)))
+              ;; A second call on the same heading gives the same editor.
+              (should (eq (rary-text-edit-entry (with-current-buffer src (point-min-marker))) ed))
+              (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'right)))
+            (should (equal closed '(nil)))
+            ;; C-c C-d moves the editor.
+            (with-current-buffer ed
+              (rary-text-edit-cycle-display)
+              (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'bottom))
+              ;; Save writes the file, changes no node and closes.
+              (goto-char (point-max))
+              (insert "Saved line.\n")
+              (rary-text-edit-finish))
+            (should-not (buffer-live-p ed))
+            (should (equal closed (list src nil)))
+            (should-not (buffer-modified-p src))
+            (should (string-search "Saved line." (funcall disk)))
+            (should (equal (rary-node-text (rary-node "a")) "node"))
+            ;; Cancel closes; the Org buffer keeps the change, the file not.
+            (with-current-buffer board
+              (setq ed (rary-text-edit-entry marker 'child-frame "Task")))
+            (with-current-buffer ed
+              (should (get-buffer-window ed))
+              (should-not rary-text--edit-frame)
+              (should (string-search "Edit: Task" (rary-text-test--header ed)))
+              (goto-char (point-max))
+              (insert "Kept line.\n")
+              (rary-text-edit-abort))
+            (should-not (buffer-live-p ed))
+            (should (= (length closed) 3))
+            (should (buffer-modified-p src))
+            (should (string-search "Kept line." (with-current-buffer src (buffer-string))))
+            (should-not (string-search "Kept line." (funcall disk)))
+            ;; A press on the board saves and closes a child frame editor.
+            (with-current-buffer board
+              (setq ed (rary-text-edit-entry marker)))
+            (cl-letf (((symbol-function 'delete-frame) #'ignore))
+              (with-current-buffer ed
+                (setq rary-text--edit-frame (selected-frame)))
+              (let ((last-input-event
+                     (list 'down-mouse-1 (list (get-buffer-window board) 1 '(5 . 5) 0))))
+                (rary-text--click-outside)))
+            (should-not (buffer-live-p ed))
+            (should (= (length closed) 4))
+            (should (string-search "Kept line." (funcall disk)))
+            ;; A kill of the editor buffer also runs the hook.
+            (with-current-buffer board
+              (setq ed (rary-text-edit-entry marker)))
+            (kill-buffer ed)
+            (should (equal closed (list src src src src nil)))))
+      (with-current-buffer src (set-buffer-modified-p nil))
+      (kill-buffer src)
+      (delete-directory dir t))))
+
 ;; A heading parse in an Org buffer must not change its keywords.
 (ert-deftest rary-text-test-todo-keywords-kept ()
   (with-temp-buffer

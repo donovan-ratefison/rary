@@ -38,6 +38,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - HUD (`rary-core-set-hud`): texts at fixed places on the canvas, with an outline in the background color.
 - Example `sprites` (`out/sprites.png`) and a sprite case in the renderer benchmark.
 - Node slots `image`, `tint` and `flip` for image nodes, with undo, copy and paste, and in board files.
+- `rary-text-edit-entry`: the node editor on an Org heading from a marker, for client packages; the hook `rary-text-edit-closed-functions` runs when an editor closes.
 - `rary-set-backdrop` and `rary-set-hud`: the backdrop and the HUD texts from Lisp; `rary-clear` keeps them.
 - `rary-hover-functions` and `rary-hovered`: the element under the pointer, with one call for each change; a mouse movement does not stop the animations.
 - `rary-drop-functions`: the moved node IDs at the end of a node drag, in the undo step of the drag.
@@ -54,6 +55,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Delete (key and menu) asks for a confirmation, and Cancel in the editor asks before it drops changed text. A call from Lisp does not ask.
+- Cancel in the editor of a referenced node keeps the source buffer marked as modified: its unsaved changes stay visible.
 - The Move button of the editor names its next place with an icon: To right, To bottom, To float.
 - The editor child frame is at least 520 x 320 pixels (`rary-text-edit-min-size`) and stays in the board frame; drag its header line to move it and its border to resize it. The header line has the buttons Save, Cancel and Move (keys in their tooltips), for all editor places. A press on the board outside a child frame editor saves and closes it. `C-c C-d` (`rary-text-edit-cycle-display`) moves the same editor buffer to the right side window, to a bottom side window and back to the child frame, and the next editors of the session open there; `rary-text-edit-to-side`, `rary-text-edit-to-bottom`, `rary-text-edit-to-frame`; the new place `bottom-window` of `rary-text-edit-display`; "Edit at the bottom" in the node menu.
 - A selected image node has a halo on the ground in the selection color, and no border, glow, port or resize handle.
