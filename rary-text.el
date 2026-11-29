@@ -33,6 +33,8 @@
 (require 'rary)
 (require 'org)
 (require 'org-id)
+(require 'url-util)
+(require 'rary-image)
 
 (defvar rary-node-click-functions)
 (declare-function rary-core-text-index-at "rary-core" (board id x y))
@@ -124,6 +126,12 @@ Use the `org-block' face, else a derivation of the `default' face."
 (defvar rary-text--links nil "The links (START END TARGET) in reverse order.")
 (defvar rary-text--sep nil
   "Newlines to put before the next output, or nil before the first output.")
+(defvar rary-text--base nil
+  "Directory of the relative image names, or nil for `default-directory'.")
+(defvar rary-text--line 0 "Index of the line that the converter handles.")
+(defvar rary-text--image-attr nil
+  "Cons (LINE . PLIST) of the Org keyword lines before line LINE.
+PLIST has :width and :caption for an image on that line.")
 
 (defun rary-text--escape (s)
   "Return S with &, < and > escaped.
@@ -187,10 +195,56 @@ Replace the control characters that Pango markup refuses with U+FFFD."
     (push (list start rary-text--pos target) rary-text--links))
   (rary-text--tag "</span>"))
 
+(defun rary-text--xml-attr (name value)
+  "Return the markup attribute NAME with the string VALUE, escaped."
+  (format " %s=\"%s\"" name (string-replace "\"" "&quot;" (rary-text--escape value))))
+
+(defun rary-text--image-link-p (target)
+  "Return non-nil when the Org link TARGET is an image.
+A file link (file:, ./, ../, / or ~/) or a web link is an image when
+its name has the extension of an image."
+  (and (string-match-p "\\`\\(?:file:\\|\\.\\.?/\\|/\\|~/\\|https?://\\)" target)
+       (rary-image-p (replace-regexp-in-string "::.*\\'" "" target))))
+
+(defun rary-text--image-file (target)
+  "Return the file name of the image link TARGET, or nil for a remote link.
+Remove the prefix file: and an Org search option.  Decode the %
+escapes of a Markdown link."
+  (unless (and (string-match "\\`\\([[:alpha:]][[:alnum:]+.-]*\\):" target)
+               (not (equal (downcase (match-string 1 target)) "file")))
+    (let ((name (replace-regexp-in-string "\\`file:\\(?://\\)?\\|::.*\\'" "" target)))
+      (if (and (eq rary-text--syntax 'markdown) (string-search "%" name))
+          (decode-coding-string (url-unhex-string name) 'utf-8)
+        name))))
+
+(defun rary-text--image (target caption)
+  "Put the image of the link TARGET with CAPTION (a string or nil).
+A local image is an <img src/> element with the absolute file name.  A
+remote image (http, https or another scheme) is an <img remote/>
+element with the host name: the module never reads it.  The element
+shows one character.  The Org keyword lines before the line give a
+width and a caption."
+  (let* ((attr (and (eql (car rary-text--image-attr) rary-text--line)
+                    (cdr rary-text--image-attr)))
+         (file (rary-text--image-file target))
+         (caption (if (member caption '(nil "")) (plist-get attr :caption) caption)))
+    (rary-text--push
+     (concat "<img"
+             (if file
+                 (rary-text--xml-attr "src" (expand-file-name file (or rary-text--base default-directory)))
+               (rary-text--xml-attr "remote" (if (string-match "\\`[^:]+://\\(?:[^/@]*@\\)?\\([^/:?#]+\\)" target)
+                                                 (match-string 1 target)
+                                               (car (split-string target ":")))))
+             (and (plist-get attr :width) (format " width=\"%d\"" (plist-get attr :width)))
+             (and caption (not (equal caption "")) (rary-text--xml-attr "alt" caption))
+             "/>")
+     1)))
+
 (defun rary-text--inline (s)
   "Put the line S with its inline markup.
 Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
-4 emphasis marker, 5 emphasis body, 7 code span, 8 image mark."
+4 emphasis marker, 5 emphasis body, 7 code span, 8 image mark, 9 image
+title."
   (let ((start 0))
     (while (string-match rary-text--inline-re s start)
       (let ((beg (match-beginning 0))
@@ -202,7 +256,9 @@ Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
             (marker-beg (match-beginning 4))
             (body (match-string 5 s))
             (body-end (match-end 5))
-            (code (match-string 7 s)))
+            (code (match-string 7 s))
+            (image (match-string 8 s))
+            (title (match-string 9 s)))
         (if marker
             (let ((m (assoc marker rary-text--markers)))
               (rary-text--put (substring s start marker-beg))
@@ -215,6 +271,9 @@ Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
           (rary-text--put (substring s start beg))
           (cond (code (rary-text--tag "<tt>") (rary-text--put code) (rary-text--tag "</tt>"))
                 (url (rary-text--link url url))
+                (image (rary-text--image target (if (member text '(nil "")) title text)))
+                ((and (eq rary-text--syntax 'org) (rary-text--image-link-p target))
+                 (rary-text--image target text))
                 (t (rary-text--link target (if (member text '(nil "")) target text))))
           (setq start end))))
     (rary-text--put (substring s start))))
@@ -285,6 +344,23 @@ Groups of the inline regexp: 1 link target, 2 link text, 3 plain URL,
       (rary-text--put tags)
       (rary-text--tag "</span>"))
     (rary-text--eol)))
+
+(defun rary-text--h-image-attr (line lines i)
+  "Handle an Org #+attr_org: or #+caption: LINE at I in LINES: hide it.
+Keep its width or its caption for an image on the next line that is
+not a keyword line.  Group 1 is the value."
+  (let ((value (string-trim (match-string 1 line)))
+        (next (or (rary-text--find "^[ \t]*\\(?:[^# \t]\\|#[^+]\\|$\\)" lines (1+ i)) -1)))
+    (unless (eql (car rary-text--image-attr) next)
+      (setq rary-text--image-attr (list next)))
+    (setcdr rary-text--image-attr
+            (if (string-match-p "\\`[ \t]*#\\+caption:" line)
+                (plist-put (cdr rary-text--image-attr) :caption value)
+              (if (string-match ":width[ \t]+\\([0-9]+\\)" value)
+                  (plist-put (cdr rary-text--image-attr) :width
+                             (string-to-number (match-string 1 value)))
+                (cdr rary-text--image-attr))))
+    nil))
 
 (defun rary-text--h-heading (line &rest _)
   "Handle a heading LINE: group 1 is the stars or hashes, group 2 the text."
@@ -448,6 +524,7 @@ Groups: 1 indentation, 2 bullet, 3 checkbox state, 4 text."
              ("^[ \t]*:[[:alnum:]_-]+:[ \t]*$" . rary-text--h-drawer)
              ("^[ \t]*#\\+begin_\\([[:alnum:]_-]+\\)" . rary-text--h-block)
              ("^[ \t]*#\\+title:[ \t]*\\(.*\\)$" . rary-text--h-title)
+             ("^[ \t]*#\\+\\(?:attr_org\\|caption\\):\\(.*\\)$" . rary-text--h-image-attr)
              ("^[ \t]*#\\+" . ignore)
              ("^[ \t]*#\\(?: \\|$\\)" . ignore)
              ("^[ \t]*:\\(?: \\|$\\)" . rary-text--h-fixed)
@@ -457,7 +534,7 @@ Groups: 1 indentation, 2 bullet, 3 checkbox state, 4 text."
     (markdown
      :inline ,(concat "\\(?6:`+\\)\\(?7:.+?\\)\\6"
                       "\\|\\(?8:!\\)?\\[\\(?2:[^]]*\\)\\](\\(?1:[^)[:space:]]+\\)"
-                      "\\(?:[ \t]+\"[^\"]*\"\\)?)"
+                      "\\(?:[ \t]+\"\\(?9:[^\"]*\\)\"\\)?)"
                       "\\|<\\(?3:[[:alpha:]][[:alnum:]+.-]*:[^>[:space:]]+\\)>"
                       "\\|" rary-text--url
                       "\\|" rary-text--pre "\\(?4:\\*\\*\\|__\\|~~\\|\\*\\|_\\)"
@@ -476,10 +553,15 @@ A marker is (MARKER OPEN CLOSE VERBATIM).  A line rule is (REGEXP .
 HANDLER); the first rule that matches a line handles it.  A line that
 no rule matches is paragraph text.")
 
-(defun rary-text--convert (string syntax)
+(defun rary-text--convert (string syntax &optional base)
   "Convert STRING in SYNTAX (`org' or `markdown') to (MARKUP . LINKS).
-LINKS is a list of (START END TARGET), positions in the plain text."
+LINKS is a list of (START END TARGET), positions in the plain text.
+BASE is the directory of the relative image names, nil for
+`default-directory'."
   (let* ((rules (alist-get syntax rary-text--syntaxes))
+         (rary-text--base base)
+         (rary-text--line 0)
+         (rary-text--image-attr nil)
          (rary-text--syntax syntax)
          (rary-text--inline-re (plist-get rules :inline))
          (rary-text--markers (plist-get rules :markers))
@@ -493,6 +575,7 @@ LINKS is a list of (START END TARGET), positions in the plain text."
          (i 0))
     (while (< i (length lines))
       (let ((line (aref lines i)))
+        (setq rary-text--line i)
         (setq i (or (if (string-match-p "\\`[ \t]*\\'" line)
                         (progn (rary-text--eol) nil)
                       (cl-loop for (re . fn) in line-rules
@@ -502,17 +585,17 @@ LINKS is a list of (START END TARGET), positions in the plain text."
     (cons (apply #'concat (nreverse rary-text--out)) (nreverse rary-text--links))))
 
 (defvar rary-text--cache (make-hash-table :test #'equal)
-  "Conversions by (TEXT . FORMAT).  `rary-text--colors' changes clear it.")
+  "Conversions by (TEXT FORMAT BASE).  `rary-text--colors' changes clear it.")
 
-(defun rary-text--convert-cached (string syntax)
-  "Return `rary-text--convert' of STRING and SYNTAX from a cache."
-  (let ((key (cons string syntax)))
+(defun rary-text--convert-cached (string syntax &optional base)
+  "Return `rary-text--convert' of STRING, SYNTAX and BASE from a cache."
+  (let ((key (list string syntax base)))
     (or (gethash key rary-text--cache)
         (progn
           ;; ponytail: the cache drops all entries at 2000, an LRU if boards get larger.
           (when (> (hash-table-count rary-text--cache) 2000)
             (clrhash rary-text--cache))
-          (puthash key (rary-text--convert string syntax) rary-text--cache)))))
+          (puthash key (rary-text--convert string syntax base) rary-text--cache)))))
 
 ;;;###autoload
 (defun rary-text-org-to-markup (string)
@@ -543,7 +626,8 @@ in the plain text of the body, the index space of `rary-core-text-index-at'."
   "Return (MARKUP . LINKS) of NODE.  Mark a node whose source is missing.
 A node in another format has no links."
   (let ((r (if (memq (rary-node-format node) '(org markdown))
-               (rary-text--convert-cached (or (rary-node-text node) "") (rary-node-format node))
+               (rary-text--convert-cached (or (rary-node-text node) "") (rary-node-format node)
+                                          (rary-text--base-dir node))
              (list (rary-format-plain node)))))
     (if (not (member (rary-node-id node) rary-text--missing))
         r
@@ -607,6 +691,14 @@ A node in another format has no links."
     (pcase (plist-get data :ref-type)
       ("file" (expand-file-name (plist-get data :ref)))
       ("org-id" (and (plist-get data :ref-file) (expand-file-name (plist-get data :ref-file)))))))
+
+(defun rary-text--base-dir (node)
+  "Return the directory of the relative image names in the text of NODE.
+It is the directory of the source file of NODE, else `default-directory',
+the directory of the board file."
+  (if-let* ((file (rary-text--ref-file node)))
+      (file-name-directory file)
+    default-directory))
 
 (defun rary-text--in-file (file fn)
   "Call FN in a buffer with the text of FILE at point min, and return its value.
@@ -1032,6 +1124,9 @@ frame, a kill of the buffer.")
   "C-c C-d" #'rary-text-edit-cycle-display
   ;; Org and Markdown use C-c C-x for their toggles; C-c C-x w is free in both.
   "C-c C-x w" #'rary-text-edit-toggle-wrap
+  ;; C-c C-x i is free in Org and in Markdown mode too.
+  "C-c C-x i" #'rary-image-edit-insert
+  "C-y" #'rary-image-edit-yank
   "C-x C-s" #'rary-text-edit-save)
 
 (define-minor-mode rary-text-edit-mode
@@ -1088,6 +1183,12 @@ part is the handle to move the child frame."
           (rary-text--button "Cancel" #'rary-text-edit-abort
                              "Close the editor without a save")
           "  "
+          (if (ignore-errors (rary-image--text-target))
+              (concat (rary-text--button (concat (or (rary-image-icon) "") "Image")
+                                         #'rary-image-edit-insert
+                                         "Insert an image file at point")
+                      "  ")
+            "")
           ;; The label names the place that a click gives.
           (pcase (rary-text--next-place)
             ('side-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH RIGHT HALF BLACK} "To right")
@@ -1373,6 +1474,7 @@ An Org entry editor only saves the file: it changes no node."
   (rary-text--edit-check)
   (let ((board rary-text--edit-board)
         (id rary-text--edit-id)
+        (grow rary-image--edit-grow)
         (text (buffer-substring-no-properties (point-min) (point-max))))
     (when rary-text--edit-ref
       (with-current-buffer (buffer-base-buffer)
@@ -1384,7 +1486,11 @@ An Org entry editor only saves the file: it changes no node."
       (with-current-buffer board
         (if rary-text--edit-ref
             (rary-text--refresh-node (rary-node id))
-          (rary-update-node id :text text)))
+          (rary-update-node id :text text))
+        ;; After an image insert, the node grows to show the image.
+        (when grow
+          (rary-image--grow id)))
+      (setq rary-image--edit-grow nil)
       (unless rary-text--edit-ref
         (set-buffer-modified-p nil)))))
 

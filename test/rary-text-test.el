@@ -24,9 +24,12 @@
 
 (defun rary-text-test--valid-p (markup)
   "Return non-nil when MARKUP is valid Pango markup for the converter.
-Tags must be known, balanced and properly nested.  The only entities
-are &amp; &lt; and &gt;.  No other < > or & is allowed."
+Tags must be known, balanced and properly nested.  An <img .../>
+element of an image is empty.  The only entities are &amp; &lt; and
+&gt;, and &quot; in an attribute.  No other < > or & is allowed."
   (let ((stack nil) (pos 0) (ok t))
+    (setq markup (replace-regexp-in-string
+                  "<img\\(?: [a-z]+=\"\\(?:[^\"<>&]\\|&\\(?:amp\\|lt\\|gt\\|quot\\);\\)*\"\\)+/>" "\uFFFC" markup t t))
     (while (and ok (string-match "<\\(/?\\)\\([a-z]+\\)\\([^<>]*\\)>\\|&\\([a-z]+\\);\\|[<>&]"
                                  markup pos))
       (setq pos (match-end 0))
@@ -42,10 +45,13 @@ are &amp; &lt; and &gt;.  No other < > or & is allowed."
     (and ok (null stack))))
 
 (defun rary-text-test--plain (markup)
-  "Return the plain text of MARKUP: no tags, entities decoded."
+  "Return the plain text of MARKUP: no tags, entities decoded.
+An image element is one U+FFFC character, as in the module."
   (replace-regexp-in-string
    "&\\(amp\\|lt\\|gt\\);" (lambda (m) (pcase m ("&amp;" "&") ("&lt;" "<") (_ ">")))
-   (replace-regexp-in-string "<[^>]*>" "" markup) t t))
+   (replace-regexp-in-string "<[^>]*>" ""
+                             (replace-regexp-in-string "<img [^>]*/>" "\uFFFC" markup t t))
+   t t))
 
 (defun rary-text-test--both (string)
   "Return the Org and Markdown markup of STRING, checked valid."
@@ -90,7 +96,7 @@ are &amp; &lt; and &gt;.  No other < > or & is allowed."
                  "\u2022 first item\n  \u2022 nested item\n1. numbered"
                  "\u2022 \u2610 open box" "\u2022 \u2611 done box"
                  "underline=\"single\">Markdown</span>" "underline=\"single\">https://gnu.org</span>"
-                 "underline=\"single\">logo</span>"
+                 "logo.png\" alt=\"logo\"/>"
                  "<tt> print(\"&lt;not run&gt;\", **kwargs) </tt>" "<i>A quote in italic.</i>"
                  "<tt>| Name        | Qty |</tt>\n<tt>|-------------|-----|</tt>\n<tt>| foo         | 12  |</tt>\n<tt>| longer name | 3   |</tt>"
                  "\u2500\u2500\u2500\u2500"))
@@ -167,12 +173,12 @@ are &amp; &lt; and &gt;.  No other < > or & is allowed."
   (dolist (case '((org "* Head\nSee [[https://a.org][Site]], [[id:abc]] and https://c.d/x."
                        (("Site" "https://a.org") ("id:abc" "id:abc") ("https://c.d/x" "https://c.d/x")))
                   (markdown "# Head\nSee [Site](https://a.org), ![Pic](p.png) and <mailto:a@b.c>."
-                            (("Site" "https://a.org") ("Pic" "p.png")
-                             ("mailto:a@b.c" "mailto:a@b.c")))))
+                            ;; An image is not a link: it shows one character.
+                            (("Site" "https://a.org") ("mailto:a@b.c" "mailto:a@b.c")))))
     (pcase-let* ((`(,syntax ,text ,expected) case)
                  (plain (rary-text-test--plain (car (rary-text--convert text syntax))))
                  (links (rary-text-links text syntax)))
-      (should (= (length links) 3))
+      (should (= (length links) (length expected)))
       (cl-loop for (start end target) in links
                for (shown want) in expected
                do (should (equal (substring plain start end) shown))

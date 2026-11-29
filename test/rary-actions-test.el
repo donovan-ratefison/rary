@@ -56,7 +56,7 @@ module functions of the bar go to `rary-actions-test--sent'."
     (rary-add-node :id "live" :format 'live)
     (rary-add-node :id "ref" :format 'org :data '(:ref-type "file" :ref "/tmp/a.org"))
     (rary-add-node :id "frame" :kind 'frame)
-    (should (equal (rary-actions-test--keys "card") '(edit copy duplicate color delete)))
+    (should (equal (rary-actions-test--keys "card") '(edit image copy duplicate color delete)))
     (should (equal (rary-actions-test--keys "img") '(view copy replace delete)))
     (should (equal (rary-actions-test--keys "ref") '(edit source copy color delete)))
     (should-not (rary-actions-test--keys "frame"))
@@ -68,12 +68,12 @@ module functions of the bar go to `rary-actions-test--sent'."
         (should (file-exists-p (plist-get b :icon)))
         (should (stringp (plist-get b :tip)))
         (should (functionp (plist-get b :run)))))
-    ;; A client adds buttons: after the buttons of rary, 5 at most.
+    ;; A client adds buttons: after the buttons of rary, 6 at most.
     (let ((rary-node-actions-functions
            (list (lambda (n) (list (list :key 'zoom :icon "/x.svg" :tip "Zoom" :run #'ignore
                                          :node (rary-node-id n)))))))
       (should (equal (rary-actions-test--keys "img") '(view copy replace delete zoom)))
-      (should (equal (rary-actions-test--keys "card") '(edit copy duplicate color delete)))
+      (should (equal (rary-actions-test--keys "card") '(edit image copy duplicate color delete)))
       (should (equal (rary-actions-test--keys "frame") '(zoom))))))
 
 (ert-deftest rary-actions-test-show-and-hide ()

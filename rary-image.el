@@ -28,6 +28,13 @@
 ;; save moves them to its assets directory.  Board files keep the names
 ;; of these images relative to the board file.
 ;;
+;; Images in the text of a card: Org and Markdown image links show the
+;; image in the card body (see `rary-text').  The Image button and
+;; C-c C-x i of a node editor insert a link to a copy of an image file
+;; in the assets, C-y in an editor inserts a link to the clipboard
+;; image, and Insert image into the card (node menu and action bar)
+;; adds a link at the end of the text.
+;;
 ;; Nothing from the clipboard or from a drop runs: rary only reads image
 ;; files and copies them.  `rary-mode' loads this file.
 
@@ -40,9 +47,20 @@
 (declare-function image-convert "image-converter" (image &optional image-format))
 (declare-function image-convert-p "image-converter" (source &optional data-p))
 (declare-function dnd-get-local-file-name "dnd" (uri &optional must-exist))
+(declare-function rary-core-text-height "rary-core" (board id))
+(declare-function rary-text--edit-check "rary-text" ())
+(declare-function rary-text--image-file "rary-text" (target))
+(declare-function rary-text--image-link-p "rary-text" (target))
+(declare-function rary-text--file-format "rary-text" (file))
 (defvar dnd-protocol-alist)
 (defvar image-convert-to-format)
 (defvar rary-file-before-write-functions)
+(defvar rary-text-edit-mode)
+(defvar rary-text--edit-board)
+(defvar rary-text--edit-id)
+(defvar rary-text--edit-ref)
+(defvar rary-text--edit-entry)
+(defvar rary-text--syntax)
 
 (defconst rary-image--max 480
   "Size in world units of the long side of a new image node, at most.")
@@ -324,6 +342,13 @@ A function of `rary-context-menu-functions'."
        ;; After the items of `rary-text', which go after Paste text as node.
        (if (lookup-key menu [rary-text-add-file]) 'rary-text-add-file 'paste-text)))
     (`(node ,id . ,_)
+     (when (rary-image--card-p (rary-node id))
+       (define-key-after menu [rary-image-insert-into-card]
+         `(menu-item "Insert image into the card..."
+                     ,(lambda () (interactive)
+                        (rary-image-insert-into-card
+                         id (rary-image--read-file "Insert image into the card: "))))
+         'duplicate))
      (when (eq (rary-node-kind (rary-node id)) 'image)
        (define-key-after menu [rary-image-view]
          `(menu-item "View image" ,(lambda () (interactive) (rary-image-view id))) 'zoom-to)
@@ -336,18 +361,244 @@ A function of `rary-context-menu-functions'."
 
 (defun rary-image--before-write (file)
   "Move the images of a board with no file to the assets directory of FILE.
+The image nodes and the image links in the texts name the new files.
 This is in `rary-file-before-write-functions'."
   (when rary-image--temp
-    (let ((dir (file-name-as-directory (concat file ".assets")))
-          (rary-inhibit-undo t))
+    (let* ((dir (file-name-as-directory (concat file ".assets")))
+           (rary-inhibit-undo t)
+           (moved nil)
+           (move (lambda (img)
+                   (when (and (file-in-directory-p img rary-image--temp) (file-exists-p img))
+                     (or (cdr (assoc img moved))
+                         (progn
+                           (make-directory dir t)
+                           (let ((out (rary-image--free-name dir (file-name-nondirectory img))))
+                             ;; A copy: an undo step can still name the old file.
+                             (copy-file img out)
+                             (push (cons img out) moved)
+                             out)))))))
       (dolist (n (rary-nodes))
-        (let ((img (rary-node-image n)))
-          (when (and img (file-in-directory-p img rary-image--temp) (file-exists-p img))
-            (make-directory dir t)
-            (let ((out (rary-image--free-name dir (file-name-nondirectory img))))
-              ;; A copy: an undo step can still name the old file.
-              (copy-file img out)
-              (rary-update-node (rary-node-id n) :image out))))))))
+        (let* ((img (rary-node-image n))
+               (out (and img (funcall move img))))
+          (when out
+            (rary-update-node (rary-node-id n) :image out)))
+        (when (rary-image--own-text-p n)
+          (let ((text (rary-image--relink (rary-node-text n) (rary-node-format n)
+                                          default-directory (file-name-directory file) move)))
+            (unless (equal text (rary-node-text n))
+              (rary-update-node (rary-node-id n) :text text))))))))
+
+;;; Images in the text of a card
+
+(defvar-local rary-image--edit-grow nil
+  "Non-nil when this node editor got an image link: a save grows the node.")
+(put 'rary-image--edit-grow 'permanent-local t)
+
+(defun rary-image--own-text-p (node)
+  "Return non-nil when NODE owns an Org or Markdown text."
+  (and (memq (rary-node-format node) '(org markdown))
+       (not (plist-get (rary-node-data node) :ref-type))))
+
+(defun rary-image--card-p (node)
+  "Return non-nil when an image can go at the end of the text of NODE.
+NODE is a card or a text node that owns an Org or Markdown text."
+  (and (memq (rary-node-kind node) '(card text)) (rary-image--own-text-p node)))
+
+(defun rary-image--link-name (file format base)
+  "Return the link target of the image FILE in a text in FORMAT.
+The name is relative to the directory BASE when FILE is in it or below
+it, else absolute.  An Org target starts with file:.  A Markdown target
+has % escapes for the characters that end a link."
+  (let ((name (if (file-in-directory-p file base)
+                  (file-relative-name file base)
+                (abbreviate-file-name file))))
+    (if (eq format 'markdown)
+        (replace-regexp-in-string "[][ ()%<>]" (lambda (c) (format "%%%02X" (string-to-char c)))
+                                  name t t)
+      (concat "file:" name))))
+
+(defun rary-image--link (file format base &optional alt)
+  "Return a link to the image FILE in a text in FORMAT (`org' or `markdown').
+BASE is the directory of relative names.  ALT is the alt text of a
+Markdown link: it shows as the caption of the image."
+  (let ((target (rary-image--link-name file format base)))
+    (if (eq format 'markdown)
+        (format "![%s](%s)" (replace-regexp-in-string "[][]" "" (or alt "")) target)
+      (format "[[%s]]" target))))
+
+(defconst rary-image--link-res
+  '((org . "\\[\\[\\([^][]+\\)\\]")
+    (markdown . "!\\[[^]]*\\](\\([^)[:space:]]+\\)"))
+  "Per format, the regexp of a link.  Group 1 is the link target.")
+
+(defun rary-image--relink (text format base new-base fn)
+  "Return TEXT in FORMAT with its local image links for the directory NEW-BASE.
+The relative names in TEXT are relative to the directory BASE.  FN gets
+the absolute name of each image file and returns a new file name, or
+nil to keep the file.  A link changes when its file changes or when
+BASE and NEW-BASE differ.  Remote links do not change."
+  (let ((re (alist-get format rary-image--link-res))
+        (rary-text--syntax format)
+        (start 0)
+        out)
+    (while (and re (string-match re text start))
+      (let* ((target (match-string 1 text))
+             (beg (match-beginning 1))
+             (end (match-end 1))
+             (file (and (or (eq format 'markdown) (rary-text--image-link-p target))
+                        (rary-text--image-file target)))
+             (abs (and file (expand-file-name file base)))
+             (new (and abs (funcall fn abs))))
+        (push (substring text start beg) out)
+        (push (if (and abs (or new (not (equal (expand-file-name base) (expand-file-name new-base)))))
+                  (rary-image--link-name (or new abs) format new-base)
+                target)
+              out)
+        (setq start end)))
+    (push (substring text start) out)
+    (apply #'concat (nreverse out))))
+
+(defun rary-image--grow (id)
+  "Make node ID as high as its text needs, when it needs more height."
+  (let ((h (ceiling (rary-core-text-height rary--board id))))
+    (when (> h (rary-node-h (rary-node id)))
+      (rary-update-node id :h h))))
+
+(defun rary-image-insert-into-card (id file)
+  "Add a link to the image FILE at the end of the text of node ID.
+Copy or convert FILE as `rary-image-import' does.  The node is a card
+or a text node with its own Org or Markdown text.  It grows to show
+the image.  This is one undo step."
+  (interactive
+   (progn
+     (rary--check)
+     (let ((n (rary-node (car (rary-selected-nodes)))))
+       (unless (and n (rary-image--card-p n))
+         (user-error "Select a card with Org or Markdown text"))
+       (list (rary-node-id n) (rary-image--read-file "Insert image into the card: ")))))
+  (rary--check)
+  (let ((node (rary-node id)))
+    (unless (and node (rary-image--card-p node))
+      (user-error "Images go in a card with its own Org or Markdown text"))
+    (let* ((alt (file-name-base file))
+           (file (rary-image-import file))
+           (text (or (rary-node-text node) ""))
+           (sep (if (or (equal text "") (string-suffix-p "\n" text)) "" "\n")))
+      (rary-undo-group
+        (rary-update-node id :text (concat text sep
+                                           (rary-image--link file (rary-node-format node)
+                                                             default-directory alt)
+                                           "\n"))
+        (rary-image--grow id))
+      id)))
+
+(defun rary-image--text-target ()
+  "Return (BOARD FORMAT BASE) for an image link in the current node editor.
+FORMAT is `org' or `markdown', BASE the directory of relative names.
+Return nil when the text of the editor is not Org or Markdown.  Signal
+a `user-error' when the editor has no board, or when the source file of
+the editor is on a board with no file: the file would name a temporary
+image."
+  (rary-text--edit-check)
+  (let* ((board rary-text--edit-board)
+         (source (and (or rary-text--edit-ref rary-text--edit-entry)
+                      (buffer-file-name (or (buffer-base-buffer) (current-buffer)))))
+         (id (and (not rary-text--edit-entry) rary-text--edit-id))
+         (node (and id (buffer-live-p board) (with-current-buffer board (rary-node id))))
+         (format (cond (source (rary-text--file-format source))
+                       (node (rary-node-format node)))))
+    (unless (buffer-live-p board)
+      (user-error "The board of this editor is gone"))
+    (when (memq format '(org markdown))
+      (when (and source (not (buffer-file-name board)))
+        (user-error "Save the board first: the source file cannot name a temporary image"))
+      (list board format (if source
+                             (file-name-directory source)
+                           (buffer-local-value 'default-directory board))))))
+
+(defun rary-image--insert-links (files format base alts)
+  "Insert a link to each image file of FILES at point, each on its own line.
+FORMAT and BASE are those of `rary-image--link'.  ALTS is the list of
+the alt texts of the Markdown links, or nil for no alt text.  The next
+save grows the node."
+  (unless (bolp)
+    (insert "\n"))
+  (dolist (f files)
+    (insert (rary-image--link f format base (pop alts)) "\n"))
+  (setq rary-image--edit-grow t))
+
+(defun rary-image-edit-insert (file)
+  "Insert a link to the image FILE at point in a node editor.
+Copy or convert FILE to the assets of the board as `rary-image-import'
+does.  The link is Org [[file:NAME]] or Markdown ![BASE](NAME), with
+NAME relative to the board file (to the source file for a node with a
+source).  The save of the editor grows the node to show the image."
+  (interactive (progn (or (rary-image--text-target)
+                          (user-error "Images show in Org and Markdown text only"))
+                      (list (rary-image--read-file "Insert image: "))))
+  (pcase-let ((`(,board ,format ,base) (or (rary-image--text-target)
+                                           (user-error "Images show in Org and Markdown text only"))))
+    (rary-image--insert-links (list (with-current-buffer board (rary-image-import file)))
+                              format base (list (file-name-base file)))))
+
+(defun rary-image-edit-yank ()
+  "In a node editor, insert a link to the image of the clipboard, or yank.
+An image of another program (PNG data, an image file name or a file:
+URI) goes to the assets of the board as for `rary-image-yank', and a
+link to it goes at point.  Else run the command of C-y without the
+editor: the text paste does not change."
+  (interactive)
+  (let* ((clip (rary-image--clipboard))
+         (target (and clip (rary-image--text-target))))
+    (if (not (and target clip))
+        (let ((cmd (let ((rary-text-edit-mode nil)) (key-binding (kbd "C-y")))))
+          (setq this-command (if (memq cmd '(nil rary-image-edit-yank)) #'yank cmd))
+          (call-interactively this-command))
+      (pcase-let ((`(,board ,format ,base) target))
+        (rary-image--insert-links
+         (with-current-buffer board
+           (if (eq (car clip) 'png)
+               (list (rary-image--paste-data (cdr clip)))
+             (mapcar #'rary-image-import (cdr clip))))
+         format base (and (eq (car clip) 'files) (mapcar #'file-name-base (cdr clip))))))))
+
+(defconst rary-image--icon-file
+  (expand-file-name "icons/image.svg" (file-name-directory (or load-file-name buffer-file-name "")))
+  "The image icon of the Image button.")
+
+(defvar rary-image--icons nil "Alist (KEY . ICON) of `rary-image-icon'.")
+
+(defun rary-image-icon ()
+  "Return the image icon in the color of the header line, or nil.
+Nil when the display cannot show SVG images."
+  (when (and (display-graphic-p) (image-type-available-p 'svg) (file-readable-p rary-image--icon-file))
+    (let* ((color (face-foreground 'header-line nil 'default))
+           (size (round (* 0.85 (frame-char-height))))
+           (key (cons color size)))
+      (or (cdr (assoc key rary-image--icons))
+          (let ((svg (with-temp-buffer
+                       (insert-file-contents rary-image--icon-file)
+                       (buffer-string))))
+            (setq svg (string-replace "stroke=\"#000\"" (format "stroke=\"%s\"" (or color "black")) svg))
+            (setq svg (string-replace "viewBox=" (format "width=\"%d\" height=\"%d\" viewBox=" size size) svg))
+            (cdar (push (cons key (propertize " " 'display (create-image svg 'svg t :ascent 'center)))
+                        rary-image--icons)))))))
+
+(defun rary-image--paste (new)
+  "Keep the image links of the pasted nodes NEW right on this board.
+NEW is the alist (OLD-ID . NEW-ID) of `rary-paste-functions'.  When the
+copy comes from a board in another directory, a relative image name
+becomes relative to this board, or absolute when the file is not in
+the directory of this board or below it."
+  (when (and rary--clipboard-directory
+             (not (equal (file-truename rary--clipboard-directory) (file-truename default-directory))))
+    (pcase-dolist (`(,_ . ,id) new)
+      (let ((n (rary-node id)))
+        (when (rary-image--own-text-p n)
+          (let ((text (rary-image--relink (or (rary-node-text n) "") (rary-node-format n)
+                                          rary--clipboard-directory default-directory #'ignore)))
+            (unless (equal text (rary-node-text n))
+              (rary-update-node id :text text))))))))
 
 (defun rary-image--kill ()
   "Delete the temporary assets directory of the board.
@@ -367,6 +618,7 @@ This is in `kill-buffer-hook'."
 
 (add-hook 'rary-mode-hook #'rary-image--setup)
 (add-hook 'rary-context-menu-functions #'rary-image--context-menu)
+(add-hook 'rary-paste-functions #'rary-image--paste)
 (with-eval-after-load 'rary-file
   (add-hook 'rary-file-before-write-functions #'rary-image--before-write))
 

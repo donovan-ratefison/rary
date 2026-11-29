@@ -3440,6 +3440,9 @@ A cons (NODES . EDGES).  NODES is a list of (ID . PLIST) in z-order.
 EDGES is a list of (FROM TO . PLIST).  The PLIST keys are those of
 `rary-update-node' and `rary-update-edge'.")
 
+(defvar rary--clipboard-directory nil
+  "The `default-directory' of the board of the last `rary-copy'.")
+
 (defvar rary--paste-count 0
   "Number of `rary-paste' calls without a position since the last copy.")
 
@@ -3465,6 +3468,7 @@ The copy is for all boards.  Put the titles and the texts of the nodes
 in the kill ring too, for other buffers."
   (interactive)
   (setq rary--clipboard (rary--copy-selection)
+        rary--clipboard-directory default-directory
         rary--paste-count 0)
   (kill-new (mapconcat (lambda (n)
                          (string-join (cl-remove-if (lambda (s) (member s '(nil "")))
@@ -3519,6 +3523,7 @@ The clipboard of `rary-copy' and the kill ring do not change.  Return
 the new node IDs."
   (interactive)
   (let ((rary--clipboard (rary--copy-selection))
+        (rary--clipboard-directory default-directory)
         (rary--paste-count 0))
     (rary-paste)))
 

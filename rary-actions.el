@@ -32,6 +32,8 @@
 (declare-function rary-image-view "rary-image" (id))
 (declare-function rary-image-replace "rary-image" (id file))
 (declare-function rary-image--read-file "rary-image" (prompt))
+(declare-function rary-image--card-p "rary-image" (node))
+(declare-function rary-image-insert-into-card "rary-image" (id file))
 (defvar rary-fx-focus-delay)
 
 (defgroup rary-actions nil
@@ -56,7 +58,7 @@ buttons of the functions come after the buttons of rary.  A bar has
   (expand-file-name "icons" (file-name-directory (or load-file-name buffer-file-name "")))
   "Directory of the icons of the action bar.")
 
-(defconst rary-actions--max 5 "Maximum number of buttons in a bar.")
+(defconst rary-actions--max 6 "Maximum number of buttons in a bar.")
 (defconst rary-actions--grace 0.3
   "Seconds before the bar goes after the pointer leaves the card and the bar.")
 (defconst rary-actions--fade-in 0.16 "Seconds of the fade in of the bar.")
@@ -130,12 +132,19 @@ buttons of the functions come after the buttons of rary.  A bar has
                   (rary-actions--button 'color "Color (c)" #'rary-actions--color)
                   delete))
            (t
-            (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions--edit)
-                  copy
-                  (rary-actions--button 'duplicate "Duplicate (d)"
-                                        (rary-actions--on-selection #'rary-duplicate))
-                  (rary-actions--button 'color "Color (c)" #'rary-actions--color)
-                  delete))))
+            (delq nil
+             (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions--edit)
+                   (and (rary-image--card-p node)
+                        (rary-actions--button 'image "Insert image into the card"
+                                              (lambda (id)
+                                                (rary-image-insert-into-card
+                                                 id (rary-image--read-file
+                                                     "Insert image into the card: ")))))
+                   copy
+                   (rary-actions--button 'duplicate "Duplicate (d)"
+                                         (rary-actions--on-selection #'rary-duplicate))
+                   (rary-actions--button 'color "Color (c)" #'rary-actions--color)
+                   delete)))))
          (more (let (out)
                  (run-hook-wrapped 'rary-node-actions-functions
                                    (lambda (fn) (setq out (append out (funcall fn node))) nil))
