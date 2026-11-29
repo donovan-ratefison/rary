@@ -1,7 +1,9 @@
 //! Gallery of the look: `cargo run --release --example gallery`.
-//! Writes out/gallery.png (light theme), out/gallery-dark.png, out/gallery-flow.png (light
-//! theme, the flow dashes at a later clock value) and out/gallery-small.png (zoom 0.35:
-//! placeholder bars instead of text). All have the minimap on.
+//! Writes out/gallery.png (light theme), out/gallery-flow.png (light theme, the flow dashes
+//! at a later clock value) and out/gallery-small.png (zoom 0.35:
+//! placeholder bars instead of text), and the same views in dark themes: out/gallery-dark.png,
+//! out/gallery-dark-small.png and out/gallery-vivendi.png (the theme of `rary-theme` for
+//! modus-vivendi). All have the minimap on. The bottom left cards have the colors of `rary-colors`.
 
 use rary_core::render::{Edge, EdgeKind, Node, NodeKind, Scene, Theme, View};
 
@@ -49,7 +51,13 @@ fn scene() -> Scene {
         node("d", 1160.0, 760.0, 160.0, 70.0, "D", "Diagonal"),
         Node { color: Some(0xfef3c7), ..node("fade", 1000.0, 660.0, 140.0, 60.0, "Fading in", "Opacity 0.4") },
     ];
-    s.set_nodes(nodes).expect("unique IDs");
+    // The colors of `rary-colors` in rary.el.
+    let palette = [("Blue", 0xdbeafe), ("Green", 0xdcfce7), ("Yellow", 0xfef3c7), ("Pink", 0xfce7f3), ("Purple", 0xede9fe), ("Orange", 0xffedd5), ("Red", 0xfee2e2), ("Gray", 0xe5e7eb)];
+    let nodes = nodes.into_iter().chain(palette.iter().enumerate().map(|(i, &(name, c))| Node {
+        color: Some(c),
+        ..node(name, 50.0 + (i % 4) as f64 * 140.0, 500.0 + (i / 4) as f64 * 90.0, 125.0, 70.0, name, "Body text")
+    }));
+    s.set_nodes(nodes.collect()).expect("unique IDs");
     s.set_edges(vec![
         edge("ab", "a", "b", "arrow", EdgeKind::Arrow),
         edge("ac", "a", "c", "dashed", EdgeKind::Dashed),
@@ -99,4 +107,7 @@ fn main() {
         font: "Sans 10".into(),
     });
     write(&mut s, view, "out/gallery-dark.png");
+    write(&mut s, View { zoom: 0.35, ..view }, "out/gallery-dark-small.png");
+    s.set_theme(Theme { background: 0x000000, fill: 0x0f0f0f, border: 0x7a7a7a, title: 0xffffff, text: 0xd9d9d9, edge: 0x989898, selection: 0x7b7b7b, font: "Sans 10".into() });
+    write(&mut s, view, "out/gallery-vivendi.png");
 }

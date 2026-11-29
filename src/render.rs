@@ -10,6 +10,7 @@ use pango::prelude::*;
 
 use crate::image::{self, Image, NodeImage};
 use crate::stroke::Mask;
+use crate::tone;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
@@ -302,6 +303,8 @@ pub struct Scene {
     minimap_map: Option<MiniMap>,
     /// Cached halos (shadows and glows).
     halos: Vec<Halo>,
+    /// True when a card shows its color as it is in a dark theme (see `tone::dark_card`).
+    pub exact_colors: bool,
     /// Coverage mask of the solid edges, the size of the last canvas.
     mask: Option<Mask>,
     /// Frame counter. The halos drop the images that the last frame did not use.
@@ -349,6 +352,9 @@ const FLOW_SPEED_PX: f64 = 40.0;
 /// Background dots: smallest spacing on screen, and the dot radius.
 const GRID_MIN_PX: f64 = 12.0;
 const DOT_PX: f64 = 1.0;
+/// Opacity of the dots at a zoom of DOT_FADE_ZOOM[0] and less. It grows to 1 at DOT_FADE_ZOOM[1].
+const DOT_FADE_MIN: f64 = 0.5;
+const DOT_FADE_ZOOM: [f64; 2] = [0.25, 0.6];
 /// Card shadow layers: (y offset, spread, opacity). The layers add up to a soft shadow.
 const SHADOW: [(f64, f64, f64); 3] = [(1.0, 1.0, 0.06), (2.0, 2.0, 0.04), (4.0, 4.0, 0.025)];
 /// Glow layers around a selected node: (width, opacity).
@@ -401,7 +407,7 @@ fn rgba(cr: &Context, c: u32, a: f64) {
 }
 
 /// Relative luminance of a color (WCAG 2).
-fn luminance(c: u32) -> f64 {
+pub(crate) fn luminance(c: u32) -> f64 {
     let f = |s: u32| {
         let v = ((c >> s) & 0xff) as f64 / 255.0;
         if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -410,14 +416,14 @@ fn luminance(c: u32) -> f64 {
 }
 
 /// Contrast ratio of two colors (WCAG 2): 1 to 21.
-fn contrast(a: u32, b: u32) -> f64 {
+pub(crate) fn contrast(a: u32, b: u32) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Title and body colors on FILL. The theme colors when they are readable on FILL,
 /// else dark or light text, chosen by the luminance of FILL.
-fn text_colors(t: &Theme, fill: u32) -> (u32, u32) {
+pub(crate) fn text_colors(t: &Theme, fill: u32) -> (u32, u32) {
     if contrast(t.title, fill) >= 4.5 {
         // The body is a bit lighter than the title, but stays readable.
         (t.title, if contrast(t.text, fill) >= 4.5 { t.text } else { mix(t.title, fill, 0.2) })
@@ -876,7 +882,7 @@ impl Halo {
 }
 
 /// Color A mixed with color B: T = 0 gives A, T = 1 gives B.
-fn mix(a: u32, b: u32, t: f64) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: f64) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 0xff) as f64, ((b >> s) & 0xff) as f64);
         ((x + (y - x) * t).round() as u32) << s
@@ -984,6 +990,7 @@ impl Default for Scene {
             minimap: false,
             minimap_map: None,
             halos: Vec::new(),
+            exact_colors: false,
             mask: None,
             frame: 0,
             pango,
@@ -1341,7 +1348,7 @@ impl Scene {
         let t = &self.theme;
         let key = match glow {
             true => (r, s, t.selection, 1.0),
-            false => (r, s, 0x000000, if luminance(t.background) < 0.2 { 3.0 } else { 1.0 }),
+            false => (r, s, 0x000000, if tone::dark(t.background) { 3.0 } else { 1.0 }),
         };
         if let Some(i) = self.halos.iter().position(|h| h.key == key) {
             return Ok(&mut self.halos[i]);
@@ -1375,7 +1382,10 @@ impl Scene {
         let r = DOT_PX * scale;
         let half = r.ceil() as i32;
         let strip_h = 2 * half + 1;
-        let c = self.theme.edge;
+        // A small lightness step from the background, and less at a small zoom, where the
+        // dots are many on the screen.
+        let c = tone::dot(self.theme.background, self.theme.title);
+        let zoom_fade = DOT_FADE_MIN + (1.0 - DOT_FADE_MIN) * ((z / scale - DOT_FADE_ZOOM[0]) / (DOT_FADE_ZOOM[1] - DOT_FADE_ZOOM[0])).clamp(0.0, 1.0);
         // Index of the first visible column and row, and their pixel positions.
         let first = |v: f64| (v / s).ceil() as i64;
         let pos = |k: i64, v: f64| ((k as f64 * s - v) * z).floor() + 0.5;
@@ -1398,7 +1408,7 @@ impl Scene {
                     }
                     k += 1;
                 }
-                rgba(&sc, c, 0.45 * a);
+                rgba(&sc, c, a * zoom_fade);
                 sc.fill()?;
             }
             Ok(strip)
@@ -1693,7 +1703,10 @@ impl Scene {
         let mut boxes: Vec<(u32, u8, [f64; 4])> = self
             .nodes()
             .map(|n| {
-                let c = n.color.unwrap_or(t.border);
+                let c = match n.color {
+                    Some(c) if n.kind == NodeKind::Card && tone::dark(t.background) && !self.exact_colors => tone::dark_card(c, t.fill),
+                    c => c.unwrap_or(t.border),
+                };
                 let r = [ox + n.x * k, oy + n.y * k, (n.w * k).max(1.0), (n.h * k).max(1.0)];
                 (c, n.kind as u8, r)
             })
@@ -1839,6 +1852,7 @@ impl Scene {
             }
         }
 
+        let dark = tone::dark(t.background) && !self.exact_colors;
         // Text colors by fill color: few colors, many cards.
         let mut colors: HashMap<u32, (u32, u32)> = HashMap::new();
         self.drawn = 0;
@@ -1862,6 +1876,11 @@ impl Scene {
             }
             self.drawn += 1;
             let selected = self.selected_nodes.contains(&nd.id);
+            // In a dark theme, a card shows a dark tone of its color.
+            let color = match color {
+                Some(c) if kind == NodeKind::Card && dark => Some(tone::dark_card(c, t.fill)),
+                c => c,
+            };
             let fill = color.unwrap_or(t.fill);
             let (title_c, text_c) = match kind {
                 NodeKind::Card => *colors.entry(fill).or_insert_with(|| text_colors(&t, fill)),

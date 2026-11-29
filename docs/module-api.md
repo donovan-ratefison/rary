@@ -65,6 +65,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 | `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
 | `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
 
 Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]`
 
@@ -218,9 +219,17 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 
 Look (all colors come from the theme, so light and dark themes both work):
 
-- Background: the background color with dots in the edge color every 24
-  world units. When the dots are closer than 12 logical pixels, the spacing
-  doubles; between two spacings, the dots of the finer spacing fade.
+- Background: the background color with dots every 24 world units. The dot
+  color is the background color moved toward the title color by a small
+  lightness step (CIE L* 20 in a light theme, 12 in a dark theme). When the
+  dots are closer than 12 logical pixels, the spacing doubles; between two
+  spacings, the dots of the finer spacing fade. Under a zoom of 0.6 the dots
+  fade, down to half their opacity at a zoom of 0.25 and less.
+- Dark theme: a theme is dark when the relative luminance of its background
+  is under 0.2. In a dark theme, a `"card"` with a COLOR lighter than the
+  node fill shows the same hue with 0.55 times its HSL saturation and an HSL
+  lightness 0.13 above the lightness of the node fill (at most 0.45). The
+  minimap uses the same tone. `rary-core-set-exact-colors` turns it off.
 - `"card"`: rounded fill, 1 pixel border, semibold title, body below, and a
   soft shadow (no shadow when the corner radius is under 4 logical pixels on
   screen). A COLOR is the fill, and the border is the fill mixed with the

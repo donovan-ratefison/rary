@@ -3,6 +3,7 @@
 pub mod image;
 pub mod render;
 pub mod stroke;
+pub mod tone;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -337,6 +338,16 @@ fn set_pixel_scale(board: i64, scale: Value<'_>) -> Result<()> {
     }
     with_board(board, |s| {
         s.pixel_scale = scale;
+        Ok(())
+    })
+}
+
+/// Show the card colors as they are in a dark theme when FLAG is non-nil.
+#[defun]
+fn set_exact_colors(board: i64, flag: Value<'_>) -> Result<()> {
+    let on = flag.is_not_nil();
+    with_board(board, |s| {
+        s.exact_colors = on;
         Ok(())
     })
 }
