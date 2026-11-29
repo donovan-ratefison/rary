@@ -1,0 +1,272 @@
+N	rary--get-edge	1038	-844	260	76.6171875	14412542	rary--get-edge	Return edge ID, or signal an error.
+N	rary--color-p	953	-274	260	94.15625	14412542	rary--color-p	Return non-nil when V is nil or an integer #xRRGGBB.
+N	rary--slot	484	-1004	260	76.6171875	14412542	rary--slot	Return the slot name for KEY, a keyword.
+N	rary--set	894	-1209	260	94.15625	14412542	rary--set	Set the slots of OBJ, a struct of TYPE, from PLIST.
+N	rary--plist	815	-978	260	94.15625	14412542	rary--plist	Return the slots of OBJ, a struct of TYPE, as a plist.
+N	rary-format-plain	2110	-71	260	94.15625	14412542	rary-format-plain	Return the text of NODE as Pango markup: escape &amp;, &lt; and &gt;.
+N	rary--node-vector	2361	-966	260	76.6171875	14412542	rary--node-vector	Return the module vector of NODE.
+N	rary--edge-vector	1930	-1430	260	76.6171875	14412542	rary--edge-vector	Return the module vector of EDGE.
+N	rary--send-image	2767	-1630	260	94.15625	14412542	rary--send-image	Send the image, the tint and the flip of NODE to the module.
+N	rary--sync	2516	-1385	260	76.6171875	14412542	rary--sync	Send the whole model to the module.
+N	rary--set-selection	1961	-938	260	76.6171875	14412542	rary--set-selection	Set the selection to the ID lists NODES and EDGES.
+N	rary-undo	3151	-297	260	76.6171875	14412542	rary-undo	Undo the last step of changes to the board.
+N	rary-redo	3259	-183	260	76.6171875	14412542	rary-redo	Redo the last step that `rary-undo' reverted.
+N	rary-board-create	3266	923	260	76.6171875	14412542	rary-board-create	Make a new empty board buffer and return it.
+N	rary-move-node	2855	-33	260	76.6171875	14412542	rary-move-node	Move node ID to world X, Y.
+N	rary-raise-node	2256	63	260	76.6171875	14412542	rary-raise-node	Move node ID to the top of the z-order.
+N	rary-delete-node	1136	-624	260	76.6171875	14412542	rary-delete-node	Delete node ID and its edges.
+N	rary-update-edge	1415	-1116	260	94.15625	14412542	rary-update-edge	Change edge ID from PLIST.  Keys: :label :kind :data.
+N	rary-delete-edge	1339	-833	260	59.078125	14412542	rary-delete-edge	Delete edge ID.
+N	rary-edge	2480	-48	260	59.078125	14412542	rary-edge	Return edge ID, or nil.
+N	rary-edges	2733	-1178	260	59.078125	14412542	rary-edges	Return the list of edges.
+N	rary-node-edges	749	-441	260	76.6171875	14412542	rary-node-edges	Return the list of edges from or to node NODE-ID.
+N	rary-clear	3033	-1251	260	94.15625	14412542	rary-clear	Remove all nodes and edges.  Empty the undo and redo stacks.
+N	rary-set-backdrop	1253	-194	260	94.15625	14412542	rary-set-backdrop	Draw the rectangles RECTS below the edges and the nodes.
+N	rary-set-hud	1242	-449	260	94.15625	14412542	rary-set-hud	Show the texts ITEMS at fixed places on the canvas, above the scene.
+N	rary-selected-nodes	3273	1040	260	94.15625	14412542	rary-selected-nodes	Return the list of selected node IDs, in selection order.
+N	rary-view	2099	514	260	94.15625	14412542	rary-view	Return the view as (X Y ZOOM).  X, Y is the world point at the top left.
+N	rary-set-view	2811	-313	260	94.15625	14412542	rary-set-view	Show world point X, Y at the top left, with ZOOM clamped to 0.1..4.0.
+N	rary-fit-view	3334	188	260	94.15625	14412542	rary-fit-view	Show all nodes with a margin of 40 pixels, with a short animation.
+N	rary-reveal-node	3672	93	260	111.6953125	14412542	rary-reveal-node	Pan the view the minimum amount to show node ID with a margin of 20 pixels.
+N	rary-hit	2268	330	260	94.15625	14412542	rary-hit	Return the top element at canvas pixel PX, PY, or nil.
+N	rary-node-fit-height	2409	620	260	94.15625	14412542	rary-node-fit-height	Set the height of node ID to the height that its text needs.
+N	rary--visible-p	1661	-949	260	94.15625	14412542	rary--visible-p	Return non-nil when a window on a visible frame shows the board.
+N	rary--clock	1903	-1141	260	94.15625	14412542	rary--clock	Start the animation clock when the board has something to animate.
+N	rary--animate	2282	-850	260	94.15625	14412542	rary--animate	Run the animation FN in place of the running animation KEY.
+N	rary--stop	2659	-803	260	94.15625	14412542	rary--stop	Stop the running animation KEY.  With FINISH, put it at its end state.
+N	rary-run-animation	2170	-1275	260	94.15625	14412542	rary-run-animation	Run the animation FN in place of the running animation KEY.
+N	rary-stop-animation	2801	-1079	260	94.15625	14412542	rary-stop-animation	Stop the running animation KEY.  With FINISH, put it at its end state.
+N	rary-animate-view	2949	-167	260	94.15625	14412542	rary-animate-view	Move the view to X, Y and ZOOM in SECONDS with an ease-in-out motion.
+N	rary-fade-node	1994	-716	260	94.15625	14412542	rary-fade-node	Change the opacity of node ID from FROM to TO in SECONDS (default 0.15).
+N	rary-layout	2981	-446	260	94.15625	14412542	rary-layout	Place the nodes with a force-directed layout and animate the motion.
+N	rary-toggle-minimap	3304	-70	260	94.15625	14412542	rary-toggle-minimap	Show or hide the minimap in the bottom right corner of the board.
+N	rary--minimap-map	2353	182	260	94.15625	14412542	rary--minimap-map	Return the minimap map at canvas pixel PX, PY, or nil outside the minimap.
+N	rary--event-xy	2651	182	260	94.15625	14412542	rary--event-xy	Return the pixel position (X . Y) of EVENT in the canvas.
+N	rary-mouse-down	2950	82	260	94.15625	14412542	rary-mouse-down	Handle the mouse press EVENT and the drag that follows it.
+N	rary-activate	1755	204	260	94.15625	14412542	rary-activate	Activate the element under the pointer, or the selected element.
+N	rary-new-node-default	2567	316	260	94.15625	14412542	rary-new-node-default	Add a node with the title "New node" centered on world X, Y.
+N	rary-new-node	2055	179	260	111.6953125	14412542	rary-new-node	Add a node at world X, Y with `rary-new-node-function', select it, fade it in.
+N	rary-delete-selection	1961	-383	260	94.15625	14412542	rary-delete-selection	Delete the selected nodes and edges as one undo step.
+N	rary-edit-edge-label	2038	-233	260	76.6171875	14412542	rary-edit-edge-label	Read a new label for the single selected edge.
+N	rary-rename	2932	490	260	76.6171875	14412542	rary-rename	Set the title of node ID to TITLE.
+N	rary-raise-selection	2555	49	260	94.15625	14412542	rary-raise-selection	Move the selected nodes to the top of the z-order, as one undo step.
+N	rary-copy	3013	654	260	94.15625	14412542	rary-copy	Copy the selected nodes and the edges between them.
+N	rary-cut	2637	-180	260	94.15625	14412542	rary-cut	Copy the selected nodes with `rary-copy', then delete the selection.
+N	rary-paste	3373	59	260	94.15625	14412542	rary-paste	Add the nodes and edges of the last `rary-copy' and select the new nodes.
+N	rary-duplicate	3604	-84	260	76.6171875	14412542	rary-duplicate	Copy and paste the selected nodes.
+N	rary-paste-text	3345	316	260	76.6171875	14412542	rary-paste-text	Add a node with the last killed text and select it.
+N	rary-context-menu	2996	215	260	76.6171875	14412542	rary-context-menu	Return the context menu of the element HIT, a keymap.
+N	rary-context-menu-open	3231	522	260	94.15625	14412542	rary-context-menu-open	Show the context menu of the element under the pointer of EVENT.
+N	rary-select-all	3387	427	260	59.078125	14412542	rary-select-all	Select all nodes.
+N	rary-select-next	-439	533	260	94.15625	14412542	rary-select-next	Select the node N places after the last selected node in the z-order.
+N	rary-select-previous	-139	510	260	94.15625	14412542	rary-select-previous	Select the node N places before the last selected node in the z-order.
+N	rary-nudge	2867	331	260	94.15625	14412542	rary-nudge	Move the selected nodes by 10 world units in direction DIR.
+N	rary--zoom-at	2262	887	260	76.6171875	14412542	rary--zoom-at	Multiply the zoom by FACTOR.
+N	rary-zoom-in-at-mouse	2538	501	260	76.6171875	14412542	rary-zoom-in-at-mouse	Zoom in around the pointer position of EVENT.
+N	rary-zoom-out-at-mouse	2609	757	260	76.6171875	14412542	rary-zoom-out-at-mouse	Zoom out around the pointer position of EVENT.
+N	rary-zoom-in	1875	819	260	76.6171875	14412542	rary-zoom-in	Zoom in around the center of the canvas.
+N	rary-zoom-out	1937	1010	260	76.6171875	14412542	rary-zoom-out	Zoom out around the center of the canvas.
+N	rary--pan	3668	836	260	76.6171875	14412542	rary--pan	Move the view by DX, DY logical pixels.
+N	rary-pan-left	3601	1262	260	59.078125	14412542	rary-pan-left	Pan the view left.
+N	rary-pan-right	3791	1163	260	59.078125	14412542	rary-pan-right	Pan the view right.
+N	rary-pan-up	3973	1049	260	59.078125	14412542	rary-pan-up	Pan the view up.
+N	rary-pan-down	4020	858	260	59.078125	14412542	rary-pan-down	Pan the view down.
+N	rary-reset-view	2713	617	260	94.15625	14412542	rary-reset-view	Show the world origin at zoom 1, with a short animation.
+N	rary-demo	2792	975	260	76.6171875	14412542	rary-demo	Show 500 cards with edges in the buffer *rary-demo*.
+N	rary-bench	2309	753	260	94.15625	14412542	rary-bench	Measure frame times for pan, zoom and drag, 300 frames each.
+N	rary-text--color	1623	1110	260	76.6171875	14482663	rary-text--color	Return the color tag KEY of `rary-text--colors'.
+N	rary-text--inline	257	1088	260	76.6171875	14482663	rary-text--inline	Put the line S with its inline markup.
+N	rary-text--para	557	1134	260	76.6171875	14482663	rary-text--para	Put LINE as paragraph text.
+N	rary-text--code	1233	938	260	94.15625	14482663	rary-text--code	Put LINES as a code block: monospace on a background, never interpreted.
+N	rary-text--convert	822	1315	260	94.15625	14482663	rary-text--convert	Convert STRING in SYNTAX (`org' or `markdown') to (MARKUP . LINKS).
+N	rary-text-org-to-markup	1061	1601	260	76.6171875	14482663	rary-text-org-to-markup	Return the Org text STRING as Pango markup.
+N	rary-text-markdown-to-markup	1176	1485	260	76.6171875	14482663	rary-text-markdown-to-markup	Return the Markdown text STRING as Pango markup.
+N	rary-text--render	2260	1214	260	94.15625	14482663	rary-text--render	Return (MARKUP . LINKS) of NODE.  Mark a node whose source is missing.
+N	rary-text-format	2497	1635	260	111.6953125	14482663	rary-text-format	Return the body of NODE, in format `org' or `markdown', as Pango markup.
+N	rary-text--boards	2671	2327	260	76.6171875	14482663	rary-text--boards	Return the live board buffers.
+N	rary-text--selected	3698	1963	260	94.15625	14482663	rary-text--selected	Return the single selected node, or signal a `user-error'.
+N	rary-text--file-name	2460	1484	260	111.6953125	14482663	rary-text--file-name	Return FILE relative to `default-directory' when it is in it, else absolute.
+N	rary-text--ref-file	3944	1829	260	94.15625	14482663	rary-text--ref-file	Return the absolute source file of NODE, or nil when NODE has no reference.
+N	rary-text--subtree	4157	1446	260	94.15625	14482663	rary-text--subtree	Find the Org heading with ID in the current buffer from point.
+N	rary-text--refresh-node	640	1871	260	76.6171875	14482663	rary-text--refresh-node	Read the source of NODE again and update NODE.
+N	rary-text--ref-nodes	776	1737	260	94.15625	14482663	rary-text--ref-nodes	Return the nodes of the current board that have a reference.
+N	rary-text-refresh	1253	1929	260	94.15625	14482663	rary-text-refresh	Read all the referenced sources of the board again.
+N	rary-text-add-ref-node	2197	1712	260	94.15625	14482663	rary-text-add-ref-node	Add a node that references a source and return its ID.
+N	rary-text-add-org-heading	1896	1740	260	76.6171875	14482663	rary-text-add-org-heading	Add a node that references an Org heading, at X, Y.
+N	rary-text-add-file	2004	1924	260	94.15625	14482663	rary-text-add-file	Add a node that references FILE, at X, Y (default: the center of the view).
+N	rary-text-send-heading-to-board	2393	2174	260	94.15625	14482663	rary-text-send-heading-to-board	Add a node for the Org heading at point to a live board.
+N	rary-text-visit-source	3853	1624	260	94.15625	14482663	rary-text-visit-source	Show the source heading or file of the selected node in another window.
+N	rary-text-detach	3030	1895	260	94.15625	14482663	rary-text-detach	Turn node ID into a node that owns its text: drop its reference.
+N	rary-text--schedule-watch	2218	2058	260	76.6171875	14482663	rary-text--schedule-watch	Run `rary-text--watch' once, soon.
+N	rary-text-follow	3589	2163	260	76.6171875	14482663	rary-text-follow	Follow the link TARGET of NODE.
+N	rary-text-follow-link	3151	2029	260	111.6953125	14482663	rary-text-follow-link	Follow a link of the selected node.  Ask which one when there are several.
+N	rary-text-edit	4312	1897	260	94.15625	14482663	rary-text-edit	Open the editor of node ID, in format `org', `markdown' or `plain'.
+N	rary-text-edit-side	4105	2102	260	94.15625	14482663	rary-text-edit-side	Open the editor of the selected node in the side window.
+N	rary-text-edit-bottom	4174	1691	260	94.15625	14482663	rary-text-edit-bottom	Open the editor of the selected node in the side window at the bottom.
+N	rary-text--edit-check	1075	1795	260	94.15625	14482663	rary-text--edit-check	Signal a `user-error' when the current buffer is not a node editor.
+N	rary-text-edit-save	896	2003	260	94.15625	14482663	rary-text-edit-save	Save the editor: update the node text, or save the source file.
+N	rary-text--move	864	2330	260	76.6171875	14482663	rary-text--move	Show the editor in the current buffer at PLACE.
+N	rary-text-edit-cycle-display	651	2137	260	76.6171875	14482663	rary-text-edit-cycle-display	Move the editor to its next place.
+N	rary-text-edit-to-side	980	2624	260	94.15625	14482663	rary-text-edit-to-side	Move the editor to the side window at the right of the frame.
+N	rary-text-edit-to-bottom	1143	2490	260	94.15625	14482663	rary-text-edit-to-bottom	Move the editor to the side window at the bottom of the frame.
+N	rary-text-edit-to-frame	1131	2197	260	76.6171875	14482663	rary-text-edit-to-frame	Move the editor to a child frame over its node.
+N	rary-text-edit-finish	1364	2313	260	76.6171875	14482663	rary-text-edit-finish	Save the editor and close it.
+N	rary-text-edit-ctrl-c-ctrl-c	1685	2464	260	94.15625	14482663	rary-text-edit-ctrl-c-ctrl-c	Run the Org action at point, or save the editor and close it.
+N	rary-text-edit-abort	1121	1369	260	76.6171875	14482663	rary-text-edit-abort	Close the editor without a save.
+N	rary-text-fit	2647	1109	260	111.6953125	14482663	rary-text-fit	Set the height of the selected nodes to the height that their text needs.
+N	rary-text-demo	2946	1092	260	94.15625	14482663	rary-text-demo	Show a board with Org and Markdown nodes in the buffer *rary-text-demo*.
+N	rary-file-read	3040	-945	260	94.15625	16772565	rary-file-read	Replace the content of the current board with the board file FILE.
+E	rary--set	rary--slot
+E	rary--plist	rary--slot
+E	rary--node-vector	rary-format-plain
+E	rary--sync	rary--clock
+E	rary--sync	rary-edges
+E	rary--sync	rary--edge-vector
+E	rary--sync	rary--send-image
+E	rary--sync	rary--node-vector
+E	rary-delete-node	rary--set-selection
+E	rary-delete-node	rary--plist
+E	rary-delete-node	rary-delete-edge
+E	rary-delete-node	rary-node-edges
+E	rary-update-edge	rary--clock
+E	rary-update-edge	rary--edge-vector
+E	rary-update-edge	rary--set
+E	rary-update-edge	rary--get-edge
+E	rary-delete-edge	rary--set-selection
+E	rary-delete-edge	rary--plist
+E	rary-delete-edge	rary--get-edge
+E	rary-clear	rary--sync
+E	rary-clear	rary--set-selection
+E	rary-clear	rary-edges
+E	rary-set-backdrop	rary--color-p
+E	rary-set-hud	rary--color-p
+E	rary-set-view	rary--stop
+E	rary-fit-view	rary-animate-view
+E	rary-reveal-node	rary-animate-view
+E	rary--clock	rary--visible-p
+E	rary--animate	rary--clock
+E	rary--animate	rary--visible-p
+E	rary--animate	rary--stop
+E	rary-run-animation	rary--animate
+E	rary-stop-animation	rary--stop
+E	rary-animate-view	rary--animate
+E	rary-fade-node	rary--animate
+E	rary-layout	rary--animate
+E	rary-layout	rary-move-node
+E	rary-layout	rary-edges
+E	rary-layout	rary-selected-nodes
+E	rary-mouse-down	rary-hit
+E	rary-mouse-down	rary--event-xy
+E	rary-mouse-down	rary-move-node
+E	rary-mouse-down	rary-set-view
+E	rary-mouse-down	rary-raise-node
+E	rary-mouse-down	rary--minimap-map
+E	rary-activate	rary-edit-edge-label
+E	rary-activate	rary-new-node
+E	rary-activate	rary-hit
+E	rary-activate	rary--minimap-map
+E	rary-activate	rary--event-xy
+E	rary-new-node-default	rary-move-node
+E	rary-delete-selection	rary-delete-node
+E	rary-delete-selection	rary-delete-edge
+E	rary-edit-edge-label	rary-update-edge
+E	rary-edit-edge-label	rary-edge
+E	rary-raise-selection	rary-raise-node
+E	rary-cut	rary-delete-selection
+E	rary-cut	rary-copy
+E	rary-duplicate	rary-paste
+E	rary-context-menu	rary-redo
+E	rary-context-menu	rary-undo
+E	rary-context-menu	rary-toggle-minimap
+E	rary-context-menu	rary-layout
+E	rary-context-menu	rary-fit-view
+E	rary-context-menu	rary-select-all
+E	rary-context-menu	rary-paste-text
+E	rary-context-menu	rary-paste
+E	rary-context-menu	rary-new-node
+E	rary-context-menu	rary-delete-selection
+E	rary-context-menu	rary-edit-edge-label
+E	rary-context-menu	rary-edge
+E	rary-context-menu	rary-raise-selection
+E	rary-context-menu	rary-duplicate
+E	rary-context-menu	rary-cut
+E	rary-context-menu	rary-copy
+E	rary-context-menu	rary-rename
+E	rary-context-menu-open	rary-context-menu
+E	rary-context-menu-open	rary-reveal-node
+E	rary-context-menu-open	rary-hit
+E	rary-context-menu-open	rary--event-xy
+E	rary-select-previous	rary-select-next
+E	rary-nudge	rary-move-node
+E	rary--zoom-at	rary-set-view
+E	rary--zoom-at	rary-animate-view
+E	rary--zoom-at	rary-view
+E	rary-zoom-in-at-mouse	rary--zoom-at
+E	rary-zoom-in-at-mouse	rary--event-xy
+E	rary-zoom-out-at-mouse	rary--zoom-at
+E	rary-zoom-out-at-mouse	rary--event-xy
+E	rary-zoom-in	rary--zoom-at
+E	rary-zoom-out	rary--zoom-at
+E	rary--pan	rary-set-view
+E	rary-pan-left	rary--pan
+E	rary-pan-right	rary--pan
+E	rary-pan-up	rary--pan
+E	rary-pan-down	rary--pan
+E	rary-reset-view	rary-animate-view
+E	rary-demo	rary-board-create
+E	rary-bench	rary-reset-view
+E	rary-bench	rary-move-node
+E	rary-bench	rary-set-view
+E	rary-bench	rary-demo
+E	rary-text--para	rary-text--inline
+E	rary-text--code	rary-text--color
+E	rary-text--convert	rary-text--para
+E	rary-text-org-to-markup	rary-text--convert
+E	rary-text-markdown-to-markup	rary-text--convert
+E	rary-text--render	rary-text--color
+E	rary-text--render	rary-format-plain
+E	rary-text-format	rary-text--render
+E	rary-text--selected	rary-selected-nodes
+E	rary-text-refresh	rary-text--schedule-watch
+E	rary-text-refresh	rary-text--refresh-node
+E	rary-text-refresh	rary-text--ref-nodes
+E	rary-text-add-ref-node	rary-text--schedule-watch
+E	rary-text-add-ref-node	rary-text--file-name
+E	rary-text-add-org-heading	rary-text-add-ref-node
+E	rary-text-add-file	rary-text-add-ref-node
+E	rary-text-send-heading-to-board	rary-text-add-ref-node
+E	rary-text-send-heading-to-board	rary-text--boards
+E	rary-text-visit-source	rary-text--subtree
+E	rary-text-visit-source	rary-text--ref-file
+E	rary-text-visit-source	rary-text--selected
+E	rary-text-detach	rary-text--schedule-watch
+E	rary-text-detach	rary-text--selected
+E	rary-text-follow	rary-text--ref-file
+E	rary-text-follow-link	rary-text-follow
+E	rary-text-follow-link	rary-text--render
+E	rary-text-follow-link	rary-text--selected
+E	rary-text-edit	rary-text--selected
+E	rary-text-edit-side	rary-text--selected
+E	rary-text-edit-side	rary-text-edit
+E	rary-text-edit-bottom	rary-text--selected
+E	rary-text-edit-bottom	rary-text-edit
+E	rary-text-edit-save	rary-text--refresh-node
+E	rary-text-edit-save	rary-text--edit-check
+E	rary-text--move	rary-text--edit-check
+E	rary-text-edit-cycle-display	rary-text--move
+E	rary-text-edit-cycle-display	rary-text--edit-check
+E	rary-text-edit-to-side	rary-text--move
+E	rary-text-edit-to-bottom	rary-text--move
+E	rary-text-edit-to-frame	rary-text--move
+E	rary-text-edit-finish	rary-text-edit-save
+E	rary-text-edit-ctrl-c-ctrl-c	rary-text-edit-finish
+E	rary-text-edit-abort	rary-text--edit-check
+E	rary-text-fit	rary-selected-nodes
+E	rary-text-fit	rary-node-fit-height
+E	rary-text-demo	rary-fit-view
+E	rary-text-demo	rary-node-fit-height
+E	rary-text-demo	rary-text-add-ref-node
+E	rary-text-demo	rary-board-create
+E	rary-file-read	rary-set-view
+E	rary-file-read	rary--sync
+E	rary-file-read	rary-clear

@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use rary_core::render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Node, NodeKind, Scene, Shape, View};
+use rary_core::render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Node, NodeKind, Scene, Shape, Theme, View};
 
 const WORDS: [&str; 24] = [
     "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
@@ -136,7 +136,176 @@ fn stats(ms: &mut [f64]) -> (f64, f64) {
     (ms[ms.len() / 2], ms[(ms.len() * 95).div_ceil(100) - 1])
 }
 
+unsafe extern "C" {
+    /// From the C library of the platform.
+    fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32;
+}
+
+/// CPU time of this thread in ms (Linux: CLOCK_THREAD_CPUTIME_ID). The other loads of the
+/// machine change it much less than the wall time.
+fn cpu_ms() -> f64 {
+    let mut t = [0i64; 2];
+    // SAFETY: T is a valid timespec (two 64-bit fields on 64-bit Linux).
+    assert_eq!(unsafe { clock_gettime(3, &mut t) }, 0);
+    t[0] as f64 * 1e3 + t[1] as f64 / 1e6
+}
+
+/// Light (modus-operandi) and dark (modus-vivendi) themes of `rary-theme` under `emacs -Q`.
+fn film_theme(dark: bool) -> Theme {
+    let font = "DejaVu Sans Mono 11.3".into();
+    match dark {
+        false => Theme { background: 0xffffff, fill: 0xf7f7f7, border: 0x7a7a7a, title: 0x000000, text: 0x262626, edge: 0x595959, selection: 0x848484, font },
+        true => Theme { background: 0x000000, fill: 0x0f0f0f, border: 0x7a7a7a, title: 0xffffff, text: 0xd9d9d9, edge: 0x989898, selection: 0x7b7b7b, font },
+    }
+}
+
+/// The board in FILE of examples/assets, written by `rary-film-bench--dump` (examples/film-bench.el).
+fn read_board(file: &str) -> (Vec<Node>, Vec<Edge>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets").join(file);
+    let text = std::fs::read_to_string(&path).expect("board file");
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let num = |i: usize| f[i].parse::<f64>().expect("number");
+        match f[0] {
+            "N" => nodes.push(Node {
+                id: f[1].into(),
+                x: num(2),
+                y: num(3),
+                w: num(4),
+                h: num(5),
+                color: (num(6) >= 0.0).then(|| num(6) as u32),
+                title: f[7].into(),
+                markup: f[8].into(),
+                kind: NodeKind::Card,
+            }),
+            _ => edges.push(Edge { id: format!("{}>{}", f[1], f[2]), from: f[1].into(), to: f[2].into(), label: String::new(), kind: EdgeKind::Arrow }),
+        }
+    }
+    (nodes, edges)
+}
+
+/// The node positions of each layout step in examples/assets/graph-trace.txt: one line for
+/// each step, X Y of each node in the order of graph-start.tsv.
+fn read_trace() -> Vec<Vec<(f64, f64)>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets/graph-trace.txt");
+    let text = std::fs::read_to_string(&path).expect("trace file");
+    text.lines()
+        .map(|l| {
+            let v: Vec<f64> = l.split(' ').map(|x| x.parse().expect("number")).collect();
+            v.chunks(2).map(|c| (c[0], c[1])).collect()
+        })
+        .collect()
+}
+
+/// A scene with NODES and EDGES. PART removes a part of the scene for the profile:
+/// "full", "no edges", "no text", "no cards" (text nodes: no fill, border and shadow), "empty".
+fn film_scene(nodes: &[Node], edges: &[Edge], part: &str, dark: bool) -> Scene {
+    let mut scene = Scene::default();
+    scene.set_theme(film_theme(dark));
+    let nodes = nodes.iter().map(|n| Node {
+        title: if part == "no text" { String::new() } else { n.title.clone() },
+        markup: if part == "no text" { String::new() } else { n.markup.clone() },
+        kind: if part == "no cards" { NodeKind::Text } else { n.kind },
+        ..n.clone()
+    });
+    if part != "empty" {
+        scene.set_nodes(nodes.collect()).expect("unique IDs");
+    }
+    if part != "no edges" && part != "empty" {
+        scene.set_edges(edges.to_vec());
+    }
+    scene
+}
+
+/// The view (as `rary--fit-target` with a margin of 60 pixels) that shows the box of NODES.
+fn fit(nodes: &[Node], w: f64, h: f64) -> View {
+    let x0 = nodes.iter().map(|n| n.x).fold(f64::INFINITY, f64::min);
+    let y0 = nodes.iter().map(|n| n.y).fold(f64::INFINITY, f64::min);
+    let x1 = nodes.iter().map(|n| n.x + n.w).fold(f64::NEG_INFINITY, f64::max);
+    let y1 = nodes.iter().map(|n| n.y + n.h).fold(f64::NEG_INFINITY, f64::max);
+    let zoom = ((w - 120.0) / (x1 - x0)).min((h - 120.0) / (y1 - y0)).clamp(0.1, 4.0);
+    View { x: (x0 + x1) / 2.0 - w / 2.0 / zoom, y: (y0 + y1) / 2.0 - h / 2.0 / zoom, zoom }
+}
+
+/// The view at I of N: from zoom 1.15 on node 40 to the fit view A and back, with the
+/// ease of `rary--ease`, the zoom in log space and the center on a line (as film-bench.el).
+fn film_view(nodes: &[Node], a: View, i: usize, n: usize, w: f64, h: f64) -> View {
+    let s = 2.0 * i as f64 / (n - 1) as f64;
+    let v = if s <= 1.0 { s } else { 2.0 - s };
+    let u = if v < 0.5 { 4.0 * v * v * v } else { 1.0 - (2.0 - 2.0 * v).powi(3) / 2.0 };
+    let c = &nodes[40];
+    let (cx0, cy0) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+    let (cx1, cy1) = (a.x + w / 2.0 / a.zoom, a.y + h / 2.0 / a.zoom);
+    let zoom = 1.15 * (a.zoom / 1.15).powf(u);
+    let (cx, cy) = (cx0 + u * (cx1 - cx0), cy0 + u * (cy1 - cy0));
+    View { x: cx - w / 2.0 / zoom, y: cy - h / 2.0 / zoom, zoom }
+}
+
+/// Profile of the film cases at 1915 x 988 (the canvas of film-bench.el): the camera move
+/// over the settled film graph, and a layout of 150 nodes and 259 edges (the node positions of
+/// each step come from graph-trace.txt). Each case in light and dark, and the same
+/// frames without a part of the scene: the differences give the cost of each part.
+/// The times are CPU times of the thread (`cpu_ms`), the fastest of three passes.
+fn film_profile() {
+    let (w, h) = (1915, 988);
+    let (wf, hf) = (w as f64, h as f64);
+    let mut px = vec![0u32; (w * h) as usize];
+    let (film, film_edges) = read_board("graph-film.tsv");
+    let (start, layout_edges) = read_board("graph-start.tsv");
+    let trace = read_trace();
+    let film_fit = fit(&film, wf, hf);
+    let layout_view = fit(&start, wf, hf);
+    let steps = trace.len();
+    println!("film cases {w}x{h}: zoom {} nodes {} edges, layout {} nodes {} edges, median CPU ms", film.len(), film_edges.len(), start.len(), layout_edges.len());
+    println!("{:<10} {:>9} {:>9} {:>9} {:>9}", "part", "zoom", "zoom dk", "layout", "layout dk");
+    // `bench film PART...` measures only these parts.
+    let only: Vec<String> = std::env::args().skip(2).collect();
+    for part in ["full", "no edges", "no text", "no cards", "empty"] {
+        if !only.is_empty() && !only.iter().any(|p| p == part) {
+            continue;
+        }
+        print!("{part:<10}");
+        for case in ["zoom", "zoom dk", "layout", "layout dk"] {
+            let dark = case.ends_with("dk");
+            let zoom = case.starts_with("zoom");
+            let mut scene = if zoom { film_scene(&film, &film_edges, part, dark) } else { film_scene(&start, &layout_edges, part, dark) };
+            let n = if zoom { FRAMES } else { steps };
+            // Three passes, and the fastest time of each frame: the other loads of the
+            // machine make some frames slower, never faster.
+            let mut best = vec![f64::INFINITY; n];
+            for _ in 0..3 {
+            let ms: Vec<f64> = (0..=n)
+                .map(|i| {
+                    let view = if zoom {
+                        film_view(&film, film_fit, i, n, wf, hf)
+                    } else {
+                        for (a, &(x, y)) in start.iter().zip(&trace[i.min(n - 1)]) {
+                            scene.move_node(&a.id, x, y);
+                        }
+                        layout_view
+                    };
+                    let t = cpu_ms();
+                    unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
+                    cpu_ms() - t
+                })
+                .skip(1)
+                .collect();
+            for (b, m) in best.iter_mut().zip(ms) {
+                *b = b.min(m);
+            }
+            }
+            print!(" {:>9.2}", stats(&mut best).0);
+        }
+        println!();
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "film") {
+        film_profile();
+        return;
+    }
     let mut scene = demo_scene();
     let mut px = vec![0u32; (W * H) as usize];
     let mut frame = |scene: &mut Scene, view: View| {

@@ -1,0 +1,409 @@
+N	rary--require-module	0	0	260	94.15625	14412542	rary--require-module	Signal a `user-error' when Emacs or the module cannot draw a board.
+N	rary-build-module	340	0	260	94.15625	14412542	rary-build-module	Build the module `rary-core' with cargo, then load it.
+N	rary--build-finished	680	0	260	94.15625	14412542	rary--build-finished	Install and load the module when the build STATUS is a success.
+N	rary--get-edge	1020	0	260	76.6171875	14412542	rary--get-edge	Return edge ID, or signal an error.
+N	rary--color-p	1360	0	260	94.15625	14412542	rary--color-p	Return non-nil when V is nil or an integer #xRRGGBB.
+N	rary--slot	1700	0	260	76.6171875	14412542	rary--slot	Return the slot name for KEY, a keyword.
+N	rary--set	2040	0	260	94.15625	14412542	rary--set	Set the slots of OBJ, a struct of TYPE, from PLIST.
+N	rary--plist	2380	0	260	94.15625	14412542	rary--plist	Return the slots of OBJ, a struct of TYPE, as a plist.
+N	rary-format-plain	2720	0	260	94.15625	14412542	rary-format-plain	Return the text of NODE as Pango markup: escape &amp;, &lt; and &gt;.
+N	rary--node-vector	3060	0	260	76.6171875	14412542	rary--node-vector	Return the module vector of NODE.
+N	rary--edge-vector	3400	0	260	76.6171875	14412542	rary--edge-vector	Return the module vector of EDGE.
+N	rary--send-image	3740	0	260	94.15625	14412542	rary--send-image	Send the image, the tint and the flip of NODE to the module.
+N	rary--sync	4080	0	260	76.6171875	14412542	rary--sync	Send the whole model to the module.
+N	rary--set-selection	4420	0	260	76.6171875	14412542	rary--set-selection	Set the selection to the ID lists NODES and EDGES.
+N	rary--fit	4760	0	260	94.15625	14412542	rary--fit	Resize the canvas to the body of WINDOW and draw when the size changed.
+N	rary--reset-undo	0	150	260	76.6171875	14412542	rary--reset-undo	Empty the undo and redo stacks.
+N	rary--end-step	340	150	260	94.15625	14412542	rary--end-step	Close the open step: push it on the undo stack and clear the redo stack.
+N	rary--grouped	680	150	260	94.15625	14412542	rary--grouped	Call FN and record all its changes as one step.  Return its value.
+N	rary--replay	1020	150	260	94.15625	14412542	rary--replay	Apply the entries of STEP.  Return the step that reverts them.
+N	rary-undo	1360	150	260	76.6171875	14412542	rary-undo	Undo the last step of changes to the board.
+N	rary-redo	1700	150	260	76.6171875	14412542	rary-redo	Redo the last step that `rary-undo' reverted.
+N	rary--rgb	2040	150	260	76.6171875	14412542	rary--rgb	Return color NAME as an integer #xRRGGBB.
+N	rary-theme	2380	150	260	94.15625	14412542	rary-theme	Return the theme vector for the module, made from the faces.
+N	rary--send-theme	2720	150	260	94.15625	14412542	rary--send-theme	Send the theme to the module and schedule a redraw.
+N	rary--theme-changed	3060	150	260	76.6171875	14412542	rary--theme-changed	Send the new theme to all boards.
+N	rary-board-create	3400	150	260	76.6171875	14412542	rary-board-create	Make a new empty board buffer and return it.
+N	rary-move-node	3740	150	260	76.6171875	14412542	rary-move-node	Move node ID to world X, Y.
+N	rary--move-z	4080	150	260	94.15625	14412542	rary--move-z	Put node ID at INDEX in the z-order and record the change.
+N	rary-raise-node	4420	150	260	76.6171875	14412542	rary-raise-node	Move node ID to the top of the z-order.
+N	rary--restore-node	4760	150	260	94.15625	14412542	rary--restore-node	Add node ID from PLIST at INDEX in the z-order.  Undo of a delete.
+N	rary-delete-node	0	300	260	76.6171875	14412542	rary-delete-node	Delete node ID and its edges.
+N	rary-update-edge	340	300	260	94.15625	14412542	rary-update-edge	Change edge ID from PLIST.  Keys: :label :kind :data.
+N	rary-delete-edge	680	300	260	59.078125	14412542	rary-delete-edge	Delete edge ID.
+N	rary--edge-between	1020	300	260	76.6171875	14412542	rary--edge-between	Return an edge from node FROM to node TO, or nil.
+N	rary-edge	1360	300	260	59.078125	14412542	rary-edge	Return edge ID, or nil.
+N	rary-edges	1700	300	260	59.078125	14412542	rary-edges	Return the list of edges.
+N	rary-node-edges	2040	300	260	76.6171875	14412542	rary-node-edges	Return the list of edges from or to node NODE-ID.
+N	rary-clear	2380	300	260	94.15625	14412542	rary-clear	Remove all nodes and edges.  Empty the undo and redo stacks.
+N	rary-set-backdrop	2720	300	260	94.15625	14412542	rary-set-backdrop	Draw the rectangles RECTS below the edges and the nodes.
+N	rary-set-hud	3060	300	260	94.15625	14412542	rary-set-hud	Show the texts ITEMS at fixed places on the canvas, above the scene.
+N	rary-selected-nodes	3400	300	260	94.15625	14412542	rary-selected-nodes	Return the list of selected node IDs, in selection order.
+N	rary--toggle	3740	300	260	111.6953125	14412542	rary--toggle	Return the list IDS without ID when ID is in it, else with ID at the end.
+N	rary--nodes-in-rect	4080	300	260	94.15625	14412542	rary--nodes-in-rect	Return the IDs of the NODES that intersect a world rectangle.
+N	rary--nearest	4420	300	260	94.15625	14412542	rary--nearest	Return the node of NODES nearest to node FROM in direction DIR, or nil.
+N	rary-view	4760	300	260	94.15625	14412542	rary-view	Return the view as (X Y ZOOM).  X, Y is the world point at the top left.
+N	rary--put-view	0	450	260	94.15625	14412542	rary--put-view	Set the view to X, Y and ZOOM, clamped to 0.1..4.0, and schedule a redraw.
+N	rary-set-view	340	450	260	94.15625	14412542	rary-set-view	Show world point X, Y at the top left, with ZOOM clamped to 0.1..4.0.
+N	rary--fit-target	680	450	260	76.6171875	14412542	rary--fit-target	Return the view (X Y ZOOM) that shows all nodes.
+N	rary-fit-view	1020	450	260	94.15625	14412542	rary-fit-view	Show all nodes with a margin of 40 pixels, with a short animation.
+N	rary-reveal-node	1360	450	260	111.6953125	14412542	rary-reveal-node	Pan the view the minimum amount to show node ID with a margin of 20 pixels.
+N	rary-hit	1700	450	260	94.15625	14412542	rary-hit	Return the top element at canvas pixel PX, PY, or nil.
+N	rary-node-fit-height	2040	450	260	94.15625	14412542	rary-node-fit-height	Set the height of node ID to the height that its text needs.
+N	rary--ease	2380	450	260	94.15625	14412542	rary--ease	Return the ease-in-out value of U for a motion from 0 to 1.
+N	rary--visible-p	2720	450	260	94.15625	14412542	rary--visible-p	Return non-nil when a window on a visible frame shows the board.
+N	rary--flow-p	3060	450	260	76.6171875	14412542	rary--flow-p	Return non-nil when the board has a flow edge.
+N	rary--clock	3400	450	260	94.15625	14412542	rary--clock	Start the animation clock when the board has something to animate.
+N	rary--tick	3740	450	260	94.15625	14412542	rary--tick	Draw one animation frame of the board in BUFFER and plan the next one.
+N	rary--animate	4080	450	260	94.15625	14412542	rary--animate	Run the animation FN in place of the running animation KEY.
+N	rary--stop	4420	450	260	94.15625	14412542	rary--stop	Stop the running animation KEY.  With FINISH, put it at its end state.
+N	rary-run-animation	4760	450	260	94.15625	14412542	rary-run-animation	Run the animation FN in place of the running animation KEY.
+N	rary-stop-animation	0	600	260	94.15625	14412542	rary-stop-animation	Stop the running animation KEY.  With FINISH, put it at its end state.
+N	rary--input	340	600	260	94.15625	14412542	rary--input	Stop the view animation and the layout.  This is in `pre-command-hook'.
+N	rary--shown	680	600	260	94.15625	14412542	rary--shown	Start the clock of the board in WINDOW when it needs it.
+N	rary-animate-view	1020	600	260	94.15625	14412542	rary-animate-view	Move the view to X, Y and ZOOM in SECONDS with an ease-in-out motion.
+N	rary-fade-node	1360	600	260	94.15625	14412542	rary-fade-node	Change the opacity of node ID from FROM to TO in SECONDS (default 0.15).
+N	rary--fade-in	1700	600	260	76.6171875	14412542	rary--fade-in	Fade in the new nodes IDS quickly.
+N	rary--layout-nodes	2040	600	260	94.15625	14412542	rary--layout-nodes	Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
+N	rary--separate	2380	600	260	94.15625	14412542	rary--separate	Push apart the overlapping boxes of a layout until no two overlap.
+N	rary-layout	2720	600	260	94.15625	14412542	rary-layout	Place the nodes with a force-directed layout and animate the motion.
+N	rary-toggle-minimap	3060	600	260	94.15625	14412542	rary-toggle-minimap	Show or hide the minimap in the bottom right corner of the board.
+N	rary--minimap-map	3400	600	260	94.15625	14412542	rary--minimap-map	Return the minimap map at canvas pixel PX, PY, or nil outside the minimap.
+N	rary--minimap-center	3740	600	260	94.15625	14412542	rary--minimap-center	Center the view on the world point that MAP shows DX, DY pixels away.
+N	rary--pointer-xy	4080	600	260	94.15625	14412542	rary--pointer-xy	Return the canvas pixel (X . Y) under the pointer, or nil.
+N	rary--hover-update	4420	600	260	94.15625	14412542	rary--hover-update	Set the hovered element to the element at canvas pixel PX, PY.
+N	rary--hover-check	4760	600	260	94.15625	14412542	rary--hover-check	Update the hovered element of the board in BUFFER from the pointer.
+N	rary--hover-echo	0	750	260	94.15625	14412542	rary--hover-echo	Update the pointer shape and the hovered element of the board in WINDOW.
+N	rary--event-xy	340	750	260	94.15625	14412542	rary--event-xy	Return the pixel position (X . Y) of EVENT in the canvas.
+N	rary--pointer-at	680	750	260	94.15625	14412542	rary--pointer-at	Return the mouse pointer shape for canvas pixel PX, PY.
+N	rary--set-pointer	1020	750	260	94.15625	14412542	rary--set-pointer	Show the mouse pointer SHAPE over the canvas of the current board.
+N	rary-mouse-down	1360	750	260	94.15625	14412542	rary-mouse-down	Handle the mouse press EVENT and the drag that follows it.
+N	rary-activate	1700	750	260	94.15625	14412542	rary-activate	Activate the element under the pointer, or the selected element.
+N	rary-new-node-default	2040	750	260	94.15625	14412542	rary-new-node-default	Add a node with the title "New node" centered on world X, Y.
+N	rary-new-node	2380	750	260	111.6953125	14412542	rary-new-node	Add a node at world X, Y with `rary-new-node-function', select it, fade it in.
+N	rary-delete-selection	2720	750	260	94.15625	14412542	rary-delete-selection	Delete the selected nodes and edges as one undo step.
+N	rary-link	3060	750	260	94.15625	14412542	rary-link	Add an edge from the first selected node to the second selected node.
+N	rary-edit-edge-label	3400	750	260	76.6171875	14412542	rary-edit-edge-label	Read a new label for the single selected edge.
+N	rary-rename	3740	750	260	76.6171875	14412542	rary-rename	Set the title of node ID to TITLE.
+N	rary--read-color	4080	750	260	94.15625	14412542	rary--read-color	Read a name of `rary-colors', "Default" or "Custom...".
+N	rary--read-custom-color	4420	750	260	94.15625	14412542	rary--read-custom-color	Read any color name and return it as an integer #xRRGGBB.
+N	rary-set-color	4760	750	260	94.15625	14412542	rary-set-color	Set the fill COLOR of the selected nodes as one undo step.
+N	rary-raise-selection	0	900	260	94.15625	14412542	rary-raise-selection	Move the selected nodes to the top of the z-order, as one undo step.
+N	rary--set-edge-kind	340	900	260	94.15625	14412542	rary--set-edge-kind	Set the KIND of the selected edges as one undo step.
+N	rary--copy-selection	680	900	260	94.15625	14412542	rary--copy-selection	Return the selected nodes and the edges between them.
+N	rary-copy	1020	900	260	94.15625	14412542	rary-copy	Copy the selected nodes and the edges between them.
+N	rary-cut	1360	900	260	94.15625	14412542	rary-cut	Copy the selected nodes with `rary-copy', then delete the selection.
+N	rary-paste	1700	900	260	94.15625	14412542	rary-paste	Add the nodes and edges of the last `rary-copy' and select the new nodes.
+N	rary-duplicate	2040	900	260	76.6171875	14412542	rary-duplicate	Copy and paste the selected nodes.
+N	rary-paste-text	2380	900	260	76.6171875	14412542	rary-paste-text	Add a node with the last killed text and select it.
+N	rary--item	2720	900	260	94.15625	14412542	rary--item	Add the item NAME at the end of the menu MAP, with KEY (a symbol).
+N	rary--color-menu	3060	900	260	94.15625	14412542	rary--color-menu	Return the Color submenu.  CURRENT is the color of the clicked node.
+N	rary-context-menu	3400	900	260	76.6171875	14412542	rary-context-menu	Return the context menu of the element HIT, a keymap.
+N	rary-context-menu-open	3740	900	260	94.15625	14412542	rary-context-menu-open	Show the context menu of the element under the pointer of EVENT.
+N	rary-select-all	4080	900	260	59.078125	14412542	rary-select-all	Select all nodes.
+N	rary--focus	4420	900	260	76.6171875	14412542	rary--focus	Select only NODE and reveal it.
+N	rary-select-next	4760	900	260	94.15625	14412542	rary-select-next	Select the node N places after the last selected node in the z-order.
+N	rary-select-previous	0	1050	260	94.15625	14412542	rary-select-previous	Select the node N places before the last selected node in the z-order.
+N	rary-select-toward	340	1050	260	94.15625	14412542	rary-select-toward	Select the nearest node in direction DIR from the single selected node.
+N	rary-nudge	680	1050	260	94.15625	14412542	rary-nudge	Move the selected nodes by 10 world units in direction DIR.
+N	rary--zoom-at	1020	1050	260	76.6171875	14412542	rary--zoom-at	Multiply the zoom by FACTOR.
+N	rary-zoom-in-at-mouse	1360	1050	260	76.6171875	14412542	rary-zoom-in-at-mouse	Zoom in around the pointer position of EVENT.
+N	rary-zoom-out-at-mouse	1700	1050	260	76.6171875	14412542	rary-zoom-out-at-mouse	Zoom out around the pointer position of EVENT.
+N	rary-zoom-in	2040	1050	260	76.6171875	14412542	rary-zoom-in	Zoom in around the center of the canvas.
+N	rary-zoom-out	2380	1050	260	76.6171875	14412542	rary-zoom-out	Zoom out around the center of the canvas.
+N	rary--pan	2720	1050	260	76.6171875	14412542	rary--pan	Move the view by DX, DY logical pixels.
+N	rary-pan-left	3060	1050	260	59.078125	14412542	rary-pan-left	Pan the view left.
+N	rary-pan-right	3400	1050	260	59.078125	14412542	rary-pan-right	Pan the view right.
+N	rary-pan-up	3740	1050	260	59.078125	14412542	rary-pan-up	Pan the view up.
+N	rary-pan-down	4080	1050	260	59.078125	14412542	rary-pan-down	Pan the view down.
+N	rary-reset-view	4420	1050	260	94.15625	14412542	rary-reset-view	Show the world origin at zoom 1, with a short animation.
+N	rary--demo-build	4760	1050	260	111.6953125	14412542	rary--demo-build	Fill the current board with the demo scene (same rules as examples/bench.rs).
+N	rary-demo	0	1200	260	76.6171875	14412542	rary-demo	Show 500 cards with edges in the buffer *rary-demo*.
+N	rary--ramp	340	1200	260	94.15625	14412542	rary--ramp	Zoom at frame I of N: smooth ramp from 0.15 to 2.0 and back.
+N	rary--bench-case	680	1200	260	94.15625	14412542	rary--bench-case	Draw 300 frames.  Call STEP with the frame index before each frame.
+N	rary-bench	1020	1200	260	94.15625	14412542	rary-bench	Measure frame times for pan, zoom and drag, 300 frames each.
+N	rary-text--face-color	1360	1200	260	94.15625	14482663	rary-text--face-color	Return the color ATTR of FACE as #rrggbb, or FALLBACK.
+N	rary-text--code-background	1700	1200	260	76.6171875	14482663	rary-text--code-background	Return the background of code.
+N	rary-text--colors	2040	1200	260	76.6171875	14482663	rary-text--colors	Return the color tags, and compute them when needed.
+N	rary-text--color	2380	1200	260	76.6171875	14482663	rary-text--color	Return the color tag KEY of `rary-text--colors'.
+N	rary-text--link	2720	1200	260	94.15625	14482663	rary-text--link	Put a link to TARGET that shows TEXT, and record its position.
+N	rary-text--inline	3060	1200	260	76.6171875	14482663	rary-text--inline	Put the line S with its inline markup.
+N	rary-text--para	3400	1200	260	76.6171875	14482663	rary-text--para	Put LINE as paragraph text.
+N	rary-text--italic	3740	1200	260	76.6171875	14482663	rary-text--italic	Put LINE as italic paragraph text.
+N	rary-text--todo-re	4080	1200	260	94.15625	14482663	rary-text--todo-re	Return the regexp of a TODO keyword at the start of a heading.
+N	rary-text--split-heading	4420	1200	260	94.15625	14482663	rary-text--split-heading	Return (TODO TITLE TAGS) of TEXT, an Org heading without its stars.
+N	rary-text--heading	4760	1200	260	111.6953125	14482663	rary-text--heading	Put a heading of LEVEL with TEXT.  Org TEXT can have a TODO keyword and tags.
+N	rary-text--h-heading	0	1350	260	94.15625	14482663	rary-text--h-heading	Handle a heading LINE: group 1 is the stars or hashes, group 2 the text.
+N	rary-text--h-title	340	1350	260	94.15625	14482663	rary-text--h-title	Handle a #+title: LINE: show its value as a level 1 heading.
+N	rary-text--code	680	1350	260	94.15625	14482663	rary-text--code	Put LINES as a code block: monospace on a background, never interpreted.
+N	rary-text--collect	1020	1350	260	94.15625	14482663	rary-text--collect	Return the index of the first line from I in LINES that does not match RE.
+N	rary-text--find	1360	1350	260	94.15625	14482663	rary-text--find	Return the index of the first line from I in LINES that matches RE, or nil.
+N	rary-text--h-block	1700	1350	260	94.15625	14482663	rary-text--h-block	Handle an Org #+begin_ LINE at I in LINES: group 1 is the block name.
+N	rary-text--h-fence	2040	1350	260	94.15625	14482663	rary-text--h-fence	Handle a Markdown fence LINE at I in LINES: group 1 is the fence.
+N	rary-text--h-fixed	2380	1350	260	94.15625	14482663	rary-text--h-fixed	Handle the Org fixed-width lines (": ") from I in LINES.
+N	rary-text--h-drawer	2720	1350	260	94.15625	14482663	rary-text--h-drawer	Handle an Org drawer start LINE at I in LINES: hide the drawer.
+N	rary-text--table-cells	3060	1350	260	94.15625	14482663	rary-text--table-cells	Return the trimmed cells of the Markdown table LINE.
+N	rary-text--h-table	3400	1350	260	76.6171875	14482663	rary-text--h-table	Handle the table lines from I in LINES.
+N	rary-text--h-rule	3740	1350	260	59.078125	14482663	rary-text--h-rule	Put a horizontal rule.
+N	rary-text--h-quote	4080	1350	260	76.6171875	14482663	rary-text--h-quote	Handle a Markdown quote LINE: group 1 is the text.
+N	rary-text--h-item	4420	1350	260	59.078125	14482663	rary-text--h-item	Handle a list item LINE.
+N	rary-text--convert	4760	1350	260	94.15625	14482663	rary-text--convert	Convert STRING in SYNTAX (`org' or `markdown') to (MARKUP . LINKS).
+E	rary-build-module	rary--build-finished
+E	rary--set	rary--slot
+E	rary--plist	rary--slot
+E	rary--node-vector	rary-format-plain
+E	rary--sync	rary--clock
+E	rary--sync	rary-edges
+E	rary--sync	rary--edge-vector
+E	rary--sync	rary--send-image
+E	rary--sync	rary--node-vector
+E	rary--grouped	rary--end-step
+E	rary-undo	rary--replay
+E	rary-redo	rary--replay
+E	rary-theme	rary--rgb
+E	rary--theme-changed	rary--send-theme
+E	rary-board-create	rary--require-module
+E	rary--move-z	rary--node-vector
+E	rary-raise-node	rary--move-z
+E	rary--restore-node	rary--move-z
+E	rary-delete-node	rary--restore-node
+E	rary-delete-node	rary--set-selection
+E	rary-delete-node	rary--plist
+E	rary-delete-node	rary-delete-edge
+E	rary-delete-node	rary-node-edges
+E	rary-update-edge	rary--clock
+E	rary-update-edge	rary--edge-vector
+E	rary-update-edge	rary--set
+E	rary-update-edge	rary--get-edge
+E	rary-delete-edge	rary--set-selection
+E	rary-delete-edge	rary--plist
+E	rary-delete-edge	rary--get-edge
+E	rary-clear	rary--sync
+E	rary-clear	rary--set-selection
+E	rary-clear	rary--reset-undo
+E	rary-clear	rary-edges
+E	rary-set-backdrop	rary--color-p
+E	rary-set-hud	rary--color-p
+E	rary-set-view	rary--put-view
+E	rary-set-view	rary--stop
+E	rary-fit-view	rary--fit-target
+E	rary-fit-view	rary-animate-view
+E	rary-reveal-node	rary-animate-view
+E	rary--clock	rary--tick
+E	rary--clock	rary--flow-p
+E	rary--clock	rary--visible-p
+E	rary--tick	rary--flow-p
+E	rary--tick	rary--stop
+E	rary--tick	rary--visible-p
+E	rary--animate	rary--clock
+E	rary--animate	rary--visible-p
+E	rary--animate	rary--stop
+E	rary-run-animation	rary--animate
+E	rary-stop-animation	rary--stop
+E	rary--input	rary--stop
+E	rary--shown	rary--clock
+E	rary-animate-view	rary--put-view
+E	rary-animate-view	rary--ease
+E	rary-animate-view	rary--animate
+E	rary-fade-node	rary--animate
+E	rary--fade-in	rary-fade-node
+E	rary-layout	rary--separate
+E	rary-layout	rary--animate
+E	rary-layout	rary-move-node
+E	rary-layout	rary-edges
+E	rary-layout	rary--layout-nodes
+E	rary-layout	rary-selected-nodes
+E	rary--minimap-center	rary-set-view
+E	rary--pointer-xy	rary--event-xy
+E	rary--hover-update	rary--hover-check
+E	rary--hover-update	rary-hit
+E	rary--hover-update	rary--minimap-map
+E	rary--hover-check	rary--hover-update
+E	rary--hover-check	rary--pointer-xy
+E	rary--hover-echo	rary--hover-update
+E	rary--hover-echo	rary--pointer-at
+E	rary--hover-echo	rary--set-pointer
+E	rary--hover-echo	rary--pointer-xy
+E	rary--pointer-at	rary--minimap-map
+E	rary--pointer-at	rary-hit
+E	rary-mouse-down	rary--edge-between
+E	rary-mouse-down	rary-hit
+E	rary-mouse-down	rary--nodes-in-rect
+E	rary-mouse-down	rary--event-xy
+E	rary-mouse-down	rary-move-node
+E	rary-mouse-down	rary--minimap-center
+E	rary-mouse-down	rary-set-view
+E	rary-mouse-down	rary-raise-node
+E	rary-mouse-down	rary--set-pointer
+E	rary-mouse-down	rary--toggle
+E	rary-mouse-down	rary--minimap-map
+E	rary-activate	rary-edit-edge-label
+E	rary-activate	rary-new-node
+E	rary-activate	rary-hit
+E	rary-activate	rary--minimap-map
+E	rary-activate	rary--event-xy
+E	rary-new-node-default	rary-move-node
+E	rary-new-node	rary--fade-in
+E	rary-delete-selection	rary-delete-node
+E	rary-delete-selection	rary-delete-edge
+E	rary-link	rary--edge-between
+E	rary-edit-edge-label	rary-update-edge
+E	rary-edit-edge-label	rary-edge
+E	rary--read-color	rary--read-custom-color
+E	rary--read-custom-color	rary--rgb
+E	rary-set-color	rary--read-color
+E	rary-raise-selection	rary-raise-node
+E	rary--set-edge-kind	rary-update-edge
+E	rary--copy-selection	rary--plist
+E	rary--copy-selection	rary-edges
+E	rary-copy	rary--copy-selection
+E	rary-cut	rary-delete-selection
+E	rary-cut	rary-copy
+E	rary-paste	rary--fade-in
+E	rary-duplicate	rary-paste
+E	rary-duplicate	rary--copy-selection
+E	rary--color-menu	rary--read-custom-color
+E	rary--color-menu	rary-set-color
+E	rary--color-menu	rary--item
+E	rary-context-menu	rary-redo
+E	rary-context-menu	rary--item
+E	rary-context-menu	rary-undo
+E	rary-context-menu	rary-toggle-minimap
+E	rary-context-menu	rary-layout
+E	rary-context-menu	rary-fit-view
+E	rary-context-menu	rary-select-all
+E	rary-context-menu	rary-paste-text
+E	rary-context-menu	rary-paste
+E	rary-context-menu	rary-new-node
+E	rary-context-menu	rary-delete-selection
+E	rary-context-menu	rary-edit-edge-label
+E	rary-context-menu	rary--set-edge-kind
+E	rary-context-menu	rary-edge
+E	rary-context-menu	rary-raise-selection
+E	rary-context-menu	rary-duplicate
+E	rary-context-menu	rary-cut
+E	rary-context-menu	rary-copy
+E	rary-context-menu	rary--color-menu
+E	rary-context-menu	rary-rename
+E	rary-context-menu-open	rary-context-menu
+E	rary-context-menu-open	rary-reveal-node
+E	rary-context-menu-open	rary-hit
+E	rary-context-menu-open	rary--event-xy
+E	rary--focus	rary-reveal-node
+E	rary-select-next	rary--focus
+E	rary-select-previous	rary-select-next
+E	rary-select-toward	rary--focus
+E	rary-select-toward	rary--nearest
+E	rary-nudge	rary-move-node
+E	rary--zoom-at	rary-set-view
+E	rary--zoom-at	rary-animate-view
+E	rary--zoom-at	rary-view
+E	rary-zoom-in-at-mouse	rary--zoom-at
+E	rary-zoom-in-at-mouse	rary--event-xy
+E	rary-zoom-out-at-mouse	rary--zoom-at
+E	rary-zoom-out-at-mouse	rary--event-xy
+E	rary-zoom-in	rary--zoom-at
+E	rary-zoom-out	rary--zoom-at
+E	rary--pan	rary-set-view
+E	rary-pan-left	rary--pan
+E	rary-pan-right	rary--pan
+E	rary-pan-up	rary--pan
+E	rary-pan-down	rary--pan
+E	rary-reset-view	rary-animate-view
+E	rary--demo-build	rary--sync
+E	rary-demo	rary--fit
+E	rary-demo	rary--demo-build
+E	rary-demo	rary-board-create
+E	rary-bench	rary-reset-view
+E	rary-bench	rary-move-node
+E	rary-bench	rary-set-view
+E	rary-bench	rary--bench-case
+E	rary-bench	rary--ramp
+E	rary-bench	rary-demo
+E	rary-text--code-background	rary-text--face-color
+E	rary-text--colors	rary-text--face-color
+E	rary-text--colors	rary-text--code-background
+E	rary-text--color	rary-text--colors
+E	rary-text--link	rary-text--color
+E	rary-text--inline	rary-text--link
+E	rary-text--para	rary-text--inline
+E	rary-text--italic	rary-text--inline
+E	rary-text--split-heading	rary-text--todo-re
+E	rary-text--heading	rary-text--color
+E	rary-text--heading	rary-text--inline
+E	rary-text--heading	rary-text--split-heading
+E	rary-text--h-heading	rary-text--heading
+E	rary-text--h-title	rary-text--heading
+E	rary-text--code	rary-text--color
+E	rary-text--h-block	rary-text--italic
+E	rary-text--h-block	rary-text--code
+E	rary-text--h-block	rary-text--find
+E	rary-text--h-fence	rary-text--code
+E	rary-text--h-fence	rary-text--find
+E	rary-text--h-fixed	rary-text--code
+E	rary-text--h-fixed	rary-text--collect
+E	rary-text--h-drawer	rary-text--para
+E	rary-text--h-table	rary-text--table-cells
+E	rary-text--h-table	rary-text--collect
+E	rary-text--h-rule	rary-text--color
+E	rary-text--h-quote	rary-text--italic
+E	rary-text--h-item	rary-text--para
+E	rary-text--convert	rary-text--para
+E	rary--require-module	rary-build-module
+E	rary-build-module	rary--node-vector
+E	rary--build-finished	rary--color-p
+E	rary--get-edge	rary--sync
+E	rary--color-p	rary--plist
+E	rary--slot	rary--reset-undo
+E	rary--set	rary--edge-vector
+E	rary--plist	rary--replay
+E	rary-format-plain	rary--set-selection
+E	rary--node-vector	rary--rgb
+E	rary--edge-vector	rary--end-step
+E	rary--send-image	rary--theme-changed
+E	rary--sync	rary-undo
+E	rary--set-selection	rary--fit
+E	rary--fit	rary-theme
+E	rary--reset-undo	rary--grouped
+E	rary--end-step	rary-board-create
+E	rary--grouped	rary-redo
+E	rary--replay	rary-raise-node
+E	rary-undo	rary--send-theme
+E	rary-redo	rary-update-edge
+E	rary--rgb	rary-move-node
+E	rary-theme	rary-edge
+E	rary--send-theme	rary--restore-node
+E	rary--theme-changed	rary-clear
+E	rary-board-create	rary-delete-edge
+E	rary-move-node	rary--move-z
+E	rary--move-z	rary-edges
+E	rary-raise-node	rary-delete-node
+E	rary--restore-node	rary-set-backdrop
+E	rary-delete-node	rary--edge-between
+E	rary-update-edge	rary--toggle
+E	rary-delete-edge	rary-node-edges
+E	rary--edge-between	rary-view
+E	rary-edge	rary-set-hud
+E	rary-edges	rary--fit-target
+E	rary-node-edges	rary--nodes-in-rect
+E	rary-clear	rary-hit
+E	rary-set-backdrop	rary--put-view
+E	rary-set-hud	rary-selected-nodes
+E	rary-selected-nodes	rary-fit-view
+E	rary--toggle	rary--nearest
+E	rary--nodes-in-rect	rary-node-fit-height
+E	rary--nearest	rary-set-view
+E	rary-view	rary--flow-p
+E	rary--put-view	rary-reveal-node
+E	rary-set-view	rary--animate
+E	rary--fit-target	rary--ease
+E	rary-fit-view	rary-stop-animation
+E	rary-reveal-node	rary--clock
+E	rary-hit	rary-animate-view
+E	rary-node-fit-height	rary--stop
+E	rary--ease	rary--visible-p
+E	rary--visible-p	rary--input
+E	rary--clock	rary-fade-node
+E	rary--tick	rary-run-animation
+E	rary--animate	rary--separate
+E	rary--stop	rary--shown
