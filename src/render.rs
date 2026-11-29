@@ -264,8 +264,9 @@ struct Slot {
     image: Option<NodeImage>,
     /// Visual effects. The default draws the node as without effects.
     fx: Fx,
-    /// Underlined body text: the characters START..END, in the index space of `text_index_at`.
-    underline: Option<(usize, usize)>,
+    /// Highlighted body text (a link under the pointer): the characters START..END, in the
+    /// index space of `text_index_at`.
+    highlight: Option<(usize, usize)>,
 }
 
 /// The visual effects of a node (see `Scene::set_node_fx`).
@@ -421,14 +422,17 @@ const IMAGE_LABEL_W: f64 = 160.0;
 const PORT_PX: f64 = 5.0;
 /// Side of the resize handle.
 const HANDLE_PX: f64 = 9.0;
+/// Opacity of the text color in the background of a highlighted link.
+const HIGHLIGHT_ALPHA: f64 = 0.14;
 /// Growth of the port radius at `Fx::grow` 1.
 const PORT_GROW: f64 = 0.4;
 /// Hover lift of a card at `Fx::lift` 1, in logical pixels.
 const LIFT_PX: f64 = 2.0;
 /// Shadow of a lifted card, drawn over the normal shadow with the opacity `Fx::lift`.
-const LIFT_SHADOW: [(f64, f64, f64); 2] = [(4.0, 6.0, 0.05), (9.0, 14.0, 0.035)];
+// The layers grow down more than up, so that the card seems to float above its place.
+const LIFT_SHADOW: [(f64, f64, f64); 5] = [(2.0, 2.0, 0.06), (4.0, 4.0, 0.05), (6.0, 7.0, 0.035), (8.0, 10.0, 0.025), (10.0, 14.0, 0.016)];
 /// Ring of a neighbor card in focus: gap and width in logical pixels, opacity at `Fx::ring` 1.
-const RING: (f64, f64, f64) = (3.0, 1.5, 0.45);
+const RING: (f64, f64, f64) = (3.0, 1.5, 0.35);
 /// Border width of the resize handle.
 const HANDLE_BORDER_PX: f64 = 2.0;
 /// Length of an arrow head.
@@ -584,16 +588,32 @@ fn line_bars(layout: &pango::Layout, x: f64, top: f64) -> Vec<[f64; 4]> {
 }
 
 /// Width available for the text of a node.
-/// Underlines the characters A..B of the text of LAYOUT (a link under the pointer).
-/// The underline has the color of the text.
-fn underline(layout: &pango::Layout, a: usize, b: usize) {
+/// Tints the background of the characters A..B of the text of LAYOUT (a link under the
+/// pointer) with HIGHLIGHT_ALPHA of their text color, or of FALLBACK without a text color.
+fn highlight(layout: &pango::Layout, a: usize, b: usize, fallback: u32) {
     let text = layout.text();
     let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i) as u32;
+    let (start, end) = (byte(a), byte(b));
     let attrs = layout.attributes().and_then(|l| l.copy()).unwrap_or_default();
-    let mut u = pango::AttrInt::new_underline(pango::Underline::Single);
-    u.set_start_index(byte(a));
-    u.set_end_index(byte(b));
-    attrs.insert(u);
+    let ink = attrs
+        .attributes()
+        .iter()
+        .filter(|at| at.type_() == pango::AttrType::Foreground && at.start_index() <= start && start < at.end_index())
+        .filter_map(|at| at.downcast_ref::<pango::AttrColor>().map(|c| c.color()))
+        .last()
+        .map(|c| (c.red(), c.green(), c.blue()))
+        .unwrap_or_else(|| {
+            let ch = |s: u32| (((fallback >> s) & 0xff) * 257) as u16;
+            (ch(16), ch(8), ch(0))
+        });
+    let mut bg = pango::AttrColor::new_background(ink.0, ink.1, ink.2);
+    let mut alpha = pango::AttrInt::new_background_alpha((HIGHLIGHT_ALPHA * 65535.0) as u16);
+    bg.set_start_index(start);
+    bg.set_end_index(end);
+    alpha.set_start_index(start);
+    alpha.set_end_index(end);
+    attrs.insert(bg);
+    attrs.insert(alpha);
     layout.set_attributes(Some(&attrs));
 }
 
@@ -1202,7 +1222,7 @@ impl Scene {
     }
 
     /// Replaces all nodes. Keeps the layouts of a node whose text and size did not change,
-    /// and the image, the effects and the underline of a node whose ID stays.
+    /// and the image, the effects and the highlight of a node whose ID stays.
     /// Returns the duplicate ID if there is one; the scene does not change then.
     pub fn set_nodes(&mut self, nodes: Vec<Node>) -> Result<(), String> {
         let mut index = HashMap::with_capacity(nodes.len());
@@ -1215,8 +1235,8 @@ impl Scene {
         self.slots = nodes
             .into_iter()
             .map(|node| match old.remove(&node.id) {
-                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, fx: s.fx, underline: s.underline },
-                None => Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), underline: None },
+                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, fx: s.fx, highlight: s.highlight },
+                None => Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), highlight: None },
             })
             .collect();
         self.index = index;
@@ -1235,7 +1255,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), underline: None });
+                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, fx: Fx::default(), highlight: None });
             }
         }
     }
@@ -1332,13 +1352,13 @@ impl Scene {
         self.focus = (dim > 0.0).then_some(Focus { dim: dim.min(1.0), nodes, edges });
     }
 
-    /// Underlines the body characters START..END of the node, or nothing for None.
+    /// Highlights the body characters START..END of the node, or nothing for None.
     /// Returns false when the ID is unknown.
-    pub fn set_underline(&mut self, id: &str, range: Option<(usize, usize)>) -> bool {
+    pub fn set_highlight(&mut self, id: &str, range: Option<(usize, usize)>) -> bool {
         let Some(&i) = self.index.get(id) else { return false };
         let s = &mut self.slots[i];
-        if s.underline != range {
-            s.underline = range;
+        if s.highlight != range {
+            s.highlight = range;
             s.text = None;
         }
         true
@@ -1519,8 +1539,8 @@ impl Scene {
             // The same layout as `text_height`. A height limit only when the body does not
             // fit: Pango can drop the last line at a limit equal to the height of the text.
             let body = body_layout(&self.pango, &self.font, n);
-            if let Some((a, b)) = self.slots[i].underline {
-                underline(&body, a, b);
+            if let Some((a, b)) = self.slots[i].highlight {
+                highlight(&body, a, b, self.theme.selection);
             }
             let room = n.h - PAD - body_top;
             if units(body.size().1) > room + 0.01 {
@@ -2142,10 +2162,16 @@ impl Scene {
                 visible.push(Visible { p, e, sel, alpha, fx, dim });
             }
         }
-        // The color of an edge: the selection mix of its effects, then the fade of the focus.
+        // The emphasis color of the `mix` effect: the selection color, or the title color when
+        // the selection color has less contrast than the edge color (an emphasis never fades).
+        let emph = match contrast(t.selection, t.background) >= contrast(t.edge, t.background) {
+            true => t.selection,
+            false => t.title,
+        };
+        // The color of an edge: the emphasis mix of its effects, then the fade of the focus.
         let color = |v: &Visible| {
             let c = if v.sel { t.selection } else { t.edge };
-            let c = if v.fx.mix > 0.0 { mix(c, t.selection, v.fx.mix) } else { c };
+            let c = if v.fx.mix > 0.0 { mix(c, emph, v.fx.mix) } else { c };
             if v.dim > 0.0 { mix(c, t.background, v.dim) } else { c }
         };
         let plain = |v: &Visible| v.alpha >= 1.0 && v.fx == EdgeFx::default();
@@ -2195,8 +2221,8 @@ impl Scene {
                     // A wider edge has a stronger pill border, in the tone of the edge.
                     let strong = ((v.fx.width - 1.0) * 2.0).clamp(0.0, 1.0);
                     border = mix(border, if v.sel { t.selection } else { t.edge }, strong);
-                    border = mix(border, t.selection, v.fx.mix);
-                    ink = mix(ink, t.selection, v.fx.mix);
+                    border = mix(border, emph, v.fx.mix);
+                    ink = mix(ink, emph, v.fx.mix);
                     border = mix(border, t.background, v.dim);
                     ink = mix(ink, t.background, v.dim);
                 }

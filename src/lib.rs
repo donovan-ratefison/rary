@@ -695,15 +695,15 @@ fn set_focus(board: i64, dim: Value<'_>, node_ids: Vector<'_>, edge_ids: Vector<
     with_board(board, |s| Ok(s.set_focus(d, n, e)))
 }
 
-/// Underline the body characters START to END of node ID, or nothing when START is nil.
+/// Highlight the body characters START to END of node ID, or nothing when START is nil.
 #[defun]
-fn set_node_underline(board: i64, id: String, start: Option<i64>, end: Option<i64>) -> Result<()> {
+fn set_node_highlight(board: i64, id: String, start: Option<i64>, end: Option<i64>) -> Result<()> {
     let range = match (start, end) {
         (Some(a), Some(b)) if 0 <= a && a <= b => Some((a as usize, b as usize)),
         (None, _) => None,
-        _ => return Err(Error::msg(format!("Bad underline range {start:?} {end:?}"))),
+        _ => return Err(Error::msg(format!("Bad highlight range {start:?} {end:?}"))),
     };
-    with_board(board, |s| if s.set_underline(&id, range) { Ok(()) } else { Err(unknown("node", &id)) })
+    with_board(board, |s| if s.set_highlight(&id, range) { Ok(()) } else { Err(unknown("node", &id)) })
 }
 
 /// Keep a copy of the pixels of CANVAS (the last frame). The next renders paint it over the

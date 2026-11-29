@@ -73,7 +73,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-node-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of node ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-edge-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of edge ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-focus BOARD DIM NODE-IDS EDGE-IDS)` | Fade the nodes and edges that are not in the vectors NODE-IDS and EDGE-IDS toward the background by DIM (0.0 to 1.0). 0.0 turns the focus off. See "Effects" below. |
-| `(rary-core-set-node-underline BOARD ID START END)` | Underline the body characters START to END (0-based, END not included, the index space of `rary-core-text-index-at`) of node ID, in the color of the text. START nil removes the underline. The node text is laid out again. |
+| `(rary-core-set-node-highlight BOARD ID START END)` | Highlight the body characters START to END (0-based, END not included, the index space of `rary-core-text-index-at`) of node ID: their background gets 14 % of their text color (the selection color when the markup gives no color). For a link under the pointer. START nil removes the highlight. The node text is laid out again. |
 | `(rary-core-crossfade-start BOARD CANVAS)` | Keep a copy of the pixels of the canvas image CANVAS: the last frame. The next renders paint the copy over the new frame with the opacity of `rary-core-set-crossfade`, 1.0 at the start. A copy of another size than the canvas does not draw. |
 | `(rary-core-set-crossfade BOARD ALPHA)` | Set the opacity of the crossfade copy, 0.0 to 1.0. 0.0 drops the copy. |
 
@@ -98,7 +98,7 @@ no group and no extra surface.
 | `"scale"` | 1.0 | 0.0 to 4.0 | Scale of the node around its center. A node with a scale other than 1.0 draws in a group, as a faded node. The hit test does not change. |
 | `"alpha"` | 1.0 | 0.0 to 1.0 | Opacity factor. It multiplies the opacity of `rary-core-set-node-opacity`. |
 | `"lift"` | 0.0 | 0.0 to 1.0 | Hover lift: the node draws 2 logical pixels higher at 1.0, with its edges. A `"card"` gets a second, larger and softer shadow with this opacity, and its border mixes 15 % toward the title color. The hit test does not change. |
-| `"ring"` | 0.0 | 0.0 to 1.0 | A thin ring (1.5 logical pixels, 3 logical pixels out of the box) in the selection color, with an opacity of 0.45 at 1.0. |
+| `"ring"` | 0.0 | 0.0 to 1.0 | A thin ring (1.5 logical pixels, 3 logical pixels out of the box) in the selection color, with an opacity of 0.35 at 1.0. |
 | `"port"` | 0.0 | 0.0 to 1.0 | Opacity of the port of a `"card"` or `"text"` node that is not selected. From 0.5, the hit test finds the port (`"port"` part), as on a selected node. |
 | `"grow"` | 0.0 | 0.0 to 1.0 | Growth of the port: the radius is 1.4 times larger at 1.0, in the draw and in the hit test. |
 | `"select"` | 1.0 | 0.0 to 1.0 | The selection look of a selected node: the opacity of the glow, of the port and of the resize handle, the border color from the normal border to the selection color, and a border width of 1 + VALUE logical pixels. |
@@ -109,13 +109,13 @@ no group and no extra surface.
 | PROP | Default | Range | Effect |
 |---|---|---|---|
 | `"width"` | 1.0 | 0.5 to 4.0 | Width factor of the stroke. The arrow head grows with its square root. Over 1.0, the label box has a border that is wider by the same factor and mixes toward the edge color (fully at 1.5). |
-| `"mix"` | 0.0 | 0.0 to 1.0 | Mix of the stroke, the head, the label border and the label text toward the selection color. |
+| `"mix"` | 0.0 | 0.0 to 1.0 | Mix of the stroke, the head, the label border and the label text toward the emphasis color: the selection color, or the title color when the selection color has less contrast with the background than the edge color. |
 | `"length"` | 1.0 | 0.0 to 1.0 | The drawn part of the curve from the source (a Bezier parameter). The arrow head is at the tip of the drawn part and fades in from 0.7 to 1.0. The label has this opacity factor. 0.0 draws nothing. |
 | `"alpha"` | 1.0 | 0.0 to 1.0 | Opacity factor. It multiplies the opacity of the edge (the smaller opacity of its two nodes). |
 
 - An error for an unknown ID, an unknown PROP or a VALUE out of its range.
   The effects do not change then.
-- `put-node` and `set-nodes` keep the effects and the underline of an ID that
+- `put-node` and `set-nodes` keep the effects and the highlight of an ID that
   stays. `remove-node` removes them. `put-edge` keeps the effects of an
   edge, `remove-edge` removes them, `set-edges` keeps the effects of an ID
   that stays.

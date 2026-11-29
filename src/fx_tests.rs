@@ -282,18 +282,19 @@ fn focus_fades_the_other_elements() {
 }
 
 #[test]
-fn underline_marks_the_link_characters() {
+fn highlight_tints_the_link_characters() {
     let n = Node { title: String::new(), markup: "<span foreground=\"#0000ff\">link</span> and text".into(), ..card("a", 20.0, 20.0, 260.0, 100.0) };
     let mut s = one(n);
     let rest = shot(&mut s);
-    assert!(s.set_underline("a", Some((0, 4))));
-    let under = shot(&mut s);
-    // Blue pixels: the blue channel well above the red one.
-    let blue = |px: &[u32]| px.iter().filter(|&&p| (p & 0xff) as i32 - ((p >> 16) & 0xff) as i32 > 60).count();
-    assert!(blue(&under) > blue(&rest) + 15, "{} {}", blue(&under), blue(&rest));
-    assert!(s.set_underline("a", None));
+    assert!(s.set_highlight("a", Some((0, 4))));
+    let lit = shot(&mut s);
+    // The background of the link takes 14 % of its blue: the tint is lighter than the text.
+    let tint = mix(Theme::default().fill, 0x0000ff, HIGHLIGHT_ALPHA);
+    let n_tint = |px: &[u32]| px.iter().filter(|&&p| near(p, tint, 3)).count();
+    assert!(n_tint(&lit) > 100 + n_tint(&rest), "{} {}", n_tint(&lit), n_tint(&rest));
+    assert!(s.set_highlight("a", None));
     assert_eq!(shot(&mut s), rest);
-    assert!(!s.set_underline("zz", None));
+    assert!(!s.set_highlight("zz", None));
 }
 
 #[test]
