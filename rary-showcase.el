@@ -24,6 +24,10 @@
 (require 'cl-lib)
 (require 'rary)
 
+(declare-function rary-core-bounds "rary-core" (board))
+(declare-function rary-core-set-node-opacity "rary-core" (board id alpha))
+(declare-function rary-core-text-height "rary-core" (board id))
+
 ;;; Call graph
 
 (defconst rary-showcase-files '("rary.el" "rary-text.el" "rary-file.el")

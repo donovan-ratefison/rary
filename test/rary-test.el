@@ -11,6 +11,8 @@
 (require 'ert)
 (require 'rary)
 
+(declare-function rary-core-hit "rary-core" (board x y tolerance))
+
 (defmacro rary-test--with-board (&rest body)
   "Run BODY in a new board buffer, then kill the buffer."
   (declare (indent 0))

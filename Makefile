@@ -42,8 +42,10 @@ live-demo: build
 install:
 	scripts/install.sh
 
-# Byte-compile with warnings as errors, look for the em dash, run the tests.
+# Run the tests, byte-compile with warnings as errors, look for the em
+# dash.  The compilation does not load the module, as after a package
+# install: a call to the module without `declare-function' warns.
 check: test
-	$(EMACS) -Q --batch -L . -L test --eval "(setq byte-compile-error-on-warn t)" \
+	$(EMACS) -Q --batch -L . -L test --eval "(setq byte-compile-error-on-warn t load-suffixes '(\".elc\" \".el\"))" \
 	  -f batch-byte-compile *.el test/*.el; status=$$?; rm -f *.elc test/*.elc; exit $$status
 	! git grep -nP '\x{2014}'

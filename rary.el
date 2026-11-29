@@ -120,6 +120,8 @@ Replace the old file in one step.  Return the new file name."
     (rename-file tmp dest t)
     dest))
 
+(declare-function lm-version "lisp-mnt" (&optional file))
+
 (defconst rary-version
   (progn (require 'lisp-mnt)
          (lm-version (expand-file-name "rary.el" rary--directory)))
