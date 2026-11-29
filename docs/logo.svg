@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="Tsihy woven mark">
+  <defs>
+    <pattern id="weave" width="28" height="28" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="28" height="28" fill="#E6C88C"/>
+      <rect x="1" y="0" width="12" height="14" fill="#5B2A6E"/>
+      <rect x="15" y="14" width="12" height="14" fill="#A8432A"/>
+      <line x1="0" y1="14" x2="28" y2="14" stroke="#2A1D14" stroke-width="1.5"/>
+    </pattern>
+    <clipPath id="disc"><circle cx="100" cy="100" r="78"/></clipPath>
+  </defs>
+  <circle cx="100" cy="100" r="92" fill="#2A1D14"/>
+  <g clip-path="url(#disc)"><rect width="200" height="200" fill="url(#weave)"/></g>
+  <circle cx="100" cy="100" r="78" fill="none" stroke="#E6C88C" stroke-width="5"/>
+</svg>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="The rary mark: a round woven mat (tsihy)" width="128">
+</p>
+
 # rary
 
 A node canvas for Emacs: boards of cards and edges that you move, link
