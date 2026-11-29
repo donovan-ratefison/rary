@@ -734,6 +734,12 @@ mod tests {
         assert!(lx < 170.0 && lx + lw > 230.0 && ly < 125.0);
         assert_eq!(s.hit(lx + 3.0, 125.0, 1.0), Some(("edge", "e".into(), "")));
         assert_eq!(EdgeKind::parse("step"), EdgeKind::Step);
+        // The drawn length of lot v1 follows the step path: half of it ends at its middle.
+        let half = p.part(0.5);
+        assert!(near(half.start(), p.start()));
+        assert!(len(sub(half.end(), m)) < 0.5, "{:?} {m:?}", half.end());
+        assert!(near(p.part(1.0).end(), p.end()));
+        check_step(&half);
     }
 
     #[test]
