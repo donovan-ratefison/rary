@@ -66,6 +66,10 @@ or run this script again with --deps."
   fi
 }
 
+# With --deps, install the packages first: a cached prefix needs their
+# shared libraries too.
+[ $deps = no ] || apt_need "${PACKAGES[@]}"
+
 emacs="$prefix/bin/emacs"
 if [ -x "$emacs" ] && [ "$("$emacs" -Q --batch --eval '(princ emacs-repository-version)' 2>/dev/null)" = "$commit" ]; then
   say "$prefix already holds Emacs $commit"
