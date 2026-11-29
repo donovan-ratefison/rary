@@ -1636,10 +1636,16 @@ Without X and Y, use the center of the view.  Return the node ID."
     (rary--fade-in (list id))
     id))
 
-(defun rary-delete-selection ()
-  "Delete the selected nodes and edges as one undo step."
-  (interactive)
+(defun rary-delete-selection (&optional confirm)
+  "Delete the selected nodes and edges as one undo step.
+With CONFIRM non-nil (always for an interactive call), ask first."
+  (interactive (list t))
   (rary--check)
+  (when (and confirm (or rary--selected-nodes rary--selected-edges)
+             (not (y-or-n-p (format "Delete %d node(s) and %d edge(s)? "
+                                    (length rary--selected-nodes)
+                                    (length rary--selected-edges)))))
+    (user-error "Nothing deleted"))
   (rary-undo-group
     (dolist (id rary--selected-edges)
       (rary-delete-edge id))

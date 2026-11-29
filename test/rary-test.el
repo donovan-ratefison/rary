@@ -284,7 +284,12 @@
     (rary-add-edge "c" "a" :id "ca")
     (let ((s0 (rary-test--state)))
       (rary-select '("a") '("bc"))
-      (rary-delete-selection)
+      ;; An interactive call asks first; "no" deletes nothing.
+      (cl-letf (((symbol-function 'y-or-n-p) #'ignore))
+        (should-error (call-interactively #'rary-delete-selection) :type 'user-error))
+      (should (equal (rary-test--state) s0))
+      (cl-letf (((symbol-function 'y-or-n-p) #'always))
+        (call-interactively #'rary-delete-selection))
       (should (equal (mapcar #'rary-node-id (rary-nodes)) '("b" "c")))
       (should (null (rary-edges)))
       (should (null (rary-selected-nodes)))

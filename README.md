@@ -97,7 +97,7 @@ On a board:
 | `n` | Add a node at the center of the view. |
 | `l` | Add an edge from the first to the second selected node. |
 | `e` | Edit the label of the selected edge. |
-| `DEL`, `<delete>` | Delete the selected nodes and edges. |
+| `DEL`, `<delete>` | Delete the selected nodes and edges, after a confirmation. |
 | `TAB`, `S-TAB` | Select the next or the previous node. |
 | `M-<arrow>` | Select the nearest node in that direction. |
 | `S-<arrow>` | Move the selected nodes by 10 units. |
@@ -151,8 +151,9 @@ In the editor of a node:
 The editor child frame has the size of the node on the screen, at
 least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
 stays in the frame of the board. Its header line has the buttons
-Save (save and close, also on an Org check box), Cancel and Move (the
-next place), then the node title. The tooltip of each button shows its
+Save (save and close, also on an Org check box), Cancel (it asks before
+it drops changed text) and Move, then the node title. The Move button
+names its next place with an icon: To right, To bottom, To float. The tooltip of each button shows its
 key. Drag the title part of the header line to move the child frame,
 drag its border to resize it. A press on the board outside a child frame editor saves
 and closes the editor, as in other canvas applications. A side window

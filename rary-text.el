@@ -1000,6 +1000,10 @@ the child frame, and a drag that starts on the button does nothing."
                 'help-echo (if key (format "%s (%s)" help (key-description key)) help)
                 'keymap map)))
 
+(defun rary-text--icon (char label)
+  "Return LABEL with the icon CHAR before it when the display can show CHAR."
+  (if (char-displayable-p char) (format "%c %s" char label) label))
+
 (defun rary-text--header (title)
   "Return the header line of an editor of the node with TITLE.
 The buttons come first: a narrow window cuts the end.  The title
@@ -1013,8 +1017,17 @@ part is the handle to move the child frame."
           (rary-text--button "Cancel" #'rary-text-edit-abort
                              "Close the editor without a save")
           "  "
-          (rary-text--button "Move" #'rary-text-edit-cycle-display
-                             "Move the editor to its next place")
+          ;; The label names the place that a click gives.
+          (pcase (rary-text--next-place)
+            ('side-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH RIGHT HALF BLACK} "To right")
+                                             #'rary-text-edit-cycle-display
+                                             "Move the editor to a side window at the right"))
+            ('bottom-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH BOTTOM HALF BLACK} "To bottom")
+                                               #'rary-text-edit-cycle-display
+                                               "Move the editor to a side window at the bottom"))
+            (_ (rary-text--button (rary-text--icon ?\N{WHITE SQUARE WITH ROUNDED CORNERS} "To float")
+                                  #'rary-text-edit-cycle-display
+                                  "Move the editor to a floating frame over the node")))
           "   Edit: " (string-replace "%" "%%" title)))
 
 (defun rary-text--editor (board id)
@@ -1062,8 +1075,9 @@ part is the handle to move the child frame."
         (rary-text--schedule-watch)))
     (with-current-buffer buf
       (rary-text-edit-mode 1)
+      ;; Computed at each display: the Move button names its next place.
       (setq header-line-format
-            (rary-text--header (or (rary-node-title node) (rary-node-id node))))
+            `(:eval (rary-text--header ,(or (rary-node-title node) (rary-node-id node)))))
       (add-hook 'kill-buffer-hook #'rary-text--delete-frame nil t))
     buf))
 
@@ -1238,6 +1252,13 @@ The value is `child-frame', `side-window', `bottom-window' or `window'."
       ('bottom 'bottom-window)
       (_ 'window))))
 
+(defun rary-text--next-place ()
+  "Return the place that `rary-text-edit-cycle-display' gives now."
+  (pcase (rary-text--place)
+    ('side-window 'bottom-window)
+    ('bottom-window 'child-frame)
+    (_ 'side-window)))
+
 (defun rary-text--move (place)
   "Show the editor in the current buffer at PLACE.
 PLACE is a value of `rary-text-edit-display'.  The editor keeps its
@@ -1265,10 +1286,7 @@ The places are: child frame, side window at the right, side window at
 the bottom, then child frame again.  See `rary-text--move'."
   (interactive)
   (rary-text--edit-check)
-  (rary-text--move (pcase (rary-text--place)
-                         ('side-window 'bottom-window)
-                         ('bottom-window 'child-frame)
-                         (_ 'side-window))))
+  (rary-text--move (rary-text--next-place)))
 
 (defun rary-text--click-outside ()
   "Save and close the child frame editors of a board that gets a mouse press.
@@ -1336,11 +1354,16 @@ saves without a close."
       (org-ctrl-c-ctrl-c)
     (rary-text-edit-finish)))
 
-(defun rary-text-edit-abort ()
+(defun rary-text-edit-abort (&optional confirm)
   "Close the editor without a save.
-Owned text: drop the changes.  A source buffer keeps its changes."
-  (interactive)
+Owned text: drop the changes.  A source buffer keeps its changes.
+With CONFIRM non-nil (always for an interactive call), ask before
+changed owned text is dropped."
+  (interactive (list t))
   (rary-text--edit-check)
+  (when (and confirm (not rary-text--edit-ref) (buffer-modified-p)
+             (not (y-or-n-p "Drop the changes of this node? ")))
+    (user-error "The editor stays open"))
   (rary-text--close))
 
 (defun rary-text-fit ()

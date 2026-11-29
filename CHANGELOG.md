@@ -45,6 +45,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Delete (key and menu) asks for a confirmation, and Cancel in the editor asks before it drops changed text. A call from Lisp does not ask.
+- The Move button of the editor names its next place with an icon: To right, To bottom, To float.
 - The editor child frame is at least 520 x 320 pixels (`rary-text-edit-min-size`) and stays in the board frame; drag its header line to move it and its border to resize it. The header line has the buttons Save, Cancel and Move (keys in their tooltips), for all editor places. A press on the board outside a child frame editor saves and closes it. `C-c C-d` (`rary-text-edit-cycle-display`) moves the same editor buffer to the right side window, to a bottom side window and back to the child frame, and the next editors of the session open there; `rary-text-edit-to-side`, `rary-text-edit-to-bottom`, `rary-text-edit-to-frame`; the new place `bottom-window` of `rary-text-edit-display`; "Edit at the bottom" in the node menu.
 - The mouse pointer shows what a press does: a hand over nodes, edges and the minimap, a left-right arrow over the resize handle, an arrow over the background, a hand during a pan.
 - New nodes (`n`, double click, Paste text as node, `rary-demo`) have the format of the new option `rary-default-format`, `org` by default, so their editor is in Org mode; `rary-add-node` still defaults to `plain`. A board loads `rary-text` when it first shows an `org` or `markdown` node.

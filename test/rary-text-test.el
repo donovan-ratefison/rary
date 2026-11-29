@@ -546,10 +546,11 @@ Other text.
              (ed (rary-text-edit "a"))
              (side (lambda () (window-parameter (get-buffer-window ed) 'window-side))))
         (with-current-buffer ed
-          (should (equal (substring-no-properties header-line-format)
-                         "  Save    Cancel    Move    Edit: a"))
-          (should (equal (get-text-property 2 'help-echo header-line-format)
-                         "Save the text and close the editor (C-c C-c)"))
+          (let ((header (rary-text-test--header ed)))
+            (should (string-match-p "\\`  Save    Cancel   .*To bottom    Edit: a\\'"
+                                    (substring-no-properties header)))
+            (should (equal (get-text-property 2 'help-echo header)
+                           "Save the text and close the editor (C-c C-c)")))
           (should (eq (key-binding (kbd "C-c C-d")) #'rary-text-edit-cycle-display))
           (goto-char (point-max))
           (undo-boundary)
@@ -602,10 +603,16 @@ Other text.
         (should-not (buffer-live-p ed))
         (should (= (length (window-list)) 1))))))
 
+;; `format-mode-line' gives "" in batch.
+(defun rary-text-test--header (buffer)
+  "Return the header line string of the editor BUFFER."
+  (with-current-buffer buffer
+    (eval (cadr header-line-format) t)))
+
 (defun rary-text-test--click (label)
   "Click the header line button LABEL of the editor in the selected window."
-  (let* ((header (buffer-local-value 'header-line-format (window-buffer)))
-         (map (get-text-property (string-search (concat " " label " ") header) 'keymap header))
+  (let* ((header (rary-text-test--header (window-buffer)))
+         (map (get-text-property (string-search (concat label " ") header) 'keymap header))
          (event (list 'mouse-1 (list (selected-window) 'header-line '(0 . 0) 0))))
     (should (eq (keymap-lookup map "<header-line> <down-mouse-1>") #'ignore))
     (should (eq (keymap-lookup map "<header-line> <drag-mouse-1>") #'ignore))
@@ -623,8 +630,10 @@ Other text.
         ;; Move: the next place.  The click selects the editor window first.
         (select-window (get-buffer-window board))
         (select-window (get-buffer-window ed))
-        (rary-text-test--click "Move")
+        ;; The button names the next place.
+        (rary-text-test--click "To bottom")
         (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'bottom))
+        (should (string-search "To float" (rary-text-test--header ed)))
         ;; Save on an Org check box saves: the button never runs the Org action.
         (with-current-buffer ed
           (goto-char (point-max))
@@ -638,7 +647,12 @@ Other text.
         (with-current-buffer ed (insert "dropped "))
         (let ((win (get-buffer-window ed)))
           (select-window win)
-          (rary-text-test--click "Cancel")
+          ;; Cancel asks before it drops changed text.
+          (cl-letf (((symbol-function 'y-or-n-p) #'ignore))
+            (should-error (rary-text-test--click "Cancel") :type 'user-error))
+          (should (buffer-live-p ed))
+          (cl-letf (((symbol-function 'y-or-n-p) #'always))
+            (rary-text-test--click "Cancel"))
           (should-not (window-live-p win)))
         (should-not (buffer-live-p ed))
         (should (equal (rary-node-text (rary-node "a")) "- [ ] box done"))))))
