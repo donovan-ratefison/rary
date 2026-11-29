@@ -14,9 +14,14 @@ pub struct Mask {
     w: i32,
     h: i32,
     stride: i32,
-    /// Pixels with a coverage: [X0 Y0 X1 Y1), empty when X0 >= X1.
-    bbox: [i32; 4],
+    /// Tiles of TILE x TILE pixels that have a coverage, row by row, and their count in x.
+    /// `paint` paints and empties only these tiles: few short edges cost little.
+    tiles: Vec<bool>,
+    tw: i32,
 }
+
+/// Side of a tile of the mask in pixels: a power of 2, larger than a stroke is wide.
+const TILE: i32 = 32;
 
 /// Largest distance in pixels from a curve to the chord of one flattened segment.
 const FLAT_PX: f64 = 0.1;
@@ -24,7 +29,8 @@ const FLAT_PX: f64 = 0.1;
 impl Mask {
     pub fn new(w: i32, h: i32) -> Mask {
         let stride = Format::A8.stride_for_width(w as u32).expect("A8 stride");
-        Mask { buf: vec![0; (stride * h) as usize], w, h, stride, bbox: [i32::MAX, i32::MAX, 0, 0] }
+        let (tw, th) = ((w + TILE - 1) / TILE, (h + TILE - 1) / TILE);
+        Mask { buf: vec![0; (stride * h) as usize], w, h, stride, tiles: vec![false; (tw * th) as usize], tw }
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -75,7 +81,6 @@ impl Mask {
         if m0 >= m1 || a.1.min(b.1) - half > n_minor as f64 || a.1.max(b.1) + half < 0.0 {
             return;
         }
-        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
         for m in m0..m1 {
             let c = a.1 + (m as f64 + 0.5 - a.0) * k;
             let n0 = ((c - half - 0.5).ceil() as i32).max(0);
@@ -89,25 +94,25 @@ impl Mask {
                     *p = (*p).max(v);
                 }
             }
-            (lo, hi) = (lo.min(n0), hi.max(n1));
+            for t in n0 / TILE..=n1 / TILE {
+                let (tx, ty) = if flip { (t, m / TILE) } else { (m / TILE, t) };
+                self.tiles[(ty * self.tw + tx) as usize] = true;
+            }
         }
-        if lo > hi {
-            return;
-        }
-        let ([x0, x1], [y0, y1]) = if flip { ([lo, hi + 1], [m0, m1]) } else { ([m0, m1], [lo, hi + 1]) };
-        let bb = &mut self.bbox;
-        *bb = [bb[0].min(x0), bb[1].min(y0), bb[2].max(x1), bb[3].max(y1)];
     }
 
     /// Paints the mask on CR with the color R G B and opacity A, then empties the mask.
+    /// Only the tiles with a coverage take part: a run of tiles in a tile row is one rectangle.
     pub fn paint(&mut self, cr: &Context, (r, g, b, a): (f64, f64, f64, f64)) -> Result<(), cairo::Error> {
-        let [x0, y0, x1, y1] = self.bbox;
-        if x0 >= x1 {
+        let runs = self.runs();
+        if runs.is_empty() {
             return Ok(());
         }
         cr.save()?;
         cr.identity_matrix();
-        cr.rectangle(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64);
+        for &[x0, y0, x1, y1] in &runs {
+            cr.rectangle(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64);
+        }
         cr.clip();
         cr.set_source_rgba(r, g, b, a);
         {
@@ -117,12 +122,35 @@ impl Mask {
             s.finish();
         }
         cr.restore()?;
-        for y in y0..y1 {
-            let row = (y * self.stride) as usize;
-            self.buf[row + x0 as usize..row + x1 as usize].fill(0);
+        for [x0, y0, x1, y1] in runs {
+            for y in y0..y1 {
+                let row = (y * self.stride) as usize;
+                self.buf[row + x0 as usize..row + x1 as usize].fill(0);
+            }
         }
-        self.bbox = [i32::MAX, i32::MAX, 0, 0];
+        self.tiles.fill(false);
         Ok(())
+    }
+
+    /// The runs of marked tiles as pixel rectangles [X0 Y0 X1 Y1), cut to the canvas.
+    fn runs(&self) -> Vec<[i32; 4]> {
+        let mut out = Vec::new();
+        for (ty, row) in self.tiles.chunks(self.tw as usize).enumerate() {
+            let y0 = ty as i32 * TILE;
+            let mut tx = 0;
+            while tx < row.len() {
+                if !row[tx] {
+                    tx += 1;
+                    continue;
+                }
+                let start = tx;
+                while tx < row.len() && row[tx] {
+                    tx += 1;
+                }
+                out.push([start as i32 * TILE, y0, (tx as i32 * TILE).min(self.w), (y0 + TILE).min(self.h)]);
+            }
+        }
+        out
     }
 }
 
@@ -143,7 +171,7 @@ mod tests {
         assert_eq!((at(20, 10), at(20, 9), at(20, 11), at(20, 8), at(20, 12)), (255, 128, 128, 0, 0));
         // Butt ends: from the pixel of A to the pixel before B.
         assert_eq!((at(4, 10), at(5, 10), at(34, 10), at(35, 10)), (0, 255, 255, 0));
-        assert_eq!(m.bbox, [5, 9, 35, 12]);
+        assert_eq!(m.runs(), vec![[0, 0, 40, 20]]);
     }
 
     #[test]
@@ -183,7 +211,7 @@ mod tests {
         cr.paint().unwrap();
         m.paint(&cr, (1.0, 0.0, 0.0, 1.0)).unwrap();
         assert!(m.buf.iter().all(|&v| v == 0));
-        assert_eq!(m.bbox[0], i32::MAX);
+        assert!(m.runs().is_empty());
         drop(cr);
         let mut img = img;
         let data = img.data().unwrap();
@@ -191,5 +219,14 @@ mod tests {
         let px = |x: usize, y: usize| u32::from_ne_bytes(data[(y * 64 + x) * 4..][..4].try_into().unwrap());
         assert!((0..64).any(|x| (0..32).any(|y| px(x, y) == 0xffff0000)));
         assert_eq!(px(63, 0), 0xffffffff);
+    }
+
+    #[test]
+    fn only_touched_tiles_are_painted() {
+        let mut m = Mask::new(200, 100);
+        // A short line in the tile (1, 1) and a long one along the tile row 2.
+        m.segment((40.0, 40.5), (50.0, 40.5), 1.0);
+        m.segment((10.0, 70.5), (150.0, 70.5), 1.0);
+        assert_eq!(m.runs(), vec![[32, 32, 64, 64], [0, 64, 160, 96]]);
     }
 }
