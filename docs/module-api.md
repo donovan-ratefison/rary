@@ -38,10 +38,12 @@ Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
 Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 
 - `LABEL`: plain string. An empty string means no label.
-- `KIND`: string. `"arrow"` (default), `"line"`, `"dashed"`, `"flow"`. An
-  unknown kind is drawn as `"arrow"`. `"flow"` is an arrow on a faint track
-  with dashes that move from the source to the target at 40 logical pixels
-  per second of the board clock (`rary-core-set-time`).
+- `KIND`: string. `"arrow"` (default), `"line"`, `"dashed"`, `"flow"`,
+  `"step"`. An unknown kind is drawn as `"arrow"`. `"flow"` is an arrow on a
+  faint track with dashes that move from the source to the target at 40
+  logical pixels per second of the board clock (`rary-core-set-time`), or
+  with a pulse (see `rary-core-set-flow-style`). `"step"` is an arrow on a
+  rounded orthogonal path (see "Drawing").
 - An edge with an unknown node ID is kept but not drawn.
 
 | Function | Effect |
@@ -69,6 +71,9 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
+| `(rary-core-set-edge-side BOARD ID SIDE)` | Set the source side of edge ID: `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides. The target gets its side that faces the anchor of the source (see "Drawing"). `put-edge` keeps the side, `set-edges` sets all edges back to nil. An unknown ID or side is an error. |
+| `(rary-core-set-link BOARD LINK)` | Set the edge in creation and its target, or remove it with nil. See "Link preview" below. |
+| `(rary-core-set-flow-style BOARD STYLE)` | `"dashes"` (default): the `"flow"` edges have moving dashes. `"pulse"`: a solid track at 0.3 opacity and short pulses (22 logical pixels, 3 wide, round ends, every 260 logical pixels) in the selection color that go from the source to the target at 130 logical pixels per second of the board clock. Another STYLE is an error. |
 | `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
 | `(rary-core-set-node-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of node ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-edge-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of edge ID to the number VALUE. See "Effects" below. |
@@ -351,7 +356,7 @@ Look (all colors come from the theme, so light and dark themes both work):
   dashed rounded box in the edge color with a "?" in the middle.
 - A selected node of kind `"card"`, `"text"` or `"frame"` has a 2 pixel
   border in the selection color, a soft glow in the selection color around
-  it, a port (disc at the middle of the right side) and a resize handle
+  it, four ports (discs at the middle of the sides) and a resize handle
   (square centered on the bottom right corner). They have a constant size in
   pixels.
 - `"caption"`: no fill, no border, no shadow, no margin. The MARKUP wraps at
@@ -368,9 +373,16 @@ Look (all colors come from the theme, so light and dark themes both work):
   `"pill"` mode, and keeps its color in the `"text"` mode.
 - An edge goes between the facing sides of its nodes, on the axis with the
   larger gap (right to left, bottom to top, and the reverse), as a Bezier
-  curve. `"arrow"`, `"dashed"` and `"flow"` have an arrow
+  curve. With a source side (`rary-core-set-edge-side`), the edge leaves
+  that side, and the target side is the opposite side when it is ahead of
+  the source anchor, else the side across that faces it. A `"step"` edge
+  goes on a path of horizontal and vertical parts: it leaves its source
+  side and goes into its target side at a right angle, with straight parts
+  of 20 world units out of the sides, a turn in the middle between facing
+  sides, and corners with a radius of 10 world units (less when a part is
+  shorter). `"arrow"`, `"dashed"`, `"flow"` and `"step"` have an arrow
   head at the target. A selected edge, and an edge of a selected node, draws
-  in the selection color. The label is at the middle of the curve, in a
+  in the selection color. The label is at the middle of the curve (t = 0.5) or of the length of a step path, in a
   rounded box on the background color. The label text is centered and wraps
   at word boundaries in at most 260 world units, on at most 4 lines. A longer
   label ends with an ellipsis. The box of a one-line label is a pill, the box
@@ -400,6 +412,7 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. For a node of kind `"caption"`, the height of its text. |
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. Always nil for a `"frame"`, an `"image"` and a `"caption"`. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
+| `(rary-core-edge-ends BOARD FROM TO SIDE)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with the source side SIDE (a side name, or nil for the facing sides). The draw uses the same anchors. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
 Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
@@ -407,9 +420,9 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings.
 | TYPE | PART | Meaning |
 |---|---|---|
 | `"node"` | `"body"` | The point is on the node. |
-| `"node"` | `"port"` | The point is on the link port of a selected node, or of a node whose port hint shows. A drag from the port makes an edge. |
+| `"node"` | `"port"` | The point is on a link port (the middle of a side) of a selected node, or of a node whose port hint shows. A drag from the port makes an edge. |
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
-| `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge. |
+| `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 
 The popover wins over all other elements. A port and a resize handle exist
@@ -421,6 +434,32 @@ before the first one), plus TOLERANCE. A node wins over an edge. The edge
 test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so
 that a click in a frame reaches the nodes and the background in it. A node
 of kind `"caption"` is never hit: the point reaches the elements below it.
+
+## Link preview
+
+`(rary-core-set-link BOARD LINK)`
+
+- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`.
+- X0, Y0: the start, a port. SIDE0: its side name (not nil).
+- X1, Y1: the end. SIDE1: the side of the target that the end goes into, or
+  nil for a free end. A free end of a curve points at X1, Y1. A free end of
+  a `"step"` path goes into the side of a point box at X1, Y1 that faces
+  the start.
+- KIND: an edge kind. The path is the path of an edge of that kind. All
+  kinds but `"line"` have an arrow head. The head gets shorter on a short
+  line, and a line shorter than half a logical pixel does not draw.
+- TARGET: a node ID or nil. VALID: non-nil when TARGET takes the edge.
+  AMOUNT: a number from 0 to 1 (clamped).
+- A valid target has a soft glow and a ring of 1.5 logical pixels, 3 logical
+  pixels outside its box, in the selection color with the opacity AMOUNT, and
+  a dot at the anchor of SIDE1 with a radius from 0.4 to 1 times the port
+  radius as AMOUNT grows. A target that is not valid has a dim: a fill in the
+  background color with the opacity 0.45 x AMOUNT, and the line is the
+  selection color mixed with the edge color by AMOUNT.
+- The line is in the selection color with round ends. It draws above the
+  nodes and the front decor, with the overlay.
+- An error for a bad vector length, a number that is not finite or a bad
+  side name.
 
 ## Layout
 
