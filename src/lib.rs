@@ -605,8 +605,9 @@ fn layout_start(board: i64, nodes: Vector<'_>, links: Vector<'_>, params: Vector
 }
 
 /// Move the free nodes of layout L in the scene of BOARD to POS and return
-/// POS as a vector [X0 Y0 X1 Y1 ...] of all nodes.
-fn layout_put<'e>(env: &'e Env, board: i64, l: &layout::Layout, pos: &[(f64, f64)]) -> Result<Vector<'e>> {
+/// POS as a vector [X0 Y0 X1 Y1 ...] of all nodes. With ROUND, the vector has
+/// the nearest integers: a step makes no float objects, so less garbage.
+fn layout_put<'e>(env: &'e Env, board: i64, l: &layout::Layout, pos: &[(f64, f64)], round: bool) -> Result<Vector<'e>> {
     with_board(board, |s| {
         for (k, &(x, y)) in pos.iter().enumerate() {
             if l.free[k] {
@@ -618,15 +619,21 @@ fn layout_put<'e>(env: &'e Env, board: i64, l: &layout::Layout, pos: &[(f64, f64
     })?;
     let v = env.make_vector(2 * pos.len(), ())?;
     for (k, &(x, y)) in pos.iter().enumerate() {
-        v.set(2 * k, x)?;
-        v.set(2 * k + 1, y)?;
+        if round {
+            v.set(2 * k, x.round_ties_even() as i64)?;
+            v.set(2 * k + 1, y.round_ties_even() as i64)?;
+        } else {
+            v.set(2 * k, x)?;
+            v.set(2 * k + 1, y)?;
+        }
     }
     Ok(v)
 }
 
 /// Run up to N steps of the layout of BOARD and move its free nodes in the
-/// scene. Return the top left corners [X0 Y0 X1 Y1 ...] of all nodes, or nil
-/// when all steps already ran.
+/// scene. Return the top left corners [X0 Y0 X1 Y1 ...] of all nodes, rounded
+/// to integers (the scene keeps the exact positions), or nil when all steps
+/// already ran.
 #[defun]
 fn layout_step<'e>(env: &'e Env, board: i64, n: i64) -> Result<Option<Vector<'e>>> {
     LAYOUTS.with(|m| {
@@ -643,7 +650,7 @@ fn layout_step<'e>(env: &'e Env, board: i64, n: i64) -> Result<Option<Vector<'e>
             return Ok(None);
         }
         let pos: Vec<_> = (0..l.ids.len()).map(|k| l.corner(k)).collect();
-        Ok(Some(layout_put(env, board, l, &pos)?))
+        Ok(Some(layout_put(env, board, l, &pos, true)?))
     })
 }
 
@@ -660,5 +667,5 @@ fn layout_stop<'e>(env: &'e Env, board: i64, end: Value<'e>) -> Result<Option<Ve
     } else {
         (0..l.ids.len()).map(|k| l.corner(k)).collect()
     };
-    Ok(Some(layout_put(env, board, &l, &pos)?))
+    Ok(Some(layout_put(env, board, &l, &pos, false)?))
 }

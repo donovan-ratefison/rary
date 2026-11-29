@@ -1528,9 +1528,12 @@ opacity TO at once."
   "Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
 All nodes except frames and captions take part.  FREE is non-nil for a node that
 moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
-  (cl-loop for n in (rary-nodes)
-           unless (memq (rary-node-kind n) '(frame caption))
-           collect (cons n (or (null node-ids) (member (rary-node-id n) node-ids)))))
+  (let ((moving (make-hash-table :test #'equal :size (length node-ids))))
+    (dolist (id node-ids)
+      (puthash id t moving))
+    (cl-loop for n in (rary-nodes)
+             unless (memq (rary-node-kind n) '(frame caption))
+             collect (cons n (or (null node-ids) (gethash (rary-node-id n) moving))))))
 
 (defun rary--separate (cx cy hw hh free gap)
   "Push apart the overlapping boxes of a layout until no two overlap.
@@ -1689,7 +1692,8 @@ board, move the nodes to their end place at once."
            ;; Show the current positions.  They are not undo steps.  This
            ;; is the work of `rary-move-node' without the undo entry and
            ;; the argument lists, which are garbage at each frame.  POS
-           ;; is the vector of the module: it has moved its scene nodes.
+           ;; is the vector of the module: it has moved its scene nodes to
+           ;; the exact places, and POS has the nearest integers.
            (dotimes (i n)
              (when-let* (((aref free i))
                          (id (aref ids i))

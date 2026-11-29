@@ -125,7 +125,8 @@ of the other pairs, OVERLAPS the count of overlapping pairs."
     (let ((pos (rary-core-layout-step rary--board 1)))
       (should (= (length pos) 4))
       ;; A fixed node stays, the free node moves right.
-      (should (equal (list (aref pos 0) (aref pos 1)) '(0.0 0.0)))
+      (should (equal (list (aref pos 0) (aref pos 1)) '(0 0)))
+      (should (integerp (aref pos 2)))
       (should (> (aref pos 2) 10.0))
       (should (equal (aref (rary-core-hit rary--board (+ (aref pos 2) 99) 25 0) 1) "b")))
     (should (rary-core-layout-step rary--board 5))

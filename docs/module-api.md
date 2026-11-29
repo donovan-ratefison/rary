@@ -362,8 +362,8 @@ each frame. A board has at most one layout.
 | Function | Effect |
 |---|---|
 | `(rary-core-layout-start BOARD NODES LINKS PARAMS)` | Start a layout and stop the layout that BOARD has. NODES is a vector of `[ID X Y W H FREE]`: the box of each node, and FREE non-nil for a node that moves. LINKS is a flat vector of node index pairs `[I0 J0 I1 J1 ...]` (indices in NODES, I different from J). PARAMS is `[GAP STEPS]`: the gap between two cards in world units (0 to 10000) and the step count (1 to 100000). Return the node count. |
-| `(rary-core-layout-step BOARD N)` | Run up to N more steps and move the free nodes in the scene. Return the top left corners `[X0 Y0 X1 Y1 ...]` (floats) of all nodes in the order of NODES, or nil when all steps already ran. An error when BOARD has no layout. |
-| `(rary-core-layout-stop BOARD END)` | Stop the layout. With END non-nil, run the remaining steps, then push apart the boxes that overlap (no two boxes of the result overlap with half the gap on each side; a fixed node does not move). Move the free nodes in the scene and return the corners as `rary-core-layout-step` does, or nil when BOARD has no layout. |
+| `(rary-core-layout-step BOARD N)` | Run up to N more steps and move the free nodes in the scene. Return the top left corners `[X0 Y0 X1 Y1 ...]` of all nodes in the order of NODES, rounded to integers (the scene has the exact positions; an integer is not a new Lisp object, so a step makes little garbage), or nil when all steps already ran. An error when BOARD has no layout. |
+| `(rary-core-layout-stop BOARD END)` | Stop the layout. With END non-nil, run the remaining steps, then push apart the boxes that overlap (no two boxes of the result overlap with half the gap on each side; a fixed node does not move). Move the free nodes in the scene and return the corners `[X0 Y0 X1 Y1 ...]` as floats, or nil when BOARD has no layout. |
 
 - The math is the math of the Elisp steps (in `rary.el`): positions and
   velocities in 1/256 world unit, repulsion with a collision push, springs
