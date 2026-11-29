@@ -30,7 +30,7 @@ jobs=$(nproc 2>/dev/null || echo 2)
 deps=no
 
 die() { echo "install-emacs-canvas: $*" >&2; exit 1; }
-say() { echo "install-emacs-canvas: $*"; }
+say() { echo "install-emacs-canvas: $*" >&2; }  # stdout is only the binary path.
 
 while [ $# -gt 0 ]; do
   case $1 in
