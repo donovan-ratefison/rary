@@ -2254,8 +2254,11 @@ impl Scene {
         // A width of N logical pixels in whole screen pixels.
         let whole = |n: f64| (n * scale).round().max(1.0) * dev;
         let t = self.theme.clone();
-        rgb(cr, t.background);
-        cr.paint()?;
+        // The strips of the grid pattern cover the whole canvas.
+        if !(self.backdrop.is_empty() && self.pattern == Pattern::Grid) {
+            rgb(cr, t.background);
+            cr.paint()?;
+        }
         if self.backdrop.is_empty() {
             self.grid(cr, width, height, view)?;
         } else {
