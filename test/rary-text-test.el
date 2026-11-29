@@ -552,7 +552,7 @@ Other text.
              (side (lambda () (window-parameter (get-buffer-window ed) 'window-side))))
         (with-current-buffer ed
           (let ((header (rary-text-test--header ed)))
-            (should (string-match-p "\\`  Save    Cancel   .*To bottom    Edit: a\\'"
+            (should (string-match-p "\\`  Save    Cancel   .*To bottom   .* Wrap    Edit: a\\'"
                                     (substring-no-properties header)))
             (should (equal (get-text-property 2 'help-echo header)
                            "Save the text and close the editor (C-c C-c)")))
@@ -722,7 +722,7 @@ Other text.
               (should (string-prefix-p "* TODO First heading" (buffer-string)))
               (should (string-search "Child text." (buffer-string)))
               (should-not (string-search "Second" (buffer-string)))
-              (should (string-match-p "  Save    Cancel   .*To bottom    Edit: First heading\\'"
+              (should (string-match-p "  Save    Cancel   .*To bottom   .* Wrap    Edit: First heading\\'"
                                       (substring-no-properties (rary-text-test--header ed)))))
             (with-current-buffer src
               (should-not (buffer-narrowed-p)))
@@ -806,6 +806,157 @@ Other text.
             (rary-text-refresh)
             (should (equal (rary-node-title (rary-node id)) (file-name-nondirectory file)))))
       (delete-file file))))
+
+;;; Major mode change and wrap
+
+(defun rary-text-test--editor-on-p (ed title)
+  "Return non-nil when ED is a working editor with TITLE in its header line."
+  (with-current-buffer ed
+    (and rary-text-edit-mode
+         (eq (key-binding (kbd "C-c C-c")) #'rary-text-edit-ctrl-c-ctrl-c)
+         (eq (key-binding (kbd "C-c C-k")) #'rary-text-edit-abort)
+         (eq (key-binding (kbd "C-c C-d")) #'rary-text-edit-cycle-display)
+         (eq (key-binding (kbd "C-c C-x w")) #'rary-text-edit-toggle-wrap)
+         (memq #'rary-text--edit-killed kill-buffer-hook)
+         (string-match-p (concat "\\`  Save    Cancel .* Wrap    Edit: " (regexp-quote title) "\\'")
+                         (substring-no-properties (rary-text-test--header ed))))))
+
+(ert-deftest rary-text-test-edit-mode-change ()
+  (let ((rary-text-edit-display 'window)
+        (rary-text-edit-wrap t)
+        (closed 0))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'plain :title "Note" :text "one")
+      (let ((board (current-buffer))
+            (ed (rary-text-edit "a"))
+            (rary-text-edit-closed-functions (list (lambda (_) (cl-incf closed)))))
+        (should (rary-text-test--editor-on-p ed "Note"))
+        (with-current-buffer ed
+          (should (derived-mode-p 'text-mode))
+          ;; The wrap state goes through each mode change.
+          (rary-text-edit-toggle-wrap)
+          (should-not visual-line-mode)
+          (org-mode)
+          (should (derived-mode-p 'org-mode))
+          (should (rary-text-test--editor-on-p ed "Note"))
+          (should-not visual-line-mode)
+          (should (eq rary-text--edit-board board))
+          (should (equal rary-text--edit-id "a"))
+          (rary-text-edit-toggle-wrap)
+          (if (fboundp 'markdown-mode) (markdown-mode) (text-mode))
+          (should (rary-text-test--editor-on-p ed "Note"))
+          (should visual-line-mode)
+          (normal-mode)
+          (should (rary-text-test--editor-on-p ed "Note"))
+          (should visual-line-mode)
+          ;; The keys and the save still work.
+          (goto-char (point-max))
+          (insert " two")
+          (funcall (key-binding (kbd "C-c C-c"))))
+        (should-not (buffer-live-p ed))
+        (should (= closed 1))
+        (should (equal (rary-node-text (rary-node "a")) "one two"))))))
+
+(ert-deftest rary-text-test-edit-wrap ()
+  (let ((rary-text-edit-display 'side-window)
+        (rary-text--edit-place nil))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text (make-string 300 ?x))
+      (rary-add-node :id "m" :format 'markdown :text "long line")
+      (switch-to-buffer (current-buffer))
+      (delete-other-windows)
+      (let* ((rary-text-edit-wrap t)
+             (ed (rary-text-edit "a"))
+             (check (lambda () (substring-no-properties
+                                (rary-text--check (buffer-local-value 'visual-line-mode ed))))))
+        ;; On by default.
+        (should (buffer-local-value 'visual-line-mode ed))
+        (should (string-search (concat (funcall check) " Wrap") (rary-text-test--header ed)))
+        (let* ((header (rary-text-test--header ed))
+               (pos (string-search " Wrap" header)))
+          (should (equal (get-text-property pos 'help-echo header)
+                         "Do not wrap long lines (C-c C-x w)"))
+          ;; A check box: no button box.
+          (should-not (get-text-property pos 'face header)))
+        ;; A click on the check box turns the wrap off and the header shows it.
+        (select-window (get-buffer-window ed))
+        (rary-text-test--click "Wrap")
+        (should-not (buffer-local-value 'visual-line-mode ed))
+        (should (member (funcall check) '("[ ]" "\N{BALLOT BOX}")))
+        (should (string-search (concat (funcall check) " Wrap") (rary-text-test--header ed)))
+        (should (string-search "Wrap long lines at the window edge"
+                               (get-text-property (string-search " Wrap" (rary-text-test--header ed))
+                                                  'help-echo (rary-text-test--header ed))))
+        ;; The key turns it on again.  The text never changes.
+        (with-current-buffer ed
+          (funcall (key-binding (kbd "C-c C-x w")))
+          (should visual-line-mode)
+          (should (equal (buffer-string) (make-string 300 ?x)))
+          (should-not (buffer-modified-p))
+          (rary-text-edit-abort)))
+      ;; Also on for a Markdown node.
+      (with-current-buffer (let ((rary-text-edit-wrap t)) (rary-text-edit "m"))
+        (should visual-line-mode)
+        (rary-text-edit-abort))
+      ;; The option off: a new editor does not wrap.
+      (let* ((rary-text-edit-wrap nil)
+             (ed (rary-text-edit "a")))
+        (with-current-buffer ed
+          (should-not visual-line-mode)
+          (should (member (rary-text--check nil) '("[ ]" "\N{BALLOT BOX}")))
+          (rary-text-edit-abort))))))
+
+(ert-deftest rary-text-test-edit-reference-mode-change ()
+  (let* ((rary-text-edit-display 'window)
+         (dir (make-temp-file "rary-text-test-" t))
+         (org (rary-text-test--org-file dir))
+         src)
+    (unwind-protect
+        (rary-text-test--with-board
+          (setq src (find-file-noselect org))
+          (rary-text-add-ref-node "org-id" (with-current-buffer src (point-min-marker))
+                                  :id "h" :title "First")
+          (let ((ed (rary-text-edit "h"))
+                (narrowed (lambda (ed)
+                            (with-current-buffer ed
+                              (and (buffer-narrowed-p)
+                                   (string-prefix-p "* TODO First heading" (buffer-string))
+                                   (not (string-search "Second" (buffer-string))))))))
+            (with-current-buffer ed
+              (dolist (mode '(text-mode org-mode normal-mode))
+                (funcall mode)
+                (should (rary-text-test--editor-on-p ed "First"))
+                (should (funcall narrowed ed))
+                (should rary-text--edit-ref)
+                (should (memq #'rary-text--source-changed after-change-functions))))
+            ;; The file changes on disk after the subtree, then a revert:
+            ;; the revert of an indirect buffer reverts its base buffer.
+            ;; Save first: the revert drops the unsaved ID of the heading.
+            (with-current-buffer src (save-buffer))
+            (with-temp-buffer
+              (insert-file-contents org)
+              (goto-char (point-max))
+              (insert "* Third\n")
+              (write-region nil nil org))
+            (with-current-buffer ed
+              (revert-buffer t t)
+              (should (rary-text-test--editor-on-p ed "First"))
+              (should (funcall narrowed ed))
+              ;; The sync still runs from the editor.
+              (goto-char (point-max))
+              (insert "Synced line.\n"))
+            (accept-process-output nil 0.8)
+            (should (string-search "Synced line." (rary-node-text (rary-node "h"))))
+            (with-current-buffer ed
+              (rary-text-edit-finish))
+            (should-not (buffer-live-p ed))
+            (should (string-search "Synced line.\n* Second" (with-temp-buffer
+                                                               (insert-file-contents org)
+                                                               (buffer-string))))))
+      (when (buffer-live-p src)
+        (with-current-buffer src (set-buffer-modified-p nil))
+        (kill-buffer src))
+      (delete-directory dir t))))
 
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

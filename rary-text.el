@@ -59,6 +59,14 @@ size, and at most the size of the parent frame."
   :type '(cons natnum natnum)
   :group 'rary)
 
+(defcustom rary-text-edit-wrap t
+  "Non-nil means that a new editor wraps long lines at the window edge.
+The wrap is `visual-line-mode': it changes the display, never the text.
+The Wrap check box in the header line of an editor, or
+\\<rary-text-edit-mode-map>\\[rary-text-edit-toggle-wrap], turns it on or off in that editor."
+  :type 'boolean
+  :group 'rary)
+
 (defvar rary-text--edit-place nil
   "Place of the next editor that the user chose in an editor, or nil.
 `rary-text-edit-cycle-display' and the commands `rary-text-edit-to-...'
@@ -988,6 +996,21 @@ For an Org entry editor, the node that the child frame is over, or nil.")
   "Function that `rary-text--click-outside' calls to close this child frame.
 A buffer that is not a node editor, for example a live node in focus,
 sets it.")
+(defvar-local rary-text--edit-title nil
+  "Title of this editor in the header line.
+Nil in a buffer that is not an editor.")
+(defvar-local rary-text--edit-wrap nil
+  "Non-nil when this editor wraps long lines.
+`rary-text--edit-keep-wrap' records it before a major mode change.")
+
+;; A major mode change (M-x org-mode, `normal-mode', a revert) kills the
+;; local variables of the buffer.  These ones stay, and
+;; `rary-text--edit-restore' turns the editor on again.
+(dolist (var '(rary-text--edit-board rary-text--edit-id rary-text--edit-ref
+               rary-text--edit-entry rary-text--edit-frame
+               rary-text--edit-close-function rary-text--edit-title
+               rary-text--edit-wrap))
+  (put var 'permanent-local t))
 
 (defvar rary-text-edit-closed-functions nil
   "Functions to call when an editor closes.
@@ -1001,11 +1024,14 @@ frame, a kill of the buffer.")
   "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
   "C-c C-k" #'rary-text-edit-abort
   "C-c C-d" #'rary-text-edit-cycle-display
+  ;; Org and Markdown use C-c C-x for their toggles; C-c C-x w is free in both.
+  "C-c C-x w" #'rary-text-edit-toggle-wrap
   "C-x C-s" #'rary-text-edit-save)
 
 (define-minor-mode rary-text-edit-mode
   "Minor mode of the editor of a rary node.
-The header line has the buttons Save, Cancel and Move.
+The header line has the buttons Save, Cancel and Move, and the Wrap
+check box.  The editor stays on after a change of the major mode.
 \\{rary-text-edit-mode-map}"
   :lighter nil)
 
@@ -1035,6 +1061,14 @@ the child frame, and a drag that starts on the button does nothing."
   "Return LABEL with the icon CHAR before it when the display can show CHAR."
   (if (char-displayable-p char) (format "%c %s" char label) label))
 
+(defun rary-text--check (on)
+  "Return a check box that is checked when ON is non-nil.
+Use the ballot box characters when the display can show them."
+  (let ((char (if on ?\N{BALLOT BOX WITH CHECK} ?\N{BALLOT BOX})))
+    (cond ((char-displayable-p char) (string char))
+          (on "[x]")
+          (t "[ ]"))))
+
 (defun rary-text--header (title)
   "Return the header line of an editor of the node with TITLE.
 The buttons come first: a narrow window cuts the end.  The title
@@ -1059,6 +1093,14 @@ part is the handle to move the child frame."
             (_ (rary-text--button (rary-text--icon ?\N{WHITE SQUARE WITH ROUNDED CORNERS} "To float")
                                   #'rary-text-edit-cycle-display
                                   "Move the editor to a floating frame over the node")))
+          "  "
+          ;; A check box, not a button: no box around it.
+          (propertize (rary-text--button (concat (rary-text--check visual-line-mode) " Wrap")
+                                         #'rary-text-edit-toggle-wrap
+                                         (if visual-line-mode
+                                             "Do not wrap long lines"
+                                           "Wrap long lines at the window edge"))
+                      'face nil)
           "   Edit: " (string-replace "%" "%%" title)))
 
 (defun rary-text--editor (board id)
@@ -1090,13 +1132,45 @@ Narrow it to START END when START is non-nil."
     buf))
 
 (defun rary-text--edit-setup (buf title)
-  "Turn on the editor mode in BUF, with TITLE in the header line.  Return BUF."
+  "Turn on the editor mode in BUF, with TITLE in the header line.  Return BUF.
+The wrap of long lines follows `rary-text-edit-wrap'."
   (with-current-buffer buf
-    (rary-text-edit-mode 1)
-    ;; Computed at each display: the Move button names its next place.
-    (setq header-line-format `(:eval (rary-text--header ,title)))
+    (setq rary-text--edit-title title
+          rary-text--edit-wrap rary-text-edit-wrap)
+    (rary-text--edit-restore)
+    (add-hook 'change-major-mode-hook #'rary-text--edit-keep-wrap nil t)
     (add-hook 'kill-buffer-hook #'rary-text--edit-killed nil t))
   buf)
+
+(defun rary-text--edit-restore ()
+  "Turn on the editor in the current buffer when it is an editor.
+This sets the minor mode, the header line and the wrap.  It is in
+`after-change-major-mode-hook': a major mode change kills them, and
+the permanent local variables of the editor tell what to set again."
+  (when rary-text--edit-title
+    (rary-text-edit-mode 1)
+    ;; Computed at each display: the Move button names its next place.
+    (setq header-line-format '(:eval (rary-text--header rary-text--edit-title)))
+    (visual-line-mode (if rary-text--edit-wrap 1 -1))))
+
+(add-hook 'after-change-major-mode-hook #'rary-text--edit-restore)
+
+(defun rary-text--edit-keep-wrap ()
+  "Record the wrap of the editor before a major mode change kills it.
+This is in `change-major-mode-hook' of the editor."
+  (setq rary-text--edit-wrap visual-line-mode))
+
+(defun rary-text-edit-toggle-wrap ()
+  "Turn the wrap of long lines in the editor on or off.
+The wrap is `visual-line-mode': it breaks the display of a long line
+at the window edge, and it never changes the text."
+  (interactive)
+  (rary-text--edit-check)
+  (visual-line-mode 'toggle))
+
+;; These functions stay in the local hooks after a major mode change.
+(dolist (fn '(rary-text--edit-keep-wrap rary-text--edit-killed rary-text--source-changed))
+  (put fn 'permanent-local-hook t))
 
 (defun rary-text--edit-buffer (node)
   "Make the editor buffer of NODE in the current board and return it."
@@ -1453,8 +1527,8 @@ the save fails, the editor stays open and a message says why."
   "Return non-nil when \\`C-c C-c' at point has an Org action.
 This is true in Org mode on a check box item, in a table, on a heading
 with tags, and on a #+BEGIN_SRC, #+CALL or #+TBLFM line.  Other \"#+\"
-lines are not in the list: there \\`C-c C-c' restarts Org mode, and
-that would turn off the editor."
+lines are not in the list: there \\`C-c C-c' only restarts Org mode,
+and a save is more useful."
   (and (derived-mode-p 'org-mode)
        (or (org-at-item-checkbox-p)
            (org-at-table-p)
