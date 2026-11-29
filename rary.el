@@ -157,6 +157,26 @@ X and Y are the world coordinates of the click.  The hook runs only
 when node ID was already the single selected node before the click,
 so the first click selects the node and the second click acts.")
 
+(defvar rary-context-menu-functions nil
+  "Functions that change the context menu of a board.
+`rary-context-menu' calls each function with MENU, HIT, X and Y and
+uses its value as the new menu.  MENU is a keymap, HIT is the element
+under the pointer as `rary-hit' returns it (nil for the background), X
+and Y are the world point of the click.  A function adds items with
+`define-key' or `define-key-after' and returns MENU.")
+
+(defvar rary-rename-functions nil
+  "Functions called with a node ID by the command `rary-rename'.
+They run before the command reads the new title.  A function signals
+a `user-error' to refuse the rename.")
+
+(defcustom rary-colors
+  '(("Blue" . #xdbeafe) ("Green" . #xdcfce7) ("Yellow" . #xfef3c7) ("Pink" . #xfce7f3)
+    ("Purple" . #xede9fe) ("Orange" . #xffedd5) ("Red" . #xfee2e2) ("Gray" . #xe5e7eb))
+  "Node fill colors for `rary-set-color' and the context menu.
+An alist (NAME . COLOR), COLOR is an integer #xRRGGBB."
+  :type '(alist :key-type string :value-type natnum))
+
 (defcustom rary-undo-limit 200
   "Maximum number of undo steps of a board."
   :type 'natnum)
@@ -948,9 +968,12 @@ See `rary-mode'.  All model changes of the drag are one undo step."
 For a mouse EVENT: on a node, run `rary-node-activate-functions' with
 its ID; on the background, add a node there with `rary-new-node'.
 Else: with exactly one selected node, run the hook with its ID; with
-one selected edge and no selected node, run `rary-edit-edge-label'."
+one selected edge and no selected node, run `rary-edit-edge-label'.
+When the hook is empty, load `rary-text' first: it gives the editor."
   (interactive (list last-nonmenu-event))
   (rary--check)
+  (unless rary-node-activate-functions
+    (require 'rary-text nil t))
   (if (mouse-event-p event)
       (let* ((xy (rary--event-xy event))
              (hit (rary-hit (car xy) (cdr xy))))
@@ -1011,6 +1034,270 @@ same direction between them.  Return the new edge ID, or nil."
     (`(,id) (rary-update-edge id :label (read-string "Edge label: "
                                                      (rary-edge-label (rary-edge id)))))
     (_ (message "Select one edge"))))
+
+(defun rary-rename (id title)
+  "Set the title of node ID to TITLE.
+Interactively, run `rary-rename-functions' with the ID of the single
+selected node, then read its title in the minibuffer."
+  (interactive
+   (let ((id (pcase (progn (rary--check) rary--selected-nodes)
+               (`(,id) id)
+               (_ (user-error "Select one node")))))
+     (run-hook-with-args 'rary-rename-functions id)
+     (list id (read-string "Title: " (rary-node-title (rary-node id))))))
+  (rary--check)
+  (rary-update-node id :title title))
+
+(defun rary--read-color ()
+  "Read a name of `rary-colors', \"Default\" or \"Custom...\".
+Return the color as an integer #xRRGGBB, or nil for \"Default\"."
+  (let ((name (completing-read "Color: " (append (mapcar #'car rary-colors)
+                                                 '("Default" "Custom..."))
+                               nil t)))
+    (pcase name
+      ((or "" "Default") nil)
+      ("Custom..." (rary--read-custom-color))
+      (_ (alist-get name rary-colors nil nil #'equal)))))
+
+(defun rary--read-custom-color ()
+  "Read any color name and return it as an integer #xRRGGBB."
+  (let ((c (read-color "Custom color: ")))
+    (unless (color-name-to-rgb c)
+      (user-error "Unknown color: %s" c))
+    (rary--rgb c)))
+
+(defun rary-set-color (color)
+  "Set the fill COLOR of the selected nodes as one undo step.
+COLOR is an integer #xRRGGBB, or nil for the color of the theme.
+Interactively, read a name of `rary-colors', \"Default\" or
+\"Custom...\" (any color name)."
+  (interactive (progn (rary--check)
+                      (unless rary--selected-nodes
+                        (user-error "Select nodes first"))
+                      (list (rary--read-color))))
+  (rary--check)
+  (rary-undo-group
+    (dolist (id rary--selected-nodes)
+      (rary-update-node id :color color))))
+
+(defun rary-raise-selection ()
+  "Move the selected nodes to the top of the z-order, as one undo step.
+The selected nodes keep their order among themselves."
+  (interactive)
+  (rary--check)
+  (rary-undo-group
+    (dolist (n (rary-nodes))
+      (when (member (rary-node-id n) rary--selected-nodes)
+        (rary-raise-node (rary-node-id n))))))
+
+(defun rary--set-edge-kind (kind)
+  "Set the KIND of the selected edges as one undo step."
+  (rary-undo-group
+    (dolist (id rary--selected-edges)
+      (rary-update-edge id :kind kind))))
+
+;;; Clipboard
+
+(defvar rary--clipboard nil
+  "The nodes and edges of the last `rary-copy', for all boards.
+A cons (NODES . EDGES).  NODES is a list of (ID . PLIST) in z-order.
+EDGES is a list of (FROM TO . PLIST).  The PLIST keys are those of
+`rary-update-node' and `rary-update-edge'.")
+
+(defvar rary--paste-count 0
+  "Number of `rary-paste' calls without a position since the last copy.")
+
+(defun rary--copy-selection ()
+  "Return the selected nodes and the edges between them.
+The value has the format of `rary--clipboard'."
+  (rary--check)
+  (unless rary--selected-nodes
+    (user-error "Select nodes first"))
+  (let ((ids rary--selected-nodes))
+    (cons (cl-loop for n in (rary-nodes)
+                   when (member (rary-node-id n) ids)
+                   collect (cons (rary-node-id n)
+                                 (copy-tree (rary--plist 'rary-node n rary--node-keys))))
+          (cl-loop for e in (rary-edges)
+                   when (and (member (rary-edge-from e) ids) (member (rary-edge-to e) ids))
+                   collect (cl-list* (rary-edge-from e) (rary-edge-to e)
+                                     (copy-tree (rary--plist 'rary-edge e rary--edge-keys)))))))
+
+(defun rary-copy ()
+  "Copy the selected nodes and the edges between them.
+The copy is for all boards.  Put the titles and the texts of the nodes
+in the kill ring too, for other buffers."
+  (interactive)
+  (setq rary--clipboard (rary--copy-selection)
+        rary--paste-count 0)
+  (kill-new (mapconcat (lambda (n)
+                         (string-join (cl-remove-if (lambda (s) (member s '(nil "")))
+                                                    (list (plist-get (cdr n) :title)
+                                                          (plist-get (cdr n) :text)))
+                                      "\n\n"))
+                       (car rary--clipboard) "\n\n"))
+  (let ((n (length (car rary--clipboard))))
+    (message "Copied %d node%s" n (if (= n 1) "" "s"))))
+
+(defun rary-cut ()
+  "Copy the selected nodes with `rary-copy', then delete the selection."
+  (interactive)
+  (rary-copy)
+  (rary-delete-selection))
+
+(defun rary-paste (&optional x y)
+  "Add the nodes and edges of the last `rary-copy' and select the new nodes.
+The new nodes and edges get new IDs.  With X and Y, put the top left
+of the group at world X, Y.  Else, put the nodes at their copied
+positions plus 24 world units for each paste since the copy.  All
+changes are one undo step.  Return the new node IDs."
+  (interactive)
+  (rary--check)
+  (unless rary--clipboard
+    (user-error "Nothing to paste: copy nodes first"))
+  (let* ((nodes (car rary--clipboard))
+         (d (and (not x) (* 24 (cl-incf rary--paste-count))))
+         (dx (or d (- x (apply #'min (mapcar (lambda (n) (plist-get (cdr n) :x)) nodes)))))
+         (dy (or d (- y (apply #'min (mapcar (lambda (n) (plist-get (cdr n) :y)) nodes)))))
+         (ids (rary-undo-group
+                ;; NEW maps each copied ID to its new ID.
+                (let ((new (mapcar (lambda (n)
+                                     (let ((p (copy-tree (cdr n))))
+                                       (plist-put p :x (+ (plist-get p :x) dx))
+                                       (plist-put p :y (+ (plist-get p :y) dy))
+                                       (cons (car n) (apply #'rary-add-node p))))
+                                   nodes)))
+                  (pcase-dolist (`(,from ,to . ,plist) (cdr rary--clipboard))
+                    (apply #'rary-add-edge (cdr (assoc from new)) (cdr (assoc to new))
+                           (copy-tree plist)))
+                  (mapcar #'cdr new)))))
+    (rary-select ids)
+    ids))
+
+(defun rary-duplicate ()
+  "Copy and paste the selected nodes.
+The clipboard of `rary-copy' and the kill ring do not change.  Return
+the new node IDs."
+  (interactive)
+  (let ((rary--clipboard (rary--copy-selection))
+        (rary--paste-count 0))
+    (rary-paste)))
+
+(defun rary-paste-text (&optional x y)
+  "Add a node with the last killed text, in format `org', and select it.
+With X and Y, put its top left at world X, Y.  Else, put it at the
+center of the view.  Return the node ID."
+  (interactive)
+  (rary--check)
+  (let* ((text (current-kill 0))
+         (c (rary-pixel-to-world (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
+         (id (rary-add-node :x (or x (- (car c) 110)) :y (or y (- (cdr c) 55))
+                            :text text :format 'org)))
+    (rary-select (list id))
+    id))
+
+;;; Context menu
+
+(defun rary--item (map key name command &optional enable plist)
+  "Add the item NAME at the end of the menu MAP, with KEY (a symbol).
+COMMAND runs when the user chooses the item.  ENABLE nil makes the
+item inactive.  PLIST has more menu item properties."
+  (define-key-after map (vector key)
+    `(menu-item ,name ,command :enable ,enable ,@plist)))
+
+(defun rary--color-menu (current)
+  "Return the Color submenu.  CURRENT is the color of the clicked node."
+  (let ((map (make-sparse-keymap)))
+    (pcase-dolist (`(,name . ,color) (append rary-colors '(("Default"))))
+      (rary--item map (intern name) name (lambda () (interactive) (rary-set-color color))
+                  t `(:button (:radio . ,(eql color current)))))
+    (rary--item map 'custom "Custom..."
+                (lambda () (interactive) (rary-set-color (rary--read-custom-color))) t)
+    map))
+
+(defun rary-context-menu (hit x y)
+  "Return the context menu of the element HIT, a keymap.
+HIT is a value of `rary-hit': (node ID PART), (edge ID), or nil for the
+background.  X and Y are the world point of the click.  The node and
+edge items act on the selection.  Then each function of
+`rary-context-menu-functions' can change the menu.  This function does
+not change the board."
+  (rary--check)
+  (let ((map (make-sparse-keymap))
+        (one-node (= (length rary--selected-nodes) 1)))
+    (pcase hit
+      (`(node ,id . ,_)
+       (rary--item map 'rename "Rename..." #'rary-rename one-node)
+       (define-key-after map [color]
+         `(menu-item "Color" ,(rary--color-menu (rary-node-color (rary-node id)))))
+       (rary--item map 'sep-edit "--" nil)
+       (rary--item map 'copy "Copy" #'rary-copy t)
+       (rary--item map 'cut "Cut" #'rary-cut t)
+       (rary--item map 'duplicate "Duplicate" #'rary-duplicate t)
+       (rary--item map 'delete "Delete" #'rary-delete-selection t)
+       (rary--item map 'sep-order "--" nil)
+       (rary--item map 'raise "Bring to front" #'rary-raise-selection t))
+      (`(edge ,id)
+       (let ((kinds (make-sparse-keymap))
+             (current (rary-edge-kind (rary-edge id))))
+         (dolist (kind '(arrow line dashed))
+           (rary--item kinds kind (capitalize (symbol-name kind))
+                       (lambda () (interactive) (rary--set-edge-kind kind))
+                       t `(:button (:radio . ,(eq kind current)))))
+         (rary--item map 'edit-label "Edit label..." #'rary-edit-edge-label
+                     (= (length rary--selected-edges) 1))
+         (define-key-after map [kind] `(menu-item "Kind" ,kinds))
+         (rary--item map 'delete "Delete" #'rary-delete-selection t)))
+      (_
+       (rary--item map 'new-node "New node here" (lambda () (interactive) (rary-new-node x y)) t)
+       (rary--item map 'paste "Paste here" (lambda () (interactive) (rary-paste x y))
+                   (and rary--clipboard t))
+       (rary--item map 'paste-text "Paste text as node"
+                   (lambda () (interactive) (rary-paste-text x y))
+                   (and (ignore-errors (current-kill 0 t)) t))
+       (rary--item map 'sep-view "--" nil)
+       (rary--item map 'select-all "Select all" #'rary-select-all (and rary--order t))
+       (rary--item map 'fit-view "Fit view" #'rary-fit-view t)
+       (rary--item map 'undo "Undo" #'rary-undo (and rary--undo t))
+       (rary--item map 'redo "Redo" #'rary-redo (and rary--redo t))))
+    (run-hook-wrapped 'rary-context-menu-functions
+                      (lambda (fn) (setq map (funcall fn map hit x y)) nil))
+    map))
+
+(defun rary-context-menu-open (&optional event)
+  "Show the context menu of the element under the pointer of EVENT.
+A node or an edge that is not selected becomes the only selected
+element.  A click on a selected node keeps the selection: the items act
+on all selected nodes.  Without a mouse EVENT, show the menu of the
+selected node (or edge) at its position, or the background menu at the
+center of the view.  See `rary-context-menu'."
+  (interactive (list last-nonmenu-event))
+  (rary--check)
+  (let (hit xy)
+    (if (mouse-event-p event)
+        (progn
+          (setq xy (rary--event-xy event)
+                hit (rary-hit (car xy) (cdr xy)))
+          (pcase hit
+            (`(node ,id . ,_) (unless (member id rary--selected-nodes) (rary-select (list id))))
+            (`(edge ,id) (unless (member id rary--selected-edges) (rary-select nil (list id))))))
+      (let ((s (* rary--zoom rary--scale))
+            (id (car rary--selected-nodes)))
+        (setq xy (cons (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
+        (cond (id (setq hit (list 'node id 'body))
+                  (rary-reveal-node id)
+                  (let ((n (rary-node id)))
+                    (setq xy (cons (* s (- (+ (rary-node-x n) 16) rary--view-x))
+                                   (* s (- (+ (rary-node-y n) 16) rary--view-y))))))
+              (rary--selected-edges (setq hit (list 'edge (car rary--selected-edges)))))))
+    (rary-redraw)
+    (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+      (popup-menu (rary-context-menu hit (car w) (cdr w))
+                  (if (mouse-event-p event)
+                      event
+                    ;; A menu position is in logical pixels in the window.
+                    (list (list (round (/ (car xy) rary--scale)) (round (/ (cdr xy) rary--scale)))
+                          (selected-window)))))))
 
 (defun rary-select-all ()
   "Select all nodes."
@@ -1122,6 +1409,11 @@ The world point at pixel PX, PY stays at that pixel."
   "S-<down-mouse-1>" #'rary-mouse-down
   "<down-mouse-2>" #'rary-mouse-down
   "<double-mouse-1>" #'rary-activate
+  "<down-mouse-3>" #'rary-context-menu-open
+  ;; The menu reads the release.  A late release must not run the global command.
+  "<mouse-3>" #'ignore
+  "<menu>" #'rary-context-menu-open
+  "S-<f10>" #'rary-context-menu-open
   "RET" #'rary-activate
   "<wheel-up>" #'rary-zoom-in-at-mouse
   "<wheel-down>" #'rary-zoom-out-at-mouse
@@ -1153,6 +1445,12 @@ The world point at pixel PX, PY stays at that pixel."
   "C-?" #'rary-redo
   "C-M-_" #'rary-redo
   "<remap> <undo-redo>" #'rary-redo
+  "<remap> <kill-ring-save>" #'rary-copy
+  "<remap> <kill-region>" #'rary-cut
+  "<remap> <yank>" #'rary-paste
+  "c" #'rary-set-color
+  "d" #'rary-duplicate
+  "r" #'rary-rename
   "n" #'rary-new-node
   "l" #'rary-link
   "e" #'rary-edit-edge-label
@@ -1184,7 +1482,17 @@ Mouse:
   Shift+drag the background to select the nodes in a frame.
 - Double click a node to activate it, or the background to add a node.
 - Click a selected node again to run `rary-node-click-functions'.
+- The right button opens the context menu of the node, the edge or the
+  background under the pointer (`rary-context-menu').  On a node that
+  is not selected, it selects only that node first.  The menu key and
+  S-<f10> open the menu of the selection.
 - The wheel zooms at the pointer.
+
+Keys:
+- \\[rary-copy], \\[rary-cut] and \\[rary-paste] copy, cut and paste nodes, also between two
+  boards.  \\[rary-duplicate] duplicates the selected nodes.
+- \\[rary-set-color] sets the color of the selected nodes.  \\[rary-rename] renames the
+  selected node.
 
 \\{rary-mode-map}"
   (rary--require-module)
@@ -1221,9 +1529,6 @@ Mouse:
    "vector" "window" "point"]
   "Words for the demo cards.")
 
-(defconst rary--colors [#xdbeafe #xdcfce7 #xfef3c7 #xfce7f3 #xede9fe #xffedd5]
-  "Fill colors of the demo cards.")
-
 ;; Middle of the demo grid: nodes cover x 0..6460, y 0..2960.
 (defconst rary--center-x 3230.0 "World x of the middle of the demo grid.")
 (defconst rary--center-y 1480.0 "World y of the middle of the demo grid.")
@@ -1241,7 +1546,8 @@ Mouse:
                                             (% (+ (* n 13) (* i 7)) (length rary--words))))
                                     (number-sequence 0 (+ 14 (% (* n 7) 26)))
                                     " ")
-                   :color (aref rary--colors (% n 6)))))
+                   ;; The first 6 colors of `rary-colors', as in examples/bench.rs.
+                   :color (cdr (nth (% n 6) rary-colors)))))
     (dotimes (n 499)
       (rary-add-edge (aref ids n) (aref ids (1+ n))))
     (dotimes (n 475)

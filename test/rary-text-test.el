@@ -377,5 +377,90 @@ Other text.
         (kill-buffer src))
       (delete-directory dir t))))
 
+(defun rary-text-test--keys (menu)
+  "Return the item keys of MENU in order."
+  (mapcar #'car (cl-remove-if-not #'consp (cdr menu))))
+
+(ert-deftest rary-text-test-context-menu ()
+  (let* ((dir (make-temp-file "rary-text-test-" t))
+         (md (expand-file-name "page.md" dir))
+         (rary--clipboard nil))
+    (unwind-protect
+        (rary-text-test--with-board
+          (write-region "# Page" nil md)
+          (rary-add-node :id "a" :format 'org :text "text")
+          (rary-text-add-ref-node "file" md :id "f" :x 0 :y 300)
+          (rary-select '("a"))
+          (let ((keys (rary-text-test--keys (rary-context-menu '(node "a" body) 0 0))))
+            (should (equal (seq-take keys 3) '(rary-text-edit rary-text-edit-side rename)))
+            (should (equal (last keys 2) '(raise rary-text-fit)))
+            (should-not (memq 'rary-text-visit-source keys)))
+          (rary-select '("f"))
+          (should (equal (last (rary-text-test--keys (rary-context-menu '(node "f" body) 0 300)) 4)
+                         '(raise rary-text-fit rary-text-visit-source rary-text-detach)))
+          ;; Two selected nodes: no editor item is active.
+          (rary-select '("a" "f"))
+          (should-not (plist-get (nthcdr 3 (cdr (assq 'rary-text-edit
+                                                      (rary-context-menu '(node "a" body) 0 0))))
+                                 :enable))
+          (should (equal (seq-take (rary-text-test--keys (rary-context-menu nil 0 0)) 5)
+                         '(new-node paste paste-text rary-text-add-org-heading
+                                    rary-text-add-file)))
+          ;; The title of a node with a source comes from the source.
+          (rary-select '("f"))
+          (should-error (call-interactively #'rary-rename) :type 'user-error))
+      (delete-directory dir t))))
+
+(ert-deftest rary-text-test-edit-side-window ()
+  (let ((rary-text-edit-display 'child-frame))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'org :text "one")
+      (rary-add-node :id "b" :format 'org :text "two")
+      (switch-to-buffer (current-buffer))
+      (rary-select '("a"))
+      (let* ((board (current-buffer))
+             (ed (rary-text-edit-side))
+             (win (get-buffer-window ed)))
+        (should (eq (window-parameter win 'window-side) 'right))
+        (should (eq (selected-window) win))
+        ;; The next node uses the same side window.
+        (with-current-buffer board
+          (let ((ed2 (rary-text-edit "b" 'side-window)))
+            (should (eq (window-buffer win) ed2))
+            (with-current-buffer ed2
+              (goto-char (point-max))
+              (insert " more")
+              (rary-text-edit-finish))))
+        (should-not (window-live-p win))
+        (with-current-buffer board
+          (should (equal (rary-node-text (rary-node "b")) "two more")))
+        (kill-buffer ed)))))
+
+(ert-deftest rary-text-test-paste-reference ()
+  (let* ((dir (make-temp-file "rary-text-test-" t))
+         (md (expand-file-name "live.md" dir))
+         (rary--clipboard nil)
+         (interprogram-cut-function nil)
+         src)
+    (unwind-protect
+        (rary-text-test--with-board
+          (write-region "one" nil md)
+          (setq src (find-file-noselect md))
+          (rary-text-add-ref-node "file" md :id "f" :x 0 :y 0)
+          (rary-select '("f"))
+          (let ((copy (car (rary-duplicate))))
+            (should (equal (rary-node-data (rary-node copy)) (rary-node-data (rary-node "f"))))
+            (rary-text--watch)
+            (with-current-buffer src
+              (goto-char (point-max))
+              (insert " two"))
+            (accept-process-output nil 0.8)
+            (should (equal (rary-node-text (rary-node "f")) "one two"))
+            (should (equal (rary-node-text (rary-node copy)) "one two"))))
+      (when (buffer-live-p src)
+        (with-current-buffer src (set-buffer-modified-p nil))
+        (kill-buffer src))
+      (delete-directory dir t))))
+
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

@@ -20,4 +20,9 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Board files (`rary-file`): `.rary` JSON files with one node or edge on each line.
 - `find-file`, `save-buffer`, `write-file` and `revert-buffer` work on board files; saves are atomic.
 - `rary-build-module` builds and loads the module; rary loads without the module.
+- Context menu on the right click, the menu key and `S-<f10>`, for nodes, edges and the background; client packages add items with `rary-context-menu-functions`.
+- Copy, cut, paste and duplicate of nodes with their edges, also between two boards; the copy puts the text in the kill ring; paste of the last kill as an Org node.
+- Node colors from the option `rary-colors` (`c`), rename (`r`), bring to front.
+- A double click or `RET` on a node loads `rary-text` when no function opens an editor, so `make demo` can edit the nodes.
+- The node editor in a side window (`o`, or `rary-text-edit-display` set to `side-window`).
 - Demos (`rary-demo`, `rary-text-demo`) and benchmarks.

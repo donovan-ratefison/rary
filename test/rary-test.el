@@ -377,5 +377,231 @@
     (should (equal (list (rary-node-x (rary-node "a")) (rary-node-y (rary-node "a")))
                    '(990 510)))))
 
+(defun rary-test--item (menu key)
+  "Return the menu item KEY of MENU: (menu-item NAME COMMAND . PROPS)."
+  (cdr (assq key (cdr menu))))
+
+(defun rary-test--keys (menu)
+  "Return the item keys of MENU in order."
+  (mapcar #'car (cl-remove-if-not #'consp (cdr menu))))
+
+(defun rary-test--enabled (menu key)
+  "Return the :enable value of the item KEY of MENU."
+  (plist-get (nthcdr 3 (rary-test--item menu key)) :enable))
+
+(defmacro rary-test--clean (&rest body)
+  "Run BODY with an empty clipboard and kill ring, and no menu hook."
+  (declare (indent 0))
+  `(let ((rary--clipboard nil) (rary--paste-count 0) (kill-ring nil) (kill-ring-yank-pointer nil)
+         (interprogram-cut-function nil) (interprogram-paste-function nil)
+         (rary-context-menu-functions nil))
+     ,@body))
+
+(ert-deftest rary-test-context-menu ()
+  (rary-test--clean
+    (rary-test--with-board
+      (rary-add-node :id "a" :color #xdcfce7)
+      (rary-add-node :id "b")
+      (rary-add-edge "a" "b" :id "ab" :kind 'line)
+      ;; Node menu: Rename needs one selected node.
+      (rary-select '("a" "b"))
+      (let ((m (rary-context-menu '(node "a" body) 0 0)))
+        (should (equal (rary-test--keys m)
+                       '(rename color sep-edit copy cut duplicate delete sep-order raise)))
+        (should-not (rary-test--enabled m 'rename))
+        (dolist (k '(copy cut duplicate delete raise))
+          (should (rary-test--enabled m k)))
+        (let ((colors (nth 2 (rary-test--item m 'color))))
+          (should (equal (rary-test--keys colors)
+                         (append (mapcar (lambda (c) (intern (car c))) rary-colors)
+                                 '(Default custom))))
+          (should (equal (plist-get (nthcdr 3 (rary-test--item colors 'Green)) :button)
+                         '(:radio . t)))
+          (should (equal (plist-get (nthcdr 3 (rary-test--item colors 'Blue)) :button)
+                         '(:radio))))
+        ;; The Gray item sets the color of all selected nodes.
+        (funcall (nth 2 (rary-test--item (nth 2 (rary-test--item m 'color)) 'Gray)))
+        (should (equal (mapcar #'rary-node-color (rary-nodes)) '(#xe5e7eb #xe5e7eb))))
+      (rary-select '("a"))
+      (should (rary-test--enabled (rary-context-menu '(node "a" body) 0 0) 'rename))
+      ;; Edge menu.
+      (rary-select nil '("ab"))
+      (let* ((m (rary-context-menu '(edge "ab") 0 0))
+             (kinds (nth 2 (rary-test--item m 'kind))))
+        (should (equal (rary-test--keys m) '(edit-label kind delete)))
+        (should (rary-test--enabled m 'edit-label))
+        (should (equal (rary-test--keys kinds) '(arrow line dashed)))
+        (should (equal (plist-get (nthcdr 3 (rary-test--item kinds 'line)) :button) '(:radio . t)))
+        (funcall (nth 2 (rary-test--item kinds 'dashed)))
+        (should (eq (rary-edge-kind (rary-edge "ab")) 'dashed)))
+      ;; Background menu: no clipboard, no kill, no redo.
+      (let ((m (rary-context-menu nil 10 20)))
+        (should (equal (rary-test--keys m)
+                       '(new-node paste paste-text sep-view select-all fit-view undo redo)))
+        (should-not (rary-test--enabled m 'paste))
+        (should-not (rary-test--enabled m 'paste-text))
+        (should (rary-test--enabled m 'undo))
+        (should-not (rary-test--enabled m 'redo))
+        ;; New node here: centered on the point.
+        (funcall (nth 2 (rary-test--item m 'new-node)))
+        (should (= (rary-node-x (rary-node (car (rary-selected-nodes)))) -100)))
+      (rary-select '("a"))
+      (rary-copy)
+      (rary-undo)
+      (let ((m (rary-context-menu nil 10 20)))
+        (should (rary-test--enabled m 'paste))
+        (should (rary-test--enabled m 'paste-text))
+        (should (rary-test--enabled m 'redo))))))
+
+(ert-deftest rary-test-context-menu-hook ()
+  (rary-test--clean
+    (rary-test--with-board
+      (let* (args
+             (rary-context-menu-functions
+              (list (lambda (menu &rest rest)
+                      (setq args rest)
+                      (define-key-after menu [mine] '(menu-item "Mine" ignore))
+                      menu))))
+        (should (eq (car (last (rary-test--keys (rary-context-menu nil 5 6)))) 'mine))
+        (should (equal args '(nil 5 6)))))))
+
+(ert-deftest rary-test-set-color ()
+  (rary-test--clean
+    (rary-test--with-board
+      (rary-add-node :id "a")
+      (rary-add-node :id "b" :color #x111111)
+      (rary-add-node :id "c")
+      (rary-select '("a" "b"))
+      (let ((steps (length rary--undo)))
+        (rary-set-color #xfee2e2)
+        (should (= (length rary--undo) (1+ steps))))
+      (should (equal (mapcar #'rary-node-color (rary-nodes)) '(#xfee2e2 #xfee2e2 nil)))
+      (rary-undo)
+      (should (equal (mapcar #'rary-node-color (rary-nodes)) '(nil #x111111 nil)))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Gray")))
+        (call-interactively #'rary-set-color))
+      (should (= (rary-node-color (rary-node "a")) #xe5e7eb))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Default")))
+        (call-interactively #'rary-set-color))
+      (should-not (rary-node-color (rary-node "b")))
+      (rary-select nil)
+      (should-error (call-interactively #'rary-set-color) :type 'user-error))))
+
+(defun rary-test--fill-copy ()
+  "Add the nodes a, b and c with the edges ab and bc, and select a and b."
+  (rary-add-node :id "a" :x 100 :y 50 :title "A" :text "body a" :data '(:k (1 2)))
+  (rary-add-node :id "b" :x 400 :y 80 :title "B" :color #xdbeafe)
+  (rary-add-node :id "c" :x 0 :y 300)
+  (rary-add-edge "a" "b" :id "ab" :label "L" :kind 'dashed)
+  (rary-add-edge "b" "c" :id "bc")
+  (rary-select '("b" "a")))
+
+(ert-deftest rary-test-copy-paste ()
+  (rary-test--clean
+    (rary-test--with-board
+      (rary-test--fill-copy)
+      (rary-copy)
+      ;; The nodes are in z-order, only the edge between them is copied.
+      (should (equal (mapcar #'car (car rary--clipboard)) '("a" "b")))
+      (should (equal (mapcar (lambda (e) (list (car e) (cadr e))) (cdr rary--clipboard))
+                     '(("a" "b"))))
+      (should (equal (current-kill 0) "A\n\nbody a\n\nB"))
+      (let ((s0 (rary-test--state))
+            (ids (rary-paste)))
+        (should (= (length ids) 2))
+        (should-not (cl-intersection ids '("a" "b" "c") :test #'equal))
+        (should (equal (rary-selected-nodes) ids))
+        (let ((a2 (rary-node (car ids)))
+              (b2 (rary-node (cadr ids))))
+          (should (equal (list (rary-node-x a2) (rary-node-y a2)) '(124 74)))
+          (should (equal (rary-node-title a2) "A"))
+          (should (equal (rary-node-data a2) '(:k (1 2))))
+          (should (= (rary-node-color b2) #xdbeafe))
+          (let ((e (car (rary-node-edges (car ids)))))
+            (should (equal (list (rary-edge-from e) (rary-edge-to e) (rary-edge-label e)
+                                 (rary-edge-kind e))
+                           (list (car ids) (cadr ids) "L" 'dashed)))))
+        (should (= (length (rary-edges)) 3))
+        ;; The second paste goes 24 units further.
+        (should (= (rary-node-x (rary-node (car (rary-paste)))) 148))
+        ;; Paste at a point: the top left of the group goes there.
+        (let ((ids (rary-paste 1000 2000)))
+          (should (equal (mapcar (lambda (id) (let ((n (rary-node id)))
+                                                (list (rary-node-x n) (rary-node-y n))))
+                                 ids)
+                         '((1000 2000) (1300 2030)))))
+        ;; One undo step for each paste.
+        (dotimes (_ 3) (rary-undo))
+        (should (equal (rary-test--state) s0))))))
+
+(ert-deftest rary-test-cut-and-duplicate ()
+  (rary-test--clean
+    (rary-test--with-board
+      (rary-test--fill-copy)
+      (let ((s0 (rary-test--state)))
+        (rary-cut)
+        (should (equal (mapcar #'rary-node-id (rary-nodes)) '("c")))
+        (should (null (rary-edges)))
+        (rary-undo)
+        (should (equal (rary-test--state) s0))
+        (rary-paste)
+        (should (= (length (rary-nodes)) 5)))
+      ;; Duplicate: the clipboard and the kill ring stay.
+      (rary-select '("c"))
+      (let ((clip rary--clipboard)
+            (kills (copy-sequence kill-ring))
+            (ids (rary-duplicate)))
+        (should (eq rary--clipboard clip))
+        (should (equal kill-ring kills))
+        (should (equal (rary-selected-nodes) ids))
+        (should (equal (rary-node-y (rary-node (car ids))) 324)))
+      (rary-select nil)
+      (should-error (rary-duplicate) :type 'user-error))))
+
+(ert-deftest rary-test-paste-between-boards ()
+  (rary-test--clean
+    (let ((other (rary-board-create)))
+      (unwind-protect
+          (progn
+            (rary-test--with-board
+              (rary-test--fill-copy)
+              (rary-copy))
+            (with-current-buffer other
+              (rary-add-node :id "n1")
+              (let ((ids (rary-paste)))
+                (should (= (length ids) 2))
+                (should-not (member "n1" ids))
+                (should (equal (mapcar #'rary-node-title (rary-nodes)) '(nil "A" "B")))
+                (should (= (length (rary-edges)) 1)))))
+        (kill-buffer other)))))
+
+(ert-deftest rary-test-paste-text-and-rename ()
+  (rary-test--clean
+    (rary-test--with-board
+      (should-error (rary-paste) :type 'user-error)
+      (kill-new "* Heading\ntext")
+      (let ((n (rary-node (rary-paste-text 10 20))))
+        (should (equal (list (rary-node-x n) (rary-node-y n) (rary-node-text n) (rary-node-format n))
+                       '(10 20 "* Heading\ntext" org)))
+        (should (equal (rary-selected-nodes) (list (rary-node-id n))))
+        (rary-rename (rary-node-id n) "Renamed")
+        (should (equal (rary-node-title n) "Renamed"))
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Typed")))
+          (call-interactively #'rary-rename)
+          (should (equal (rary-node-title n) "Typed"))
+          (let ((rary-rename-functions (list (lambda (_) (user-error "Refused")))))
+            (should-error (call-interactively #'rary-rename) :type 'user-error))
+          (rary-select nil)
+          (should-error (call-interactively #'rary-rename) :type 'user-error))))))
+
+(ert-deftest rary-test-raise-selection ()
+  (rary-test--with-board
+    (dolist (id '("a" "b" "c" "d")) (rary-add-node :id id))
+    (rary-select '("c" "a"))
+    (rary-raise-selection)
+    (should (equal (mapcar #'rary-node-id (rary-nodes)) '("b" "d" "a" "c")))
+    (rary-undo)
+    (should (equal (mapcar #'rary-node-id (rary-nodes)) '("a" "b" "c" "d")))))
+
 (provide 'rary-test)
 ;;; rary-test.el ends here

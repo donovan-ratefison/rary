@@ -80,8 +80,15 @@ On a board:
 | Drag the background, or drag with the middle button | Pan. |
 | Shift+drag the background | Select the nodes in a frame. |
 | Double click | On a node, activate it. On the background, add a node. |
+| Right click | Open the context menu of the node, edge or background under the pointer. |
 | Wheel | Zoom at the pointer. |
 | `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
+| `<menu>`, `S-<f10>` | Open the context menu of the selection. |
+| `M-w`, `C-w`, `C-y` | Copy, cut, paste the selected nodes (also between two boards). |
+| `d` | Duplicate the selected nodes. |
+| `c` | Set the color of the selected nodes. |
+| `r` | Rename the selected node. |
+| `o` | Open the editor of the selected node in a side window. |
 | `n` | Add a node at the center of the view. |
 | `l` | Add an edge from the first to the second selected node. |
 | `e` | Edit the label of the selected edge. |
@@ -104,7 +111,7 @@ On a board:
 | `q` | Bury the board buffer. |
 | `C-x C-s`, `C-x C-w`, `M-x revert-buffer` | Save, save as, read again (board files). |
 
-The keys `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`.
+The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`.
 
 In the editor of a node:
 
@@ -114,13 +121,59 @@ In the editor of a node:
 | `C-c C-k` | Close the editor without a save. |
 | `C-x C-s` | Save the text. The editor stays open. |
 
+## Context menu and clipboard
+
+A right click opens a menu for the element under the pointer. A right
+click on a node that is not selected selects only that node. A right
+click on a node of a multi-selection keeps the selection: the items
+act on all selected nodes. The menu key and `S-<f10>` open the same
+menu for the selection, at the selected node.
+
+- Node: Edit, Edit in side window, Rename..., Color, Copy, Cut,
+  Duplicate, Delete, Bring to front, Fit height to text. A node with a
+  source adds Visit source and Detach from source. A click on a link
+  adds Follow link.
+- Edge: Edit label..., Kind (Arrow, Line, Dashed), Delete.
+- Background: New node here, Paste here, Paste text as node, Add Org
+  heading here..., Add file here..., Select all, Fit view, Undo, Redo.
+
+The colors come from the option `rary-colors`. `c` asks for a color
+name, "Default" (the theme color) or "Custom..." (any Emacs color).
+
+`M-w` copies the selected nodes and the edges between them. The copy
+is for all boards. It also puts the titles and texts in the kill ring,
+so `C-y` in another buffer pastes the text. `C-y` on a board pastes
+the nodes with new IDs, 24 units further at each paste. Paste here
+puts the group at the pointer. Paste text as node makes an Org node
+from the last kill. A copy of a node with a source shows the same
+source and follows its changes.
+
+`r` renames a node. The title of a node with a source comes from the
+source: rename the heading in the source, or detach the node first.
+
+A client package adds menu items with the hook
+`rary-context-menu-functions`. Each function gets the menu (a keymap),
+the hit (`(node ID PART)`, `(edge ID)` or nil) and the world point, and
+returns the menu:
+
+```elisp
+(defun my-board-menu (menu hit _x _y)
+  "Add a Link item to the node MENU of HIT."
+  (when (eq (car hit) 'node)
+    (define-key-after menu [my-link] '(menu-item "Link the two nodes" rary-link)))
+  menu)
+(add-hook 'rary-context-menu-functions #'my-board-menu)
+```
+
 ## Org and Markdown
 
 Load `rary-text` to get the node formats `org` and `markdown`.
 
 - A node can own its text. `RET` or a double click opens the text in
   an editor over the node, in Org mode, or in Markdown mode when it is
-  installed.
+  installed. `o` opens the editor in a side window at the right of the
+  frame. Set `rary-text-edit-display` to `side-window` to use it for
+  all nodes, or to `window` for a normal window.
 - A node can show an Org heading (`M-x rary-text-add-org-heading`, or
   `M-x rary-text-send-heading-to-board` in an Org buffer) or a whole
   file (`M-x rary-text-add-file`). The source stays the source of
@@ -194,11 +247,12 @@ application.
 | Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)` |
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
+| Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
 | View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID)`, `(rary-text-refresh)` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-refresh)` |
 
 ## File format
 
@@ -248,7 +302,9 @@ contract between Emacs Lisp and the module is in
 ## Known limits
 
 - The zoom range is 0.1 to 4.0 for all boards.
-- No copy and paste of nodes.
+- A copied node keeps its source file name as it is. A relative name
+  is relative to the board directory: a paste into a board in another
+  directory shows "Source missing".
 - No scroll in a node: the text that does not fit is cut. `C-c C-f`
   fits the height of a node to its text.
 - No inline images in nodes.

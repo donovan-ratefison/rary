@@ -39,10 +39,11 @@
 
 (defcustom rary-text-edit-display 'child-frame
   "How to show the editor of a node.
-`child-frame' shows it in a child frame over the node.  `window'
-shows it in a normal window.  Without a graphic display, the editor
-always uses a window."
-  :type '(choice (const child-frame) (const window))
+`child-frame' shows it in a child frame over the node.
+`side-window' shows it in a side window at the right of the frame;
+the next editor uses the same side window.  `window' shows it in a
+normal window.  Without a graphic display, a child frame is a window."
+  :type '(choice (const child-frame) (const side-window) (const window))
   :group 'rary)
 
 ;;; Colors
@@ -911,17 +912,22 @@ Signal a `user-error' for any other link type: it never runs."
       (rary-text--search-in src target))
      (t (user-error "Link type not allowed: %s" target)))))
 
+(defun rary-text--link-at (node x y)
+  "Return the link target at the world point X, Y of NODE, or nil."
+  (when-let* (((memq (rary-node-format node) '(org markdown)))
+              (i (rary-core-text-index-at rary--board (rary-node-id node) x y))
+              (link (cl-find-if (lambda (l) (and (<= (nth 0 l) i) (< i (nth 1 l))))
+                                (cdr (rary-text--render node)))))
+    (nth 2 link)))
+
 (defun rary-text--click (id x y)
   "Follow the link under the world point X, Y of node ID.
 Return non-nil when there was a link."
   (when-let* ((node (rary-node id))
-              ((memq (rary-node-format node) '(org markdown)))
-              (i (rary-core-text-index-at rary--board id x y))
-              (link (cl-find-if (lambda (l) (and (<= (nth 0 l) i) (< i (nth 1 l))))
-                                (cdr (rary-text--render node)))))
+              (target (rary-text--link-at node x y)))
     ;; The caller (`rary-mouse-down') goes on in the board buffer.
     (save-current-buffer
-      (rary-text-follow (nth 2 link) node))
+      (rary-text-follow target node))
     t))
 
 (add-hook 'rary-node-click-functions #'rary-text--click)
@@ -1043,38 +1049,49 @@ Return non-nil when there was a link."
     (select-frame-set-input-focus frame)
     frame))
 
-(defun rary-text--show (buf)
-  "Show the editor BUF and give it the focus."
-  (if (frame-live-p (buffer-local-value 'rary-text--edit-frame buf))
-      (select-frame-set-input-focus (buffer-local-value 'rary-text--edit-frame buf))
-    (pop-to-buffer buf)))
+(defun rary-text--show (buf node display)
+  "Show the editor BUF of NODE as DISPLAY says, and give it the focus.
+DISPLAY is a value of `rary-text-edit-display'.  An editor that is
+visible already keeps its place.  Call this in the board buffer."
+  (let ((frame (buffer-local-value 'rary-text--edit-frame buf)))
+    (cond ((frame-live-p frame) (select-frame-set-input-focus frame))
+          ((get-buffer-window buf) (select-window (get-buffer-window buf)))
+          ((eq display 'side-window)
+           (select-window (display-buffer-in-side-window
+                           buf '((side . right) (slot . 0) (window-width . 0.33)))))
+          ((and (eq display 'child-frame) (display-graphic-p))
+           (condition-case err
+               (let ((frame (rary-text--child-frame buf node)))
+                 (with-current-buffer buf
+                   (setq rary-text--edit-frame frame)))
+             (error
+              (message "No child frame (%s); use a window" (error-message-string err))
+              (pop-to-buffer buf))))
+          (t (pop-to-buffer buf)))))
 
-(defun rary-text-edit (id)
+(defun rary-text-edit (id &optional display)
   "Open the editor of node ID, in format `org', `markdown' or `plain'.
-Select the editor when it is already open.  Do nothing for other formats."
+DISPLAY overrides `rary-text-edit-display'.  Select the editor when it
+is already open.  Do nothing for other formats.  Return the editor."
   (interactive (list (rary-node-id (rary-text--selected))))
   (let ((node (or (rary-node id) (error "Unknown node ID: %S" id)))
         (board (current-buffer)))
     (when (memq (rary-node-format node) '(org markdown plain))
       (let ((buf (rary-text--editor board id)))
+        (unless buf
+          (setq buf (rary-text--edit-buffer node))
+          (with-current-buffer buf
+            (setq rary-text--edit-board board
+                  rary-text--edit-id id)))
         ;; The caller keeps its current buffer; the editor gets the focus.
         (save-current-buffer
-          (if buf
-              (rary-text--show buf)
-            (setq buf (rary-text--edit-buffer node))
-            (with-current-buffer buf
-              (setq rary-text--edit-board board
-                    rary-text--edit-id id))
-            (if (and (eq rary-text-edit-display 'child-frame) (display-graphic-p))
-                (condition-case err
-                    (let ((frame (rary-text--child-frame buf node)))
-                      (with-current-buffer buf
-                        (setq rary-text--edit-frame frame)))
-                  (error
-                   (message "No child frame (%s); use a window" (error-message-string err))
-                   (pop-to-buffer buf)))
-              (pop-to-buffer buf))))
+          (rary-text--show buf node (or display rary-text-edit-display)))
         buf))))
+
+(defun rary-text-edit-side ()
+  "Open the editor of the selected node in the side window."
+  (interactive)
+  (rary-text-edit (rary-node-id (rary-text--selected)) 'side-window))
 
 (add-hook 'rary-node-activate-functions #'rary-text-edit)
 
@@ -1117,7 +1134,10 @@ Select the editor when it is already open.  Do nothing for other formats."
                   (get-buffer-window rary-text--edit-board t))))
     (rary-text--delete-frame)
     (when-let* ((w (get-buffer-window buf)))
-      (quit-window nil w))
+      ;; A side window can show an older editor: delete it.
+      (if (window-parameter w 'window-side)
+          (delete-window w)
+        (quit-window nil w)))
     (when (buffer-live-p buf)
       (with-current-buffer buf
         ;; Killing an indirect buffer keeps the edits in the source buffer.
@@ -1150,6 +1170,52 @@ Owned text: drop the changes.  A source buffer keeps its changes."
 (keymap-set rary-mode-map "C-c C-f" #'rary-text-fit)
 (keymap-set rary-mode-map "C-c C-j" #'rary-text-visit-source)
 (keymap-set rary-mode-map "g" #'rary-text-refresh)
+(keymap-set rary-mode-map "o" #'rary-text-edit-side)
+
+(defun rary-text--rename (id)
+  "Refuse to rename node ID when its title comes from its source."
+  (when (plist-get (rary-node-data (rary-node id)) :ref-type)
+    (user-error "%s" (substitute-command-keys
+                      "The title comes from the source: edit the source \
+(\\<rary-mode-map>\\[rary-text-visit-source]), or detach the node first"))))
+
+(add-hook 'rary-rename-functions #'rary-text--rename)
+
+(defun rary-text--context-menu (menu hit x y)
+  "Add the Org and Markdown items to the context MENU of HIT at X, Y.
+A function of `rary-context-menu-functions'."
+  (pcase hit
+    (`(node ,id . ,_)
+     (let ((node (rary-node id))
+           (one (= (length (rary-selected-nodes)) 1)))
+       ;; `define-key' puts an item first: add them in reverse order.
+       (define-key menu [rary-text-edit-side]
+         `(menu-item "Edit in side window" rary-text-edit-side :enable ,one))
+       (define-key menu [rary-text-edit] `(menu-item "Edit" rary-text-edit :enable ,one :keys "RET"))
+       (when-let* ((target (rary-text--link-at node x y)))
+         (define-key menu [rary-text-follow]
+           `(menu-item "Follow link" ,(lambda () (interactive) (rary-text-follow target node)))))
+       (define-key-after menu [rary-text-fit] '(menu-item "Fit height to text" rary-text-fit)
+         'raise)
+       (when (plist-get (rary-node-data node) :ref-type)
+         (define-key-after menu [rary-text-visit-source]
+           `(menu-item "Visit source" rary-text-visit-source :enable ,one) 'rary-text-fit)
+         (define-key-after menu [rary-text-detach]
+           `(menu-item "Detach from source" rary-text-detach :enable ,one)
+           'rary-text-visit-source))))
+    ('nil
+     (define-key-after menu [rary-text-add-org-heading]
+       `(menu-item "Add Org heading here..."
+                   ,(lambda () (interactive) (rary-text-add-org-heading x y)))
+       'paste-text)
+     (define-key-after menu [rary-text-add-file]
+       `(menu-item "Add file here..."
+                   ,(lambda () (interactive)
+                      (rary-text-add-file (read-file-name "File: " nil nil t) x y)))
+       'rary-text-add-org-heading)))
+  menu)
+
+(add-hook 'rary-context-menu-functions #'rary-text--context-menu)
 
 ;;; Demo
 

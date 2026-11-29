@@ -17,7 +17,7 @@ bench-render:
 	$(CARGO) run --release --example gallery
 
 demo: build
-	$(EMACS) -Q -L . -l rary.el -f rary-demo
+	$(EMACS) -Q -L . -l rary.el -l rary-text.el -l rary-file.el -f rary-demo
 
 bench: build
 	$(EMACS) -Q -L . -l rary.el --eval "(setq rary-bench-exit t)" -f rary-bench
