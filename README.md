@@ -4,9 +4,9 @@ A node canvas for Emacs: boards of cards and edges that you move, link
 and zoom, with Org and Markdown text, live Emacs buffers in the nodes,
 and a Lisp API to build your own tools on it.
 
-![rary: a call graph grows, the camera follows a flow, a live node streams, a card moves on a kanban board](docs/rary.gif)
+![rary: a card lifts and its connections come into focus, a dragged card snaps to guides, a link snaps to its target, pasted cards pop in](docs/rary.gif)
 
-[Watch the 21 second video (MP4)](docs/rary.mp4)
+[Watch the 22 second video (MP4)](docs/rary.mp4): the same moves, then a call graph that grows, live nodes and a kanban board.
 
 [![CI](https://github.com/donovan-ratefison/rary/actions/workflows/ci.yml/badge.svg)](https://github.com/donovan-ratefison/rary/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -72,6 +72,8 @@ Emacs 32 with the canvas image type; the install script builds one.
 | ![Org and Markdown nodes with links](docs/board.png) | ![A shell, a command, a log file and an Org Babel result as live nodes](docs/live.png) |
 | **Org note graph** | **Agenda kanban** |
 | ![Org notes and their links, colored by tag](docs/org-graph.png) | ![TODO headings in TODO, NEXT and DONE columns](docs/agenda.png) |
+| **Visual feedback: hover and focus** | **Guides and snapping** |
+| ![A hovered card is lifted, its edges and neighbors are in focus, the other cards fade](docs/hover-focus.png) | ![A dragged card aligns with its row and the equal gaps show their length](docs/guides.png) |
 | **The film, in a dark theme** | **Your own tool: an Org mind map** |
 | ![The call graph of rary in modus-vivendi](docs/film.png) | ![The outline of an Org file as a mind map](docs/mindmap.png) |
 

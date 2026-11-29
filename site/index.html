@@ -57,6 +57,8 @@
   }
   h2 { font-size: 22px; margin: 40px 0 16px; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .grid.two { grid-template-columns: 1fr 1fr; }
+  .grid.two figure img { aspect-ratio: 1200 / 440; object-position: top center; }
   figure {
     margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   }
@@ -74,7 +76,7 @@
   }
   @media (max-width: 560px) {
     h1 { font-size: 32px; }
-    .grid { grid-template-columns: 1fr; }
+    .grid, .grid.two { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -96,9 +98,26 @@ make showcase</code></pre>
       <p class="note">Debian 12+ or Ubuntu 22.04+ with Rust 1.92+. The script builds a pinned Emacs 32
         with the canvas image type in <code>~/.local/opt/emacs-canvas</code>, then the Rust module.</p>
     </div>
-    <video src="docs/rary.mp4" poster="docs/film.png" autoplay muted loop playsinline controls
-           aria-label="A call graph grows, the camera follows a flow, a live node streams, a card moves on a kanban board"></video>
+    <video src="docs/rary.mp4" poster="docs/rary-poster.png" autoplay muted loop playsinline controls
+           aria-label="A card lifts and its connections come into focus, a dragged card snaps to guides, a link snaps to its target, pasted cards pop in; then a call graph grows, live nodes stream and a card moves on a kanban board"></video>
   </header>
+
+  <h2>Visual feedback</h2>
+  <p>A board answers each move with short, quiet motion: a card lifts under the pointer and its connections
+    come into focus, a dragged card snaps to alignment and spacing guides, a new link snaps to its target,
+    and new cards pop in.</p>
+  <div class="grid two">
+    <figure>
+      <img src="docs/hover-focus.png" alt="A hovered card is lifted, its edges and neighbors are in focus, the other cards fade" loading="lazy">
+      <figcaption><strong>Hover and focus</strong>
+        <span>The card under the pointer lifts. After a quarter second, its edges and neighbors stand out.</span></figcaption>
+    </figure>
+    <figure>
+      <img src="docs/guides.png" alt="A dragged card aligns with its row and the equal gaps show their length" loading="lazy">
+      <figcaption><strong>Guides and snapping</strong>
+        <span>Edges, centers and equal gaps snap within 6 pixels. Hold Alt at the press to drag freely.</span></figcaption>
+    </figure>
+  </div>
 
   <h2>What you can do with it</h2>
   <div class="grid">
