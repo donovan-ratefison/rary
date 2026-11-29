@@ -535,7 +535,9 @@ NAME relative to the board file (to the source file for a node with a
 source).  The save of the editor grows the node to show the image."
   (interactive (progn (or (rary-image--text-target)
                           (user-error "Images show in Org and Markdown text only"))
-                      (list (rary-image--read-file "Insert image: "))))
+                      ;; A click on the Image button: a child frame cannot open a dialog.
+                      (let ((use-dialog-box nil))
+                        (list (rary-image--read-file "Insert image: ")))))
   (pcase-let ((`(,board ,format ,base) (or (rary-image--text-target)
                                            (user-error "Images show in Org and Markdown text only"))))
     (rary-image--insert-links (list (with-current-buffer board (rary-image-import file)))
@@ -569,11 +571,11 @@ editor: the text paste does not change."
 (defvar rary-image--icons nil "Alist (KEY . ICON) of `rary-image-icon'.")
 
 (defun rary-image-icon ()
-  "Return the image icon in the color of the header line, or nil.
+  "Return the image icon in the color of the header line and a space, or nil.
 Nil when the display cannot show SVG images."
   (when (and (display-graphic-p) (image-type-available-p 'svg) (file-readable-p rary-image--icon-file))
     (let* ((color (face-foreground 'header-line nil 'default))
-           (size (round (* 0.85 (frame-char-height))))
+           (size (frame-char-height))
            (key (cons color size)))
       (or (cdr (assoc key rary-image--icons))
           (let ((svg (with-temp-buffer
@@ -581,7 +583,8 @@ Nil when the display cannot show SVG images."
                        (buffer-string))))
             (setq svg (string-replace "stroke=\"#000\"" (format "stroke=\"%s\"" (or color "black")) svg))
             (setq svg (string-replace "viewBox=" (format "width=\"%d\" height=\"%d\" viewBox=" size size) svg))
-            (cdar (push (cons key (propertize " " 'display (create-image svg 'svg t :ascent 'center)))
+            (cdar (push (cons key (concat (propertize " " 'display (create-image svg 'svg t :ascent 'center))
+                                          " "))
                         rary-image--icons)))))))
 
 (defun rary-image--paste (new)

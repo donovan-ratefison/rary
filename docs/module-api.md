@@ -28,7 +28,8 @@ Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
 
 - `TITLE`: plain string. An empty string means no title.
 - `MARKUP`: Pango markup string (the body). If the markup is not valid, the
-  module shows it as plain text.
+  module shows it as plain text. One element is added to Pango markup: an
+  image in the text flow (see "Images in the body").
 - `KIND`: string. `"card"` (default look), `"text"` (text only, no fill, no
   border), `"frame"` (a titled region for other nodes), `"image"` (the image
   of `rary-core-set-node-image` and a label below it), `"caption"` (the
@@ -99,6 +100,34 @@ Theme vector: `[BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT]
 - `FONT` is a Pango font description string, for example `"Sans 10"`. The
   title uses the semibold variant of this font (bold when the font has no
   semibold face).
+
+## Images in the body
+
+The body MARKUP of a `"card"`, `"text"` or `"caption"` node can have empty
+elements `<img src="FILE" width="W" alt="TEXT"/>`, or `remote="HOST"` in place
+of `src`. The attribute values are escaped as in the markup (`&amp;`, `&lt;`,
+`&gt;`, `&quot;`). The module removes each element before Pango reads the
+markup.
+
+- An element is one character (U+FFFC) of the body text, in the index space of
+  `rary-core-text-index-at` and `rary-core-set-node-highlight`. A U+FFFC of
+  the text becomes U+FFFD.
+- The image has a line of its own, with the full width of the text and a
+  margin of 6 world units above and below it. The text after it goes below
+  it. Its width is W, or the image width (SVG user units, PNG pixels), and
+  never more than the text width. It keeps its proportions. It is centered,
+  with corners of radius 4.
+- `alt` shows as a caption below the image, centered, in a smaller font.
+- FILE is an absolute file name of a PNG or SVG file. A file that cannot be
+  read, and a `remote` element, show a placeholder box (64 world units high)
+  with the file name or HOST and "Image not found", "Cannot read the image" or
+  "Remote image". The module never reads a remote image.
+- `rary-core-text-height` counts the images. A body with images that does not
+  fit is cut at the node box, with no ellipsis.
+- The images draw at the text zoom steps, on whole pixels, from rasters of
+  the image cache. When the text shows as placeholder bars, an image is a
+  plain box.
+- A body without an `<img` element draws exactly as before.
 
 ## Effects
 
@@ -181,7 +210,9 @@ no group and no extra surface.
   the image and does not draw it.
 - The module keeps the parsed files of the process by path, so two nodes with
   the same file share it. A call reads the file again when its modification
-  time changed. The drawn nodes keep the image of their last call.
+  time changed. The drawn nodes keep the image of their last call. The cache
+  drops all its files at 128 files or 32 M PNG pixels: the nodes keep the
+  images that they show, and the next call reads the file again.
 
 ## Image labels
 

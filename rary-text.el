@@ -1184,7 +1184,7 @@ part is the handle to move the child frame."
                              "Close the editor without a save")
           "  "
           (if (ignore-errors (rary-image--text-target))
-              (concat (rary-text--button (concat (or (rary-image-icon) "") "Image")
+              (concat (rary-text--button (concat (rary-image-icon) "Image")
                                          #'rary-image-edit-insert
                                          "Insert an image file at point")
                       "  ")
