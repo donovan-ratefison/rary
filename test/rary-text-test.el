@@ -455,7 +455,12 @@ Other text.
             (with-current-buffer src
               (goto-char (point-max))
               (insert " two"))
-            (accept-process-output nil 0.8)
+            ;; The sync runs on a timer: wait for it, at most 10 s (slow CI).
+            (let ((end (+ (float-time) 10)))
+              (while (and (not (and (equal (rary-node-text (rary-node "f")) "one two")
+                                    (equal (rary-node-text (rary-node copy)) "one two")))
+                          (< (float-time) end))
+                (accept-process-output nil 0.05)))
             (should (equal (rary-node-text (rary-node "f")) "one two"))
             (should (equal (rary-node-text (rary-node copy)) "one two"))))
       (when (buffer-live-p src)
