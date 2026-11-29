@@ -30,6 +30,8 @@
 (require 'org)
 (require 'org-id)
 
+(declare-function rary-core-text-height "rary-core" (board id))
+
 (defvar org-roam-directory)
 
 (defgroup rary-org nil

@@ -14,6 +14,8 @@
 (require 'rary-file)
 (require 'xml)
 
+(declare-function rary-core-text-height "rary-core" (board id))
+
 (defmacro rary-live-test--with-board (&rest body)
   "Run BODY in a new board buffer with a 1000 x 800 canvas, then kill it."
   (declare (indent 0))
@@ -47,7 +49,8 @@
   (mapcar #'substring-no-properties rows))
 
 (defun rary-live-test--wait (pred &optional seconds)
-  "Wait until PRED returns non-nil, at most SECONDS (default 10).  Return its value."
+  "Wait until PRED returns non-nil, at most SECONDS (default 10).
+Return its value."
   (let ((end (+ (float-time) (or seconds 10))) v)
     (while (and (not (setq v (funcall pred))) (< (float-time) end))
       (accept-process-output nil 0.05))
