@@ -12,7 +12,7 @@ build:
 
 test: build
 	$(CARGO) test --release
-	$(EMACS) -Q --batch -L . -L test $(foreach f,$(wildcard test/*-test.el),-l $(f)) -f ert-run-tests-batch-and-exit
+	$(EMACS) -Q --batch -L . -L test --eval "(setq load-prefer-newer t)" $(foreach f,$(wildcard test/*-test.el),-l $(f)) -f ert-run-tests-batch-and-exit
 
 bench-render:
 	$(CARGO) run --release --example bench
