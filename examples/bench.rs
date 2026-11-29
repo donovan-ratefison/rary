@@ -417,27 +417,63 @@ fn layout_profile() {
     }
 }
 
-/// CPU ms of each of the first 20 frames of the traced layout of 150 nodes
-/// (graph-trace.txt), the fastest of five passes, with and without edges.
+/// Wall ms of the frames of a layout at 1915 x 988 (the edge mask can use several
+/// threads), the fastest of three passes, with parts
+/// of the scene removed: the traced layout of 150 nodes (graph-trace.txt), and the module
+/// layout of 500 cards of 200 x 80 (a chain and links from I to I + 40, as run/fps.el).
+/// Medians of the frames 1 to 15 (the start, with long edges) and 60 to 80.
 fn layout_frames() {
+    use rary_core::layout::Layout;
     let (w, h) = (1915, 988);
     let mut px = vec![0u32; (w * h) as usize];
     let (start, edges) = read_board("graph-start.tsv");
     let trace = read_trace();
-    let view = fit(&start, w as f64, h as f64);
-    for part in ["full", "no edges"] {
-        let mut scene = film_scene(&start, &edges, part, false);
-        let mut best = [f64::INFINITY; 20];
-        for _ in 0..5 {
-            for (i, b) in best.iter_mut().enumerate() {
-                for (a, &(x, y)) in start.iter().zip(&trace[i]) {
-                    scene.move_node(&a.id, x, y);
+    let grid: Vec<Node> = (0..500)
+        .map(|i| Node {
+            id: format!("n{i}"),
+            x: 220.0 * (i % 15) as f64,
+            y: 100.0 * (i / 15) as f64,
+            w: 200.0,
+            h: 80.0,
+            title: format!("Node {i}"),
+            markup: "A short body line".into(),
+            kind: NodeKind::Card,
+            color: Some(COLORS[i % 6]),
+        })
+        .collect();
+    let links: Vec<(usize, usize)> = (1..500).map(|i| (i - 1, i)).chain((0..460).step_by(2).map(|i| (i, i + 40))).collect();
+    let grid_edges: Vec<Edge> = links
+        .iter()
+        .map(|&(a, b)| Edge { id: format!("e{a}-{b}"), from: format!("n{a}"), to: format!("n{b}"), label: String::new(), kind: EdgeKind::Arrow })
+        .collect();
+    let boxes: Vec<[f64; 4]> = grid.iter().map(|n| [n.x, n.y, n.w, n.h]).collect();
+    let mut l = Layout::new(grid.iter().map(|n| n.id.clone()).collect(), &boxes, vec![true; 500], &links, 40.0, 110);
+    let mut grid_trace = Vec::new();
+    while l.step() {
+        grid_trace.push((0..500).map(|k| l.corner(k)).collect::<Vec<_>>());
+    }
+    println!("{:<9} {:<9} {:>8} {:>8}", "board", "part", "1-15", "60-80");
+    for (name, nodes, edges, trace) in [("trace150", &start, &edges, &trace), ("grid500", &grid, &grid_edges, &grid_trace)] {
+        let view = fit(nodes, w as f64, h as f64);
+        for part in ["full", "no edges", "no text"] {
+            let mut scene = film_scene(nodes, edges, part, false);
+            let mut best = vec![f64::INFINITY; 81];
+            for _ in 0..3 {
+                for (i, b) in best.iter_mut().enumerate() {
+                    for (a, &(x, y)) in nodes.iter().zip(&trace[i]) {
+                        scene.move_node(&a.id, x, y);
+                    }
+                    let t = Instant::now();
+                    unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
+                    *b = b.min(t.elapsed().as_secs_f64() * 1000.0);
                 }
-                let t = cpu_ms();
-                unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
-                *b = b.min(cpu_ms() - t);
             }
+            let med = |r: std::ops::Range<usize>| {
+                let mut v = best[r].to_vec();
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                v[v.len() / 2]
+            };
+            println!("{name:<9} {part:<9} {:>8.2} {:>8.2}", med(1..16), med(60..81));
         }
-        println!("{part:<9} {}", best.iter().map(|m| format!("{m:.1}")).collect::<Vec<_>>().join(" "));
     }
 }
