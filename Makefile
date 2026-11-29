@@ -19,6 +19,9 @@ bench-render:
 demo: build
 	$(EMACS) -Q -L . -l rary.el -l rary-text.el -l rary-file.el -f rary-demo
 
+org-demo: build
+	$(EMACS) -Q -L . -l rary-org -f rary-org-demo
+
 # Compile on each run and delete the .elc files at the end: a stale
 # .elc file never hides a newer .el file.
 showcase: build

@@ -249,6 +249,18 @@ the files at the end, then delete the directory."
           (should (string-suffix-p "Child text [[id:id-b]].\n" (car (split-string (buffer-string) "\\[\\[id:[^]]+\\]\\[Sub idea\\]\\]"))))
           (should (string-suffix-p "[Sub idea]]\n" (buffer-string))))))))
 
+(ert-deftest rary-org-test-graph-menu ()
+  (rary-org-test--with-dir rary-org-test--notes
+    (with-current-buffer (rary-org-graph dir)
+      (rary-select '("a.org"))
+      (let ((node (rary-context-menu '(node "a.org" body) 0 0))
+            (bg (rary-context-menu nil 0 0)))
+        ;; The note items are at the end, after a separator.
+        (should (equal (last (mapcar #'car (cdr node)) 4)
+                       '(rary-org-sep rary-org-neighbors rary-org-open rary-org-new)))
+        (should (lookup-key bg [rary-org-find]))
+        (should (lookup-key bg [rary-org-refresh]))))))
+
 ;;; Agenda board
 
 (defconst rary-org-test--tasks
@@ -364,6 +376,24 @@ CLOSED: [2000-01-01 Sat 10:00]
                                     (re-search-forward "^\\* TODO \\[#B\\] Plain task" nil t))))
           (rary-text--sync)
           (should (equal (rary-org-test--column id) "TODO")))))))
+
+(ert-deftest rary-org-test-agenda-keys ()
+  (rary-org-test--with-dir `(("tasks.org" . ,rary-org-test--tasks))
+    (let ((file (expand-file-name "tasks.org" dir))
+          (org-log-done nil))
+      (with-current-buffer (rary-org-agenda (list file) 'ids)
+        (rary-select '("task:task-next"))
+        ;; t: the keyword with completion (the keywords have no fast keys).
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "DONE")))
+          (rary-org-agenda-todo))
+        (should (equal (rary-org-test--column "task:task-next") "DONE"))
+        ;; ,: the priority with the Org command.
+        (cl-letf (((symbol-function 'read-char-exclusive) (lambda (&rest _) ?A)))
+          (rary-org-agenda-priority))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (should (re-search-forward "^\\* DONE \\[#A\\] Next task" nil t)))
+        (should (string-match-p "Priority A" (rary-node-text (rary-node "task:task-next"))))))))
 
 (ert-deftest rary-org-test-agenda-no-save ()
   (rary-org-test--with-dir `(("tasks.org" . ,rary-org-test--tasks))

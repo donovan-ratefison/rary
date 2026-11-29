@@ -47,9 +47,11 @@ Nil leaves the buffer modified: save it yourself."
 A done heading without a CLOSED time stays.  Nil shows all."
   :type '(choice (const :tag "Show all" nil) natnum))
 
-(defcustom rary-org-animate-limit 300
+(defcustom rary-org-animate-limit 150
   "The note graph grows with an animation up to this number of notes.
-A larger graph is computed first, then shown."
+A larger graph gets a grid spiral at once, with no animation: the
+force layout of `rary-layout' compares all pairs of nodes and is good
+to about 150 nodes."
   :type 'natnum)
 
 ;;; Scan
@@ -373,6 +375,9 @@ message for the echo area."
                              (rary--visible-p)))
                (specs (make-hash-table :test #'equal))
                (queue order)
+               (start (float-time))
+               (step (max 6 (/ (length order) 10)))
+               (next-layout step)
                (added 0)
                (linked nil))
     (pcase-dolist (`(,id ,note ,d) nodes)
@@ -434,9 +439,11 @@ message for the echo area."
                   (finish)
                   nil)
                  (queue
-                  (dotimes (_ (max 1 (/ (length order) 150)))
-                    (when queue (add (pop queue))))
-                  (when (or (zerop (% added 6)) (null queue))
+                  ;; The growth takes about 4 seconds for any size.
+                  (while (and queue (< added (* (length order) (/ (- now start) 4.0))))
+                    (add (pop queue)))
+                  (when (or (>= added next-layout) (null queue))
+                    (setq next-layout (+ added step))
                     (rary-layout linked))
                   t)
                  ((rary-org--layout-running-p) t)
@@ -672,7 +679,7 @@ first.  Return the node ID of the new note."
     (pcase hit
       (`(node ,id . ,_)
        (when (equal (plist-get (rary-node-data (rary-node id)) :view) "note")
-         (define-key menu [rary-org-sep] menu-bar-separator)
+         (define-key-after menu [rary-org-sep] menu-bar-separator)
          (define-key-after menu [rary-org-neighbors]
            `(menu-item (if rary-org--focus "Show all notes" "Show neighbors only")
                        rary-org-neighbors))
@@ -879,10 +886,11 @@ Return non-nil when BUF has no unsaved change at the end."
                                                       (days-to-time rary-org-hide-done-days))))))))
 
 (defun rary-org--task-key (task)
-  "Return the sort key of TASK: priority, deadline, scheduled."
+  "Return the sort key of TASK: priority, deadline, scheduled, place in the file."
   (list (or (plist-get task :priority) org-priority-default)
         (if-let* ((d (plist-get task :deadline))) (float-time d) 1.0e+INF)
-        (if-let* ((s (plist-get task :scheduled))) (float-time s) 1.0e+INF)))
+        (if-let* ((s (plist-get task :scheduled))) (float-time s) 1.0e+INF)
+        (plist-get task :pos)))
 
 (defun rary-org--key< (a b)
   "Return non-nil when the sort key A comes before B."
