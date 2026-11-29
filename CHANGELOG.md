@@ -37,3 +37,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Backdrop (`rary-core-set-backdrop`): world rectangles with vertical gradients below the scene, in place of the dots.
 - HUD (`rary-core-set-hud`): texts at fixed places on the canvas, with an outline in the background color.
 - Example `sprites` (`out/sprites.png`) and a sprite case in the renderer benchmark.
+- Node slots `image`, `tint` and `flip` for image nodes, with undo, copy and paste, and in board files.
+- `rary-set-backdrop` and `rary-set-hud`: the backdrop and the HUD texts from Lisp; `rary-clear` keeps them.
+- `rary-hover-functions` and `rary-hovered`: the element under the pointer, with one call for each change; a mouse movement does not stop the animations.
+- `rary-drop-functions`: the moved node IDs at the end of a node drag, in the undo step of the drag.
+- `rary-run-animation` and `rary-stop-animation`: animations of client packages on the clock of the board.

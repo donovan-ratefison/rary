@@ -315,10 +315,19 @@ registers a custom format:
 
 The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
-color data`, an edge is a `rary-edge` struct with the slots `id from to
-label kind data`. The edge kinds are `arrow`, `line`, `dashed` and
-`flow`. The `data` slot is a free plist for your
-application.
+color image tint flip data`, an edge is a `rary-edge` struct with the
+slots `id from to label kind data`. The node kinds are `card`, `text`,
+`frame` and `image`. A node of kind `image` draws the SVG or PNG file
+of its `image` slot (an absolute file name), filled with the color
+`tint` when it is not nil, mirrored when `flip` is non-nil, with its
+title below. The edge kinds are `arrow`, `line`, `dashed` and `flow`.
+The `data` slot is a free plist for your application.
+
+`rary-set-backdrop` draws world rectangles with vertical gradients
+below the scene, and `rary-set-hud` draws texts at fixed places on the
+canvas. `rary-clear` keeps them. `rary-hover-functions` gets the
+element under the pointer each time it changes, and
+`rary-drop-functions` gets the moved node IDs at the end of a drag.
 
 | Group | Functions and variables |
 |---|---|
@@ -328,7 +337,9 @@ application.
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
 | View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
-| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
+| Backdrop and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-hud ITEMS)` |
+| Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
+| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |

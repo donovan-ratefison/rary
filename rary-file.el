@@ -78,6 +78,9 @@ PLIST is the value of KEY in the data of ID."
              (unless (memq (rary-node-kind n) '(nil card))
                (list :kind (symbol-name (rary-node-kind n))))
              (and (rary-node-color n) (list :color (rary-node-color n)))
+             (and (rary-node-image n) (list :image (rary-node-image n)))
+             (and (rary-node-tint n) (list :tint (rary-node-tint n)))
+             (and (rary-node-flip n) (list :flip t))
              (and data (list :data data))))))
 
 (defun rary-file--edge-json (e)
@@ -130,7 +133,8 @@ Signal a `user-error' before any write when a data value cannot be saved."
 (defconst rary-file--node-spec
   '((:id rary--id-p t) (:x numberp t) (:y numberp t) (:w numberp t) (:h numberp t)
     (:title stringp) (:text stringp) (:format stringp) (:kind stringp)
-    (:color rary--color-p) (:data rary-file--object-p))
+    (:color rary--color-p) (:image stringp) (:tint rary--color-p) (:flip booleanp)
+    (:data rary-file--object-p))
   "Keys of a node object: (KEY PREDICATE REQUIRED).")
 
 (defconst rary-file--edge-spec
@@ -202,7 +206,9 @@ board.  Drop the edges to unknown nodes with a warning.  Signal a
                                :title (plist-get n :title) :text (plist-get n :text)
                                :format (intern (or (plist-get n :format) "plain"))
                                :kind (intern (or (plist-get n :kind) "card"))
-                               :color (plist-get n :color) :data (plist-get n :data))
+                               :color (plist-get n :color) :image (plist-get n :image)
+                               :tint (plist-get n :tint) :flip (plist-get n :flip)
+                               :data (plist-get n :data))
                          nodes)))
         (cl-loop for e in (rary-file--list json :edges file) for i from 1 do
                  (rary-file--check e rary-file--edge-spec (format "edge %d" i) file)

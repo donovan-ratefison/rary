@@ -65,6 +65,9 @@
 (declare-function rary-core-minimap-hit "rary-core" (board px py))
 (declare-function rary-core-set-node-opacity "rary-core" (board id alpha))
 (declare-function rary-core-bounds "rary-core" (board))
+(declare-function rary-core-set-node-image "rary-core" (board id file tint flip))
+(declare-function rary-core-set-backdrop "rary-core" (board rects))
+(declare-function rary-core-set-hud "rary-core" (board items))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -114,10 +117,14 @@ system packages (Debian: libcairo2-dev libpango1.0-dev pkg-config)"))
   "A node of a board.
 ID is a string.  X, Y, W and H are world units.  TITLE is plain text.
 TEXT is the body source and FORMAT names its format (see
-`rary-format-functions').  KIND is `card', `text' or `frame'.  COLOR is
-an integer #xRRGGBB or nil for the theme.  DATA is a free plist for
-client applications; the framework does not read it."
-  id x y w h title text format kind color data)
+`rary-format-functions').  KIND is `card', `text', `frame' or `image'.
+COLOR is an integer #xRRGGBB or nil for the theme.  IMAGE is the
+absolute file name of an SVG or PNG file, or nil.  Only a node of kind
+`image' draws its image, with its title below it.  TINT is a color or
+nil: with a color, the image is filled with it.  FLIP non-nil draws a
+horizontal mirror of the image.  DATA is a free plist for client
+applications; the framework does not read it."
+  id x y w h title text format kind color image tint flip data)
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
@@ -175,6 +182,21 @@ and Y are the world point of the click.  A function adds items with
   "Functions called with a node ID by the command `rary-rename'.
 They run before the command reads the new title.  A function signals
 a `user-error' to refuse the rename.")
+
+(defvar rary-hover-functions nil
+  "Functions called with HIT, PX and PY when the element under the pointer changes.
+HIT is the new element as `rary-hit' returns it: (node ID PART) or
+\(edge ID).  HIT is nil for the background, the minimap and when the
+pointer is not on the canvas.  A new PART of the same node is a
+change.  PX and PY are the canvas pixel of the pointer, or nil when
+the pointer is not on the canvas.  The functions run in the board
+buffer.  The board tracks the pointer only when this hook is not
+empty.  See `rary-hovered'.")
+
+(defvar rary-drop-functions nil
+  "Functions called with the list of node IDs at the end of a node drag.
+The IDs are the nodes that the drag moved.  The hook runs only when
+the nodes moved, after the last move, in the undo step of the drag.")
 
 (defcustom rary-colors
   '(("Blue" . #xdbeafe) ("Green" . #xdcfce7) ("Yellow" . #xfef3c7) ("Pink" . #xfce7f3)
@@ -245,6 +267,11 @@ A step is a list of entries, the newest first.  An entry is a list
   "Target view (X Y ZOOM) of the last view animation.
 `rary-set-view' sets it to nil.")
 (defvar-local rary--minimap nil "Non-nil when the board shows the minimap.")
+(defvar-local rary--backdrop nil "Rectangles of `rary-set-backdrop'.")
+(defvar-local rary--hud nil "Texts of `rary-set-hud'.")
+(defvar-local rary--hovered nil "Element under the pointer.  See `rary-hovered'.")
+(defvar-local rary--hover-timer nil
+  "Timer that checks the pointer while an element is hovered, or nil.")
 
 (defvar rary--bulk nil
   "When non-nil, mutations do not update the module and do not record undo.
@@ -283,7 +310,8 @@ Bind it around many mutations, then call `rary--sync'.")
 (defconst rary--node-keys
   '((:x . numberp) (:y . numberp) (:w . numberp) (:h . numberp)
     (:title . string-or-null-p) (:text . string-or-null-p)
-    (:format . symbolp) (:kind . symbolp) (:color . rary--color-p) (:data . listp))
+    (:format . symbolp) (:kind . symbolp) (:color . rary--color-p)
+    (:image . string-or-null-p) (:tint . rary--color-p) (:flip . booleanp) (:data . listp))
   "Keys of `rary-update-node' with their predicates.")
 
 (defconst rary--edge-keys
@@ -344,9 +372,20 @@ Do nothing when `rary--bulk' is non-nil."
   (unless rary--bulk
     (apply fn rary--board args)))
 
+(defun rary--send-image (node)
+  "Send the image, the tint and the flip of NODE to the module.
+Do nothing when `rary--bulk' is non-nil."
+  (rary--send #'rary-core-set-node-image (rary-node-id node) (rary-node-image node)
+              (rary-node-tint node) (rary-node-flip node)))
+
 (defun rary--sync ()
   "Send the whole model to the module."
   (rary-core-set-nodes rary--board (vconcat (mapcar #'rary--node-vector (rary-nodes))))
+  ;; The module keeps the image of an ID that stays, but a new ID needs it.
+  (let ((rary--bulk nil))
+    (dolist (n (rary-nodes))
+      (when (rary-node-image n)
+        (rary--send-image n))))
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
   (rary-core-set-selection rary--board (vconcat rary--selected-nodes)
                            (vconcat rary--selected-edges))
@@ -392,10 +431,10 @@ Run `rary-selection-changed-hook' when the selection changes."
 
 (defun rary--free ()
   "Cancel the timers and free the module board."
-  (dolist (timer (list rary--timer rary--anim-timer))
+  (dolist (timer (list rary--timer rary--anim-timer rary--hover-timer))
     (when timer
       (cancel-timer timer)))
-  (setq rary--timer nil rary--anim-timer nil rary--anims nil)
+  (setq rary--timer nil rary--anim-timer nil rary--hover-timer nil rary--anims nil)
   (when rary--board
     (rary-core-board-free rary--board)
     (setq rary--board nil)))
@@ -552,9 +591,10 @@ This function does not display the buffer."
 
 (defun rary-add-node (&rest plist)
   "Add a node from PLIST and return its ID.
-Keys: :id :x :y :w :h :title :text :format :kind :color :data.
-Defaults: x 0, y 0, w 220, h 110, format `plain', kind `card'.
-Without :id, make a new ID.  A duplicate ID signals an error."
+Keys: :id :x :y :w :h :title :text :format :kind :color :image :tint
+:flip :data.  See `rary-node' for the slots.  Defaults: x 0, y 0, w
+220, h 110, format `plain', kind `card'.  Without :id, make a new ID.
+A duplicate ID signals an error."
   (rary--check)
   (let ((id (or (plist-get plist :id) (rary--new-id "n" rary--nodes)))
         (node (make-rary-node :x 0 :y 0 :w 220 :h 110 :format 'plain :kind 'card)))
@@ -565,6 +605,8 @@ Without :id, make a new ID.  A duplicate ID signals an error."
     (puthash id node rary--nodes)
     (push node rary--order)
     (rary--send #'rary-core-put-node (rary--node-vector node))
+    (when (rary-node-image node)
+      (rary--send-image node))
     (rary--record (list #'rary-delete-node id))
     (rary--changed 'add 'node id)
     id))
@@ -573,8 +615,12 @@ Without :id, make a new ID.  A duplicate ID signals an error."
   "Change node ID from PLIST.  Keys are those of `rary-add-node' except :id."
   (rary--check)
   (let* ((node (rary--get-node id))
+         (had-image (rary-node-image node))
          (old (rary--set 'rary-node node rary--node-keys plist)))
     (rary--send #'rary-core-put-node (rary--node-vector node))
+    (when (and (or had-image (rary-node-image node))
+               (cl-some (lambda (key) (plist-member plist key)) '(:image :tint :flip)))
+      (rary--send-image node))
     (rary--record (cl-list* #'rary-update-node id old))
     (rary--changed 'update 'node id)))
 
@@ -717,7 +763,8 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
            collect e))
 
 (defun rary-clear ()
-  "Remove all nodes and edges.  Empty the undo and redo stacks."
+  "Remove all nodes and edges.  Empty the undo and redo stacks.
+Keep the backdrop and the HUD: they are not nodes."
   (rary--check)
   (let ((edges (rary-edges))
         (nodes (rary-nodes)))
@@ -733,6 +780,53 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
       (run-hook-with-args 'rary-change-functions 'delete 'edge (rary-edge-id e)))
     (dolist (n nodes)
       (run-hook-with-args 'rary-change-functions 'delete 'node (rary-node-id n)))))
+
+;;; Public API: backdrop and HUD
+
+(defun rary-set-backdrop (rects)
+  "Draw the rectangles RECTS below the edges and the nodes.
+RECTS is a list of (X0 Y0 X1 Y1 TOP BOTTOM).  X0, Y0 and X1, Y1 are
+world points.  The fill is a vertical gradient from the color TOP at
+Y0 to the color BOTTOM at Y1.  The colors are integers #xRRGGBB.  The
+rectangles draw in order, and the background dots do not draw.  Nil
+removes the backdrop.  The backdrop is not an undo step and is not
+saved.  `rary-clear' keeps it."
+  (rary--check)
+  (cl-check-type rects list)
+  (dolist (r rects)
+    (unless (and (eql (proper-list-p r) 6)
+                 (cl-every #'numberp (take 4 r))
+                 (cl-every (lambda (c) (and c (rary--color-p c))) (nthcdr 4 r)))
+      (error "Bad backdrop rectangle, need (X0 Y0 X1 Y1 TOP BOTTOM): %S" r)))
+  (rary-core-set-backdrop rary--board (vconcat (mapcar #'vconcat rects)))
+  (setq rary--backdrop rects)
+  (rary--schedule))
+
+(defun rary-set-hud (items)
+  "Show the texts ITEMS at fixed places on the canvas, above the scene.
+ITEMS is a list of (TEXT FX PY ALIGN SIZE COLOR).  FX is the anchor x,
+a fraction from 0.0 to 1.0 of the canvas width.  PY is the distance in
+logical pixels from the top of the canvas to the top of the text.  A
+negative PY is from the bottom of the canvas to the bottom of the
+text.  ALIGN is `left', `center' or `right': the side of the text that
+is on the anchor.  SIZE is the font size in points.  COLOR is an
+integer #xRRGGBB, or nil for the title color of the theme.  The view
+does not move the texts.  Nil removes them.  The HUD is not an undo
+step and is not saved.  `rary-clear' keeps it."
+  (rary--check)
+  (cl-check-type items list)
+  (dolist (it items)
+    (unless (pcase it
+              (`(,text ,fx ,py ,align ,size ,color)
+               (and (stringp text) (numberp fx) (numberp py) (memq align '(left center right))
+                    (numberp size) (rary--color-p color))))
+      (error "Bad HUD item, need (TEXT FX PY ALIGN SIZE COLOR): %S" it)))
+  (rary-core-set-hud rary--board
+                     (vconcat (mapcar (pcase-lambda (`(,text ,fx ,py ,align ,size ,color))
+                                        (vector text fx py (symbol-name align) size color))
+                                      items)))
+  (setq rary--hud items)
+  (rary--schedule))
 
 ;;; Public API: selection
 
@@ -966,10 +1060,30 @@ state now."
         (while (funcall (cdr a) 1.0e+INF))
       (funcall (cdr a) nil))))
 
+(defun rary-run-animation (key fn)
+  "Run the animation FN in place of the running animation KEY.
+KEY is any value; `equal' compares two keys.  rary uses the keys
+`view', `layout' and (fade . ID): do not use them.  At each frame, the
+clock calls FN with the time in seconds, and FN returns nil when it
+ends.  FN with the time 1.0e+INF goes to its end state, FN with nil
+stops in its current state; both return nil when the animation ended.
+When `rary-animate' is nil or no window shows the board, run FN to its
+end state now.  See `rary-stop-animation'."
+  (rary--check)
+  (rary--animate key fn))
+
+(defun rary-stop-animation (key &optional finish)
+  "Stop the running animation KEY.  With FINISH, put it at its end state.
+See `rary-run-animation'."
+  (rary--check)
+  (rary--stop key finish))
+
 (defun rary--input ()
-  "Stop the view animation and the layout.  This is in `pre-command-hook'."
-  (rary--stop 'view)
-  (rary--stop 'layout))
+  "Stop the view animation and the layout.  This is in `pre-command-hook'.
+A mouse movement does not stop them."
+  (unless (mouse-movement-p last-input-event)
+    (rary--stop 'view)
+    (rary--stop 'layout)))
 
 (defun rary--shown (window)
   "Start the clock of the board in WINDOW when it needs it.
@@ -1258,6 +1372,69 @@ map of the press: the box of the minimap changes with the view."
                    (- (+ y (* k dy)) (/ (rary--height) 2.0 s))
                    rary--zoom)))
 
+;;; Hover
+
+;; The canvas text has a `help-echo' function.  Emacs calls it at each
+;; pointer move on an image, even without `mouse-fine-grained-tracking'.
+;; It is not a command: `pre-command-hook' does not run and the echo
+;; area keeps its message.  No event comes when the pointer leaves the
+;; canvas, so a timer checks the pointer while an element is hovered.
+;; In a `track-mouse' form (a drag), the hover does not change:
+;; `mouse-pixel-position' clears the flag that makes the next movement
+;; event, so the drag would lose its events.
+
+(defun rary-hovered ()
+  "Return the element under the pointer as `rary-hit' returns it, or nil.
+The value changes only when `rary-hover-functions' is not empty."
+  (rary--check)
+  rary--hovered)
+
+(defun rary--pointer-xy ()
+  "Return the canvas pixel (X . Y) under the pointer, or nil.
+The value is nil when the pointer is not on the canvas of the current
+buffer."
+  (pcase-let* ((`(,frame ,x . ,y) (mouse-pixel-position))
+               (posn (and x (>= x 0) (>= y 0) (posn-at-x-y x y frame)))
+               (win (and posn (posn-window posn))))
+    (and (windowp win) (eq (window-buffer win) (current-buffer))
+         (not (posn-area posn)) (posn-image posn)
+         (rary--event-xy (list 'mouse-movement posn)))))
+
+(defun rary--hover-update (px py)
+  "Set the hovered element to the element at canvas pixel PX, PY.
+PX nil means that the pointer is not on the canvas.  When the element
+changes, run `rary-hover-functions'.  While an element is hovered, a
+timer checks the pointer."
+  (let ((hit (and px (not (rary--minimap-map px py)) (rary-hit px py))))
+    (unless (equal hit rary--hovered)
+      (setq rary--hovered hit)
+      (run-hook-with-args 'rary-hover-functions hit px py))
+    ;; ponytail: poll 5 times a second while an element is hovered;
+    ;; Emacs sends no event when the pointer leaves the canvas.
+    (cond ((and hit (not rary--hover-timer))
+           (setq rary--hover-timer
+                 (run-with-timer 0.2 0.2 #'rary--hover-check (current-buffer))))
+          ((and (not hit) rary--hover-timer)
+           (cancel-timer rary--hover-timer)
+           (setq rary--hover-timer nil)))))
+
+(defun rary--hover-check (buffer)
+  "Update the hovered element of the board in BUFFER from the pointer."
+  (when (and (buffer-live-p buffer) (not track-mouse))
+    (with-current-buffer buffer
+      (let ((xy (and rary-hover-functions (rary--pointer-xy))))
+        (rary--hover-update (car xy) (cdr xy))))))
+
+(defun rary--hover-echo (window _object _pos)
+  "Update the hovered element of the board in WINDOW.  Return nil.
+This is the `help-echo' function of the canvas.  The value nil tells
+Emacs to show no help text."
+  (with-current-buffer (window-buffer window)
+    (when (and rary-hover-functions (not track-mouse))
+      (let ((xy (rary--pointer-xy)))
+        (rary--hover-update (car xy) (cdr xy)))))
+  nil)
+
 ;;; Commands
 
 (defun rary--event-xy (event)
@@ -1366,7 +1543,8 @@ See `rary-mode'.  All model changes of the drag are one undo step."
                      (rary-add-edge id (cadr to)))))
           ('pan (unless (or moved (eq (event-basic-type event) 'mouse-2))
                   (rary-select nil)))
-          ('move (unless moved
+          ('move (if moved
+                     (run-hook-with-args 'rary-drop-functions (mapcar #'car starts))
                    (rary-select (list id))
                    (when (and single (not double))
                      (run-hook-with-args-until-success 'rary-node-click-functions id (car w0) (cdr w0))))))
@@ -1957,7 +2135,7 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   (add-hook 'disable-theme-functions #'rary--theme-changed)
   (let ((inhibit-read-only t))
     (erase-buffer)
-    (insert (propertize " " 'display rary--canvas))
+    (insert (propertize " " 'display rary--canvas 'help-echo #'rary--hover-echo))
     (goto-char (point-min)))
   (rary--send-theme))
 

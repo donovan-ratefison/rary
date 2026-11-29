@@ -103,6 +103,28 @@ Kill the buffers that visit files in it."
         (rary-file-read file)
         (should (eq (rary-edge-kind (rary-edge "ab")) 'flow))))))
 
+(ert-deftest rary-file-test-image-node ()
+  (rary-file-test--in-dir
+    (let ((file (expand-file-name "img.rary" dir))
+          (svg (expand-file-name "s.svg" dir))
+          state)
+      (rary-file-test--with-board
+        (rary-add-node :id "i" :kind 'image :image svg :tint #x2563eb :flip t)
+        (rary-add-node :id "j" :kind 'image :image svg)
+        (rary-file-write file)
+        (setq state (rary-file-test--state)))
+      (let ((text (rary-file-test--contents file)))
+        (should (string-search (format "{\"id\":\"i\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":%S,\"tint\":2450411,\"flip\":true}" svg)
+                               text))
+        ;; Nil values are not written.
+        (should (string-search (format "{\"id\":\"j\",\"x\":0,\"y\":0,\"w\":220,\"h\":110,\"kind\":\"image\",\"image\":%S}" svg)
+                               text)))
+      (rary-file-test--with-board
+        (rary-file-read file)
+        (should (equal (rary-file-test--state) state))
+        (should (eq (rary-node-flip (rary-node "i")) t))
+        (should-not (rary-node-tint (rary-node "j")))))))
+
 (ert-deftest rary-file-test-defaults-omitted ()
   (rary-file-test--in-dir
     (let ((file (expand-file-name "d.rary" dir)))

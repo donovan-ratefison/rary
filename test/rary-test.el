@@ -826,5 +826,200 @@ In batch, the selected window is on a visible frame, so the clock can run."
       (should (equal (rary-pixel-to-world 0.5 0.5) '(1530.0 . 1580.0)))
       (should (= (nth 2 (rary-view)) 2.0)))))
 
+;;; Client API: images, backdrop, HUD, hover, drop, animations
+
+(ert-deftest rary-test-image-node ()
+  (rary-test--clean
+    (rary-test--with-board
+      (let ((real (symbol-function 'rary-core-set-node-image))
+            calls)
+        (cl-letf (((symbol-function 'rary-core-set-node-image)
+                   (lambda (&rest args) (push (cdr args) calls) (apply real args))))
+          (rary-add-node :id "a" :kind 'image :image "/no/a.svg" :tint #x112233 :flip t)
+          (rary-add-node :id "b")
+          (should (equal calls '(("a" "/no/a.svg" #x112233 t))))
+          ;; A node without an image sends nothing, a change of an
+          ;; other key sends nothing.
+          (setq calls nil)
+          (rary-update-node "b" :tint #x445566)
+          (rary-update-node "a" :title "T")
+          (should-not calls)
+          (rary-update-node "a" :flip nil)
+          (should (equal calls '(("a" "/no/a.svg" #x112233 nil))))
+          ;; A removed image sends nil once.
+          (setq calls nil)
+          (rary-update-node "a" :image nil)
+          (rary-update-node "a" :tint nil)
+          (should (equal calls '(("a" nil #x112233 nil))))
+          ;; Undo sends the old values.
+          (setq calls nil)
+          (rary-undo)
+          (rary-undo)
+          (rary-undo)
+          (should (equal (nreverse calls) '(("a" "/no/a.svg" #x112233 nil)
+                                            ("a" "/no/a.svg" #x112233 t))))
+          ;; Copy and paste, delete and undo: the slots follow.
+          (setq calls nil)
+          (rary-select '("a"))
+          (rary-copy)
+          (let* ((id (car (rary-paste)))
+                 (n (rary-node id)))
+            (should (equal (list (rary-node-image n) (rary-node-tint n) (rary-node-flip n))
+                           '("/no/a.svg" #x112233 t)))
+            (should (equal calls (list (list id "/no/a.svg" #x112233 t))))
+            (rary-delete-node "a")
+            (setq calls nil)
+            (rary-undo)
+            (should (equal calls '(("a" "/no/a.svg" #x112233 t))))
+            ;; A sync sends all images: the module needs them for new IDs.
+            (setq calls nil)
+            (rary--sync)
+            (should (equal (sort (mapcar #'car calls) #'string<) (sort (list "a" id) #'string<))))))
+      (should-error (rary-update-node "b" :image 3) :type 'wrong-type-argument)
+      (should-error (rary-update-node "b" :flip 1) :type 'wrong-type-argument)
+      (should-error (rary-update-node "b" :tint "red") :type 'wrong-type-argument))))
+
+(ert-deftest rary-test-backdrop-and-hud ()
+  (rary-test--with-board
+    (let ((real-backdrop (symbol-function 'rary-core-set-backdrop))
+          (real-hud (symbol-function 'rary-core-set-hud))
+          (rects '((-1e6 0 1e6 500 #x87ceeb #xffffff) (0 500 100 600 #x00aa00 #x00aa00)))
+          (items '(("Score" 0.5 10 center 14 nil) ("Left" 0.0 -10 left 12 #xff0000)))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-backdrop)
+                 (lambda (board v) (push v sent) (funcall real-backdrop board v)))
+                ((symbol-function 'rary-core-set-hud)
+                 (lambda (board v) (push v sent) (funcall real-hud board v))))
+        (rary-set-backdrop rects)
+        (should (equal rary--backdrop rects))
+        (should (equal (car sent) [[-1e6 0 1e6 500 #x87ceeb #xffffff]
+                                   [0 500 100 600 #x00aa00 #x00aa00]]))
+        (rary-set-hud items)
+        (should (equal rary--hud items))
+        (should (equal (car sent) [["Score" 0.5 10 "center" 14 nil]
+                                   ["Left" 0.0 -10 "left" 12 #xff0000]]))
+        ;; A bad value sends nothing and changes nothing.
+        (setq sent nil)
+        (should-error (rary-set-backdrop '((0 0 1 1 nil #xffffff))))
+        (should-error (rary-set-backdrop '((0 0 1 #xffffff #xffffff))))
+        (should-error (rary-set-backdrop '((0 0 "1" 1 0 0))))
+        (should-error (rary-set-backdrop [(0 0 1 1 0 0)]) :type 'wrong-type-argument)
+        (should-error (rary-set-hud '(("x" 0.5 10 middle 14 nil))))
+        (should-error (rary-set-hud '((x 0.5 10 left 14 nil))))
+        (should-error (rary-set-hud '(("x" 0.5 10 left 14 "red"))))
+        (should-not sent)
+        (should (equal rary--backdrop rects))
+        (should (equal rary--hud items))
+        ;; `rary-clear' keeps them, nil removes them.
+        (rary-clear)
+        (should (equal (list rary--backdrop rary--hud) (list rects items)))
+        (rary-set-backdrop nil)
+        (rary-set-hud nil)
+        (should (equal sent '([] [])))
+        (should-not (or rary--backdrop rary--hud))))))
+
+(defun rary-test--posn (x y)
+  "Return a mouse position at pixel X, Y of the selected window."
+  (list (selected-window) nil (cons x y) 0 nil 1 nil nil nil nil))
+
+(defun rary-test--drag (events)
+  "Press the mouse button at the first position of EVENTS and drag.
+EVENTS is a list of (X . Y).  The last position is the release."
+  (let* ((start (rary-test--posn (caar events) (cdar events)))
+         (queue (append (mapcar (lambda (xy) (list 'mouse-movement (rary-test--posn (car xy) (cdr xy))))
+                                (butlast (cdr events)))
+                        (let ((end (car (last events))))
+                          (list (list (if (cdr events) 'drag-mouse-1 'mouse-1)
+                                      start (rary-test--posn (car end) (cdr end))))))))
+    (cl-letf (((symbol-function 'read-event) (lambda (&rest _) (pop queue))))
+      (rary-mouse-down (list 'down-mouse-1 start)))))
+
+(ert-deftest rary-test-drop-hook ()
+  (rary-test--with-shown-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (rary-add-node :id "b" :x 300 :y 0 :w 100 :h 50)
+    (let ((s0 (rary-test--state))
+          drops)
+      (add-hook 'rary-drop-functions
+                (lambda (ids)
+                  (push (list ids (rary-node-x (rary-node "a"))) drops)
+                  (rary-update-node "a" :title "Dropped"))
+                nil t)
+      (rary-test--drag '((10 . 10) (30 . 20) (60 . 30) (60 . 30)))
+      ;; The hook runs once, after the last move.
+      (should (equal drops '((("a") 50.0))))
+      (should (equal (rary-node-title (rary-node "a")) "Dropped"))
+      ;; The change of the hook is in the undo step of the drag.
+      (rary-undo)
+      (should (equal (rary-test--state) s0))
+      ;; A click does not run the hook.
+      (setq drops nil)
+      (rary-test--drag '((10 . 10) (10 . 10)))
+      (should-not drops))))
+
+(ert-deftest rary-test-hover ()
+  (let (timer)
+    (rary-test--with-board
+      (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+      (rary-add-node :id "b" :x 300 :y 0 :w 100 :h 50)
+      (rary-add-edge "a" "b" :id "ab")
+      (should (eq (get-text-property (point-min) 'help-echo) #'rary--hover-echo))
+      ;; Without a hook function, the board does not track the pointer.
+      (should-not (rary--hover-echo (selected-window) nil 1))
+      (let (calls)
+        (add-hook 'rary-hover-functions (lambda (&rest args) (push args calls)) nil t)
+        (rary--hover-update 10 10)
+        (rary--hover-update 20 12)
+        (rary--hover-update 200 28)
+        (rary--hover-update 200 300)
+        (rary--hover-update 210 310)
+        (rary--hover-update 310 10)
+        (rary--hover-update 320 20)
+        (rary--hover-update nil nil)
+        ;; One call for each change only.
+        (should (equal (nreverse calls)
+                       '(((node "a" body) 10 10) ((edge "ab") 200 28) (nil 200 300)
+                         ((node "b" body) 310 10) (nil nil nil))))
+        (should-not (rary-hovered))
+        ;; A timer checks the pointer only while an element is hovered.
+        (should-not rary--hover-timer)
+        (rary--hover-update 10 10)
+        (should (equal (rary-hovered) '(node "a" body)))
+        (should (setq timer rary--hover-timer))
+        ;; In batch, the pointer is not on the canvas.
+        (rary--hover-check (current-buffer))
+        (should-not (rary-hovered))
+        (should-not rary--hover-timer)
+        (should-not (memq timer timer-list))
+        (rary--hover-update 10 10)
+        (setq timer rary--hover-timer)))
+    ;; The kill of the board cancels the timer.
+    (should-not (memq timer timer-list))))
+
+(ert-deftest rary-test-run-animation ()
+  (rary-test--with-shown-board
+    (let ((frames 0)
+          state)
+      (rary-run-animation 'mine (lambda (now)
+                                  (cond ((null now) (setq state 'stopped) nil)
+                                        ((= now 1.0e+INF) (setq state 'ended) nil)
+                                        (t (cl-incf frames) t))))
+      (should (assoc 'mine rary--anims))
+      (rary-test--frames 0.05)
+      (should (> frames 0))
+      ;; A mouse movement is not an input: the view motion goes on.
+      (rary-animate-view 100 100 1 10)
+      (let ((last-input-event (list 'mouse-movement (rary-test--posn 1 1))))
+        (rary--input))
+      (should (assq 'view rary--anims))
+      (rary-stop-animation 'mine t)
+      (should (eq state 'ended))
+      (should-not (assoc 'mine rary--anims))
+      ;; Keys are compared with `equal'.
+      (rary-run-animation (cons 'my "key") (lambda (now) (if now t (setq state 'stopped) nil)))
+      (rary-stop-animation (cons 'my "key"))
+      (should (eq state 'stopped))
+      (should-not (assoc (cons 'my "key") rary--anims)))))
+
 (provide 'rary-test)
 ;;; rary-test.el ends here
