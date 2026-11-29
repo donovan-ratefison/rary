@@ -1549,19 +1549,29 @@ board, move the nodes to their end place at once."
                      items))
          (cy (cl-map 'vector (lambda (it) (+ (rary-node-y (car it)) (/ (rary-node-h (car it)) 2.0)))
                      items))
-         (vx (make-vector n 0.0))
-         (vy (make-vector n 0.0))
+         ;; The steps use fixnums in 1/256 world units: float math in
+         ;; Elisp makes a new object for each value, and the garbage
+         ;; collection would stop the animation.  PX, PY are the centers,
+         ;; VX, VY the velocities, PW, PH the half sizes.
+         (px (cl-map 'vector (lambda (v) (round (* 256 v))) cx))
+         (py (cl-map 'vector (lambda (v) (round (* 256 v))) cy))
+         (pw (cl-map 'vector (lambda (v) (round (* 256 v))) hw))
+         (ph (cl-map 'vector (lambda (v) (round (* 256 v))) hh))
+         (vx (make-vector n 0))
+         (vy (make-vector n 0))
          (start (cl-loop for i below n when (aref free i)
                          collect (let ((node (car (aref items i))))
                                    (list (aref ids i) (rary-node-x node) (rary-node-y node)))))
          (index (make-hash-table :test #'equal))
          (degree (make-vector n 0))
-         (gx (/ (cl-loop for i below n when (aref free i) sum (aref cx i)) (max 1 (length start))))
-         (gy (/ (cl-loop for i below n when (aref free i) sum (aref cy i)) (max 1 (length start))))
+         (gx (round (* 256 (/ (cl-loop for i below n when (aref free i) sum (aref cx i))
+                              (max 1 (length start))))))
+         (gy (round (* 256 (/ (cl-loop for i below n when (aref free i) sum (aref cy i))
+                              (max 1 (length start))))))
          (gap rary--layout-gap)
-         ;; Half sizes with half the gap, in 1/16 world units.
-         (bw (cl-map 'vector (lambda (v) (round (* 16 (+ v (/ gap 2))))) hw))
-         (bh (cl-map 'vector (lambda (v) (round (* 16 (+ v (/ gap 2))))) hh))
+         ;; Half sizes with half the gap.
+         (bw (cl-map 'vector (lambda (v) (round (* 256 (+ v (/ gap 2))))) hw))
+         (bh (cl-map 'vector (lambda (v) (round (* 256 (+ v (/ gap 2))))) hh))
          (step 0)
          links)
     (dotimes (i n)
@@ -1573,44 +1583,69 @@ board, move the nodes to their end place at once."
           (cl-incf (aref degree i))
           (cl-incf (aref degree j))
           (push (cons i j) links))))
+    ;; A link is [I J REST DIV]: REST is the rest length of the spring,
+    ;; from the sizes, and DIV divides the pull (see `forces').
+    (setq links
+          (mapcar (pcase-lambda (`(,i . ,j))
+                    (vector i j
+                            (round (* 256 (+ 60.0 (/ (+ (aref hw i) (aref hh i) (aref hw j) (aref hh j))
+                                                     1.5))))
+                            (* 1048576 (min (aref degree i) (aref degree j))
+                               (+ (aref degree i) (aref degree j)))))
+                  links))
     (cl-labels
-        ((put (&optional round)
-           ;; Show the current positions.  They are not undo steps.
-           (let ((rary-inhibit-undo t)
-                 (f (if round #'round #'identity)))
+        ((put ()
+           ;; Show the current positions.  They are not undo steps.  This
+           ;; is the work of `rary-move-node' without the undo entry and
+           ;; the argument lists, which are garbage at each frame.
+           (dotimes (i n)
+             (when-let* (((aref free i))
+                         (id (aref ids i))
+                         (node (gethash id rary--nodes)))
+               (let ((x (/ (- (aref px i) (aref pw i)) 256.0))
+                     (y (/ (- (aref py i) (aref ph i)) 256.0)))
+                 (setf (rary-node-x node) x
+                       (rary-node-y node) y)
+                 (unless rary--bulk
+                   (rary-core-move-node rary--board id x y))
+                 (rary--changed 'update 'node id)))))
+         (finish (&optional end)
+           ;; With END, push apart the boxes that overlap.  Then integer
+           ;; positions, and one undo step from START.
+           (dotimes (i n)
+             (aset cx i (/ (aref px i) 256.0))
+             (aset cy i (/ (aref py i) 256.0)))
+           (when end
+             (rary--separate cx cy hw hh free (/ gap 2)))
+           (let ((rary-inhibit-undo t))
              (dotimes (i n)
                (when (and (aref free i) (gethash (aref ids i) rary--nodes))
-                 (rary-move-node (aref ids i) (funcall f (- (aref cx i) (aref hw i)))
-                                 (funcall f (- (aref cy i) (aref hh i))))))))
-         (finish ()
-           ;; Integer positions, and one undo step from START.
-           (put t)
+                 (rary-move-node (aref ids i) (round (- (aref cx i) (aref hw i)))
+                                 (round (- (aref cy i) (aref hh i)))))))
            (rary-undo-group
              (pcase-dolist (`(,id ,x ,y) start)
                (when (gethash id rary--nodes)
                  (rary--record (list #'rary-move-node id x y) id))))
            nil)
          (forces (alpha)
-           ;; Repulsion and collision for each pair.  This loop uses
-           ;; fixnums in 1/16 world units: float math in Elisp makes a
-           ;; new object for each value, and the garbage collection
-           ;; would cost more than the math.
-           (let ((c (round (* 4000.0 256 alpha)))
-                 (ix (cl-map 'vector (lambda (v) (round (* 16 v))) cx))
-                 (iy (cl-map 'vector (lambda (v) (round (* 16 v))) cy))
-                 (ax (make-vector n 0))
-                 (ay (make-vector n 0)))
+           ;; C: the repulsion; A, G: the spring and the gravity, times 2^20.
+           ;; The push of a pair is a multiple of 1/16 unit: a weaker push
+           ;; is lost.  This keeps the graph as compact as before.
+           (let ((c (round (* 4000.0 4096 alpha)))
+                 (a (round (* 0.7 1048576 alpha)))
+                 (g (round (* 0.05 1048576 alpha))))
+             ;; Repulsion and collision for each pair.
              (dotimes (i n)
-               (let ((xi (aref ix i)) (yi (aref iy i)) (wi (aref bw i)) (hi (aref bh i))
+               (let ((xi (aref px i)) (yi (aref py i)) (wi (aref bw i)) (hi (aref bh i))
                      (fx 0) (fy 0))
                  (cl-loop
                   for j from (1+ i) below n do
                   ;; RX, RY: the push on J, away from I.  I gets the opposite.
-                  (let* ((dx (- (aref ix j) xi))
-                         (dy (- (aref iy j) yi))
-                         (d2 (max 256 (+ (* dx dx) (* dy dy))))
-                         (rx (/ (* c dx) d2))
-                         (ry (/ (* c dy) d2))
+                  (let* ((dx (- (aref px j) xi))
+                         (dy (- (aref py j) yi))
+                         (d2 (max 65536 (+ (* dx dx) (* dy dy))))
+                         (rx (* 16 (/ (* c dx) d2)))
+                         (ry (* 16 (/ (* c dy) d2)))
                          (ox (- (+ wi (aref bw j)) (abs dx)))
                          (oy (- (+ hi (aref bh j)) (abs dy))))
                     (when (and (> ox 0) (> oy 0))
@@ -1619,44 +1654,46 @@ board, move the nodes to their end place at once."
                           (setq rx (+ rx (if (< dx 0) (- (/ ox 4)) (/ ox 4))))
                         (setq ry (+ ry (if (< dy 0) (- (/ oy 4)) (/ oy 4))))))
                     (setq fx (- fx rx) fy (- fy ry))
-                    (aset ax j (+ (aref ax j) rx))
-                    (aset ay j (+ (aref ay j) ry))))
-                 (aset ax i (+ (aref ax i) fx))
-                 (aset ay i (+ (aref ay i) fy))))
+                    (aset vx j (+ (aref vx j) rx))
+                    (aset vy j (+ (aref vy j) ry))))
+                 (aset vx i (+ (aref vx i) fx))
+                 (aset vy i (+ (aref vy i) fy))))
+             ;; Springs on the edges.  The pull K is 0.7 ALPHA (D - REST) / D
+             ;; times 2^20, shared between the two nodes by their degrees.
+             (pcase-dolist (`[,i ,j ,rest ,div] links)
+               (let* ((dx (- (+ (aref px j) (aref vx j)) (+ (aref px i) (aref vx i))))
+                      (dy (- (+ (aref py j) (aref vy j)) (+ (aref py i) (aref vy i))))
+                      ;; The only float of the loop: Elisp has no integer root.
+                      (d (max 256 (truncate (sqrt (+ (* dx dx) (* dy dy))))))
+                      (k (/ (* (- d rest) a) d))
+                      (kx (* dx k))
+                      (ky (* dy k))
+                      (di (aref degree i))
+                      (dj (aref degree j)))
+                 (aset vx j (- (aref vx j) (/ (* kx di) div)))
+                 (aset vy j (- (aref vy j) (/ (* ky di) div)))
+                 (aset vx i (+ (aref vx i) (/ (* kx dj) div)))
+                 (aset vy i (+ (aref vy i) (/ (* ky dj) div)))))
+             ;; Gravity, friction and motion.  A step moves 80 units at most.
              (dotimes (i n)
-               (aset vx i (+ (aref vx i) (/ (aref ax i) 16.0)))
-               (aset vy i (+ (aref vy i) (/ (aref ay i) 16.0)))))
-           ;; Springs on the edges, with a rest length from the sizes.
-           (pcase-dolist (`(,i . ,j) links)
-             (let* ((dx (- (+ (aref cx j) (aref vx j)) (+ (aref cx i) (aref vx i))))
-                    (dy (- (+ (aref cy j) (aref vy j)) (+ (aref cy i) (aref vy i))))
-                    (d (max 1.0 (sqrt (+ (* dx dx) (* dy dy)))))
-                    (rest (+ 60.0 (/ (+ (aref hw i) (aref hh i) (aref hw j) (aref hh j)) 1.5)))
-                    (k (/ (* (- d rest) alpha 0.7) d (min (aref degree i) (aref degree j))))
-                    (bias (/ (float (aref degree i)) (+ (aref degree i) (aref degree j)))))
-               (aset vx j (- (aref vx j) (* dx k bias)))
-               (aset vy j (- (aref vy j) (* dy k bias)))
-               (aset vx i (+ (aref vx i) (* dx k (- 1 bias))))
-               (aset vy i (+ (aref vy i) (* dy k (- 1 bias))))))
-           ;; Gravity, friction and motion.  A step moves 80 units at most.
-           (dotimes (i n)
-             (if (not (aref free i))
-                 (progn (aset vx i 0.0) (aset vy i 0.0))
-               (let* ((ux (* 0.6 (+ (aref vx i) (* (- gx (aref cx i)) 0.05 alpha))))
-                      (uy (* 0.6 (+ (aref vy i) (* (- gy (aref cy i)) 0.05 alpha))))
-                      (sp (sqrt (+ (* ux ux) (* uy uy))))
-                      (c (if (> sp 80.0) (/ 80.0 sp) 1.0)))
-                 (aset vx i (* c ux))
-                 (aset vy i (* c uy))
-                 (aset cx i (+ (aref cx i) (aref vx i)))
-                 (aset cy i (+ (aref cy i) (aref vy i))))))))
+               (if (not (aref free i))
+                   (progn (aset vx i 0) (aset vy i 0))
+                 (let* ((ux (/ (* 3 (+ (aref vx i) (/ (* (- gx (aref px i)) g) 1048576))) 5))
+                        (uy (/ (* 3 (+ (aref vy i) (/ (* (- gy (aref py i)) g) 1048576))) 5))
+                        (s2 (+ (* ux ux) (* uy uy))))
+                   (when (> s2 (* 20480 20480))
+                     (let ((sp (truncate (sqrt s2))))
+                       (setq ux (/ (* ux 20480) sp)
+                             uy (/ (* uy 20480) sp))))
+                   (aset vx i ux)
+                   (aset vy i uy)
+                   (aset px i (+ (aref px i) ux))
+                   (aset py i (+ (aref py i) uy))))))))
       (rary--animate
        'layout
        (lambda (now)
          (cond ((null now) (finish))
-               ((>= step rary--layout-steps)
-                (rary--separate cx cy hw hh free (/ gap 2))
-                (finish))
+               ((>= step rary--layout-steps) (finish t))
                (t (forces (expt 0.001 (/ (float step) rary--layout-steps)))
                   (setq step (1+ step))
                   ;; Without the clock, draw only the end state.
