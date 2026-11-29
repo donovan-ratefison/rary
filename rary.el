@@ -76,7 +76,8 @@
   (unless (and (fboundp 'canvas-refresh) (image-type-available-p 'canvas))
     (user-error "rary needs Emacs 32 built with canvas support"))
   (when rary--module-error
-    (user-error "Cannot load the rary-core module: %s.  Run M-x rary-build-module"
+    (user-error "Cannot load the rary-core module: %s.  Run M-x rary-build-module \
+(it needs cargo) or M-x rary-install-module (it downloads a prebuilt module)"
                 rary--module-error)))
 
 ;;;###autoload
@@ -102,16 +103,87 @@ system packages (Debian: libcairo2-dev libpango1.0-dev pkg-config)"))
            (lib (expand-file-name
                  (concat "release/library_core" (if (eq system-type 'darwin) ".dylib" ".so"))
                  (or (getenv "CARGO_TARGET_DIR") "target")))
-           (dest (expand-file-name (concat "rary-core" module-file-suffix)))
-           (tmp (concat dest ".tmp")))
-      (copy-file lib tmp t)
-      (rename-file tmp dest t)
+           (dest (rary--install-module-file lib)))
       (if (featurep 'rary-core)
           ;; A loaded module cannot be loaded again.
           (message "Built %s; restart Emacs to use the new module" dest)
         (load dest nil t)
         (setq rary--module-error nil)
         (message "Built and loaded %s" dest)))))
+
+(defun rary--install-module-file (file)
+  "Copy the module library FILE to rary-core in the package directory.
+Replace the old file in one step.  Return the new file name."
+  (let* ((dest (expand-file-name (concat "rary-core" module-file-suffix) rary--directory))
+         (tmp (concat dest ".tmp")))
+    (copy-file file tmp t)
+    (rename-file tmp dest t)
+    dest))
+
+(defconst rary-version
+  (progn (require 'lisp-mnt)
+         (lm-version (expand-file-name "rary.el" rary--directory)))
+  "Version of rary, from the Version header of rary.el.")
+
+(defvar rary-module-release-url
+  "https://github.com/donovan-ratefison/rary/releases/download/v%s/"
+  "URL of the release files.  %s is the package version.")
+
+(defun rary--download (url)
+  "Return the content of URL as a unibyte string.
+Signal a `user-error' when the download fails."
+  (let ((buf (condition-case err (url-retrieve-synchronously url t t 60)
+               (error (user-error "Cannot download %s: %s" url (error-message-string err))))))
+    (unless buf
+      (user-error "Cannot download %s" url))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((status (bound-and-true-p url-http-response-status)))
+            (when (and status (/= status 200))
+              (user-error "Cannot download %s: HTTP status %s" url status)))
+          ;; A file URL also starts with a header block.
+          (goto-char (or (bound-and-true-p url-http-end-of-headers) (point-min)))
+          (unless (re-search-forward "^\r?$" nil t)
+            (user-error "Cannot download %s: no header block" url))
+          (buffer-substring-no-properties (1+ (point)) (point-max)))
+      (kill-buffer buf))))
+
+;;;###autoload
+(defun rary-install-module ()
+  "Download the prebuilt module `rary-core' for this platform, then load it.
+Get the library and its SHA-256 checksum from the release of the
+package version at `rary-module-release-url'.  Check the checksum,
+then install the library in the package directory.  Only GNU/Linux
+has prebuilt modules.  `rary-build-module' builds the module from
+the source."
+  (interactive)
+  (unless (eq system-type 'gnu/linux)
+    (user-error "No prebuilt module for %s.  Run M-x rary-build-module" system-type))
+  (require 'url)
+  (let* ((version rary-version)
+         (name (format "rary-core-%s-linux-gnu.so"
+                       (car (split-string system-configuration "-"))))
+         (url (concat (format rary-module-release-url version) name))
+         (data (condition-case err
+                   (rary--download url)
+                 (user-error
+                  (user-error "%s.  The release v%s has no module %s yet.  Run M-x rary-build-module"
+                              (error-message-string err) version name))))
+         (sum (car (split-string (rary--download (concat url ".sha256")))))
+         (tmp (make-temp-file "rary-core" nil ".so")))
+    (unless (equal (secure-hash 'sha256 data) (downcase (or sum "")))
+      (user-error "The checksum of %s does not match.  The module is not installed" url))
+    (unwind-protect
+        (let ((coding-system-for-write 'no-conversion)
+              dest)
+          (write-region data nil tmp nil 'silent)
+          (setq dest (rary--install-module-file tmp))
+          (if (featurep 'rary-core)
+              (message "Installed %s; restart Emacs to use the new module" dest)
+            (load dest nil t)
+            (setq rary--module-error nil)
+            (message "Installed and loaded %s" dest)))
+      (delete-file tmp))))
 
 ;;; Data
 
