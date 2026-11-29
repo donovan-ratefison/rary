@@ -83,7 +83,7 @@ src="${XDG_CACHE_HOME:-$HOME/.cache}/rary/emacs-$commit"
 mkdir -p "$src"
 cd "$src"
 if [ "$(git rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
-  say "fetch Emacs $commit from $EMACS_REPO (one commit, about 100 MB)"
+  say "fetch Emacs $commit from $EMACS_REPO (one commit, about 55 MB)"
   git init -q .
   git fetch --depth 1 "$EMACS_REPO" "$commit"
   git -c advice.detachedHead=false checkout -q FETCH_HEAD
