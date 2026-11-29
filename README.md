@@ -82,6 +82,7 @@ On a board:
 | Double click | On a node, activate it. On the background, add a node. |
 | Right click | Open the context menu of the node, edge or background under the pointer. |
 | Wheel | Zoom at the pointer. |
+| Click or drag in the minimap | Center the view on that point, move the view. |
 | `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
 | `<menu>`, `S-<f10>` | Open the context menu of the selection. |
 | `M-w`, `C-w`, `C-y` | Copy, cut, paste the selected nodes (also between two boards). |
@@ -100,6 +101,8 @@ On a board:
 | `+`, `=`, `-` | Zoom in, zoom out. |
 | `f` | Show all nodes. |
 | `0` | Show the origin at zoom 1. |
+| `m` | Show or hide the minimap. |
+| `L` | Lay out the nodes (the selected nodes when two or more are selected). |
 | `C-x h` | Select all nodes. |
 | `C-g`, `<escape>` | Clear the selection. |
 | `C-/`, `C-_`, `C-x u` | Undo. |
@@ -133,9 +136,10 @@ menu for the selection, at the selected node.
   Duplicate, Delete, Bring to front, Fit height to text. A node with a
   source adds Visit source and Detach from source. A click on a link
   adds Follow link.
-- Edge: Edit label..., Kind (Arrow, Line, Dashed), Delete.
+- Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow), Delete.
 - Background: New node here, Paste here, Paste text as node, Add Org
-  heading here..., Add file here..., Select all, Fit view, Undo, Redo.
+  heading here..., Add file here..., Select all, Fit view, Lay out,
+  Minimap (a toggle), Undo, Redo.
 
 The colors come from the option `rary-colors`. `c` asks for a color
 name, "Default" (the theme color) or "Custom..." (any Emacs color).
@@ -164,6 +168,51 @@ returns the menu:
   menu)
 (add-hook 'rary-context-menu-functions #'my-board-menu)
 ```
+
+## Animation
+
+The edge kind `flow` is an arrow on a faint track with dashes that
+move from the source to the target. Use it to show a direction of
+work, for example the steps of a process.
+
+The view moves with an ease-in-out motion of 0.25 seconds for `f`,
+`0`, `+`, `-` and the keyboard navigation. The wheel and the pan stay
+immediate. New nodes (`n`, paste, duplicate) fade in.
+
+Each board has one animation clock. It runs only while a window shows
+the board and the board has a flow edge or a running animation. A
+buried board or a board with nothing to animate has no timer.
+
+Any input stops a view animation or a layout where it is. Set the
+option `rary-animate` to nil to turn all animations off: then each
+animated change jumps to its end state at once (for accessibility or
+slow machines).
+
+## Minimap
+
+`m` shows or hides the minimap in the bottom right corner. It shows
+all nodes in their colors and the visible part of the board. A press
+in the minimap centers the view on that point, and a drag moves the
+view. The minimap is not an undo step and is not saved in the board
+file. Set the option `rary-minimap` to t to show it on new boards.
+
+## Auto layout
+
+`L` (`M-x rary-layout`) places the nodes with a force-directed
+layout: the nodes push each other away with their sizes, the edges
+pull their nodes together, and a light gravity pulls the nodes to the
+center of their start box. The nodes glide to their place in about
+two seconds, then the layout stops. At the end, no two cards overlap.
+
+- With two or more selected nodes, only the selected nodes move. The
+  other nodes stay in place and push the moving nodes away.
+- Frames do not take part.
+- The whole layout is one undo step. `C-/` puts all nodes back.
+- Any input stops the layout and keeps the current positions.
+
+The layout compares each pair of nodes, so its cost grows with the
+square of the node count. With 150 nodes, one step takes about 5 ms
+when `rary.el` is byte-compiled.
 
 ## Org and Markdown
 
@@ -238,7 +287,8 @@ registers a custom format:
 The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
 color data`, an edge is a `rary-edge` struct with the slots `id from to
-label kind data`. The `data` slot is a free plist for your
+label kind data`. The edge kinds are `arrow`, `line`, `dashed` and
+`flow`. The `data` slot is a free plist for your
 application.
 
 | Group | Functions and variables |
@@ -248,7 +298,8 @@ application.
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
-| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)` |
+| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
+| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
@@ -315,6 +366,10 @@ contract between Emacs Lisp and the module is in
 - The module finds an edge by a linear search when it adds or removes
   one. Boards with very many edges get slower edits.
 - Only GNU/Linux was tested.
+- At 1915 x 990 pixels, a frame with about 150 visible nodes takes
+  about 20 ms to draw and show (the module draw and the canvas
+  refresh), so the layout and the camera moves run at 45 to 55 frames
+  per second on the test machine, not 60.
 
 ## License
 

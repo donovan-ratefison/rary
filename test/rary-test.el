@@ -430,14 +430,15 @@
              (kinds (nth 2 (rary-test--item m 'kind))))
         (should (equal (rary-test--keys m) '(edit-label kind delete)))
         (should (rary-test--enabled m 'edit-label))
-        (should (equal (rary-test--keys kinds) '(arrow line dashed)))
+        (should (equal (rary-test--keys kinds) '(arrow line dashed flow)))
         (should (equal (plist-get (nthcdr 3 (rary-test--item kinds 'line)) :button) '(:radio . t)))
         (funcall (nth 2 (rary-test--item kinds 'dashed)))
         (should (eq (rary-edge-kind (rary-edge "ab")) 'dashed)))
       ;; Background menu: no clipboard, no kill, no redo.
       (let ((m (rary-context-menu nil 10 20)))
         (should (equal (rary-test--keys m)
-                       '(new-node paste paste-text sep-view select-all fit-view undo redo)))
+                       '(new-node paste paste-text sep-view select-all fit-view layout minimap
+                         undo redo)))
         (should-not (rary-test--enabled m 'paste))
         (should-not (rary-test--enabled m 'paste-text))
         (should (rary-test--enabled m 'undo))
@@ -602,6 +603,228 @@
     (should (equal (mapcar #'rary-node-id (rary-nodes)) '("b" "d" "a" "c")))
     (rary-undo)
     (should (equal (mapcar #'rary-node-id (rary-nodes)) '("a" "b" "c" "d")))))
+
+;;; Animation, minimap and layout
+
+(defun rary-test--clock-p ()
+  "Return non-nil when a rary animation timer is in `timer-list'."
+  (cl-find #'rary--tick timer-list :key #'timer--function))
+
+(defmacro rary-test--with-shown-board (&rest body)
+  "Run BODY in a new board buffer shown in the selected window.
+In batch, the selected window is on a visible frame, so the clock can run."
+  (declare (indent 0))
+  `(let ((buf (rary-board-create "*rary-test*"))
+         (old (window-buffer)))
+     (unwind-protect
+         (progn (switch-to-buffer buf)
+                ,@body)
+       (switch-to-buffer old)
+       (kill-buffer buf))))
+
+(defun rary-test--frames (&optional seconds)
+  "Let the timers run for SECONDS (default 0.1)."
+  (let ((end (+ (float-time) (or seconds 0.1))))
+    (while (< (float-time) end)
+      (accept-process-output nil 0.01))))
+
+(ert-deftest rary-test-flow-clock ()
+  (rary-test--with-shown-board
+    (rary-add-node :id "a")
+    (rary-add-node :id "b" :x 400)
+    (rary-add-edge "a" "b" :id "ab")
+    (rary-test--frames)
+    ;; An idle board has no clock.
+    (should-not (rary-test--clock-p))
+    (rary-update-edge "ab" :kind 'flow)
+    (should (rary-test--clock-p))
+    (rary-test--frames)
+    (should (rary-test--clock-p))
+    ;; The clock stops when the last flow edge goes.
+    (rary-delete-edge "ab")
+    (rary-test--frames)
+    (should-not (rary-test--clock-p))
+    (rary-add-edge "a" "b" :id "ab" :kind 'flow)
+    (should (rary-test--clock-p))
+    ;; A buried board has no clock.  Batch has no redisplay, so the
+    ;; test calls the hook that redisplay calls when the board shows again.
+    (switch-to-buffer (get-buffer-create "*rary-test-other*"))
+    (rary-test--frames)
+    (should-not (rary-test--clock-p))
+    (switch-to-buffer buf)
+    (rary--shown (selected-window))
+    (should (rary-test--clock-p))
+    (let ((rary-animate nil))
+      (rary-test--frames)
+      (should-not (rary-test--clock-p)))
+    (rary--clock)
+    (should (rary-test--clock-p))
+    (kill-buffer "*rary-test-other*"))
+  ;; The kill of the board cancels its clock.
+  (should-not (rary-test--clock-p)))
+
+(ert-deftest rary-test-ease ()
+  (should (eql (rary--ease 0) 0.0))
+  (should (eql (rary--ease 1) 1.0))
+  (should (eql (rary--ease 2) 1.0))
+  (should (= (rary--ease 0.5) 0.5))
+  (should (< (rary--ease 0.1) 0.1))
+  (should (> (rary--ease 0.9) 0.9))
+  (should (cl-loop for i from 1 to 100
+                   always (<= (rary--ease (/ (1- i) 100.0)) (rary--ease (/ i 100.0)))))
+  ;; A view animation ends exactly on the target.
+  (rary-test--with-shown-board
+    (rary-set-view 0 0 1)
+    (rary-animate-view 123.25 -40.5 2.5 0.05)
+    (should (assq 'view rary--anims))
+    (rary-test--frames 0.15)
+    (should-not rary--anims)
+    (should (equal (rary-view) '(123.25 -40.5 2.5)))
+    ;; Pan only, without a zoom change.
+    (rary-animate-view 10 20 2.5 0.05)
+    (rary-test--frames 0.15)
+    (should (equal (rary-view) '(10.0 20.0 2.5)))
+    ;; `rary-set-view' and an input stop the motion where it is.
+    (rary-animate-view 1000 1000 1 10)
+    (rary-test--frames 0.05)
+    (rary--input)
+    (should-not rary--anims)
+    (should-not (equal (rary-view) '(1000.0 1000.0 1.0)))))
+
+(ert-deftest rary-test-animate-off ()
+  (rary-test--with-shown-board
+    (let ((rary-animate nil)
+          (alphas nil))
+      (rary-animate-view 5 6 3 10)
+      (should (equal (rary-view) '(5.0 6.0 3.0)))
+      (should-not rary--anims)
+      (rary-add-node :id "a")
+      (cl-letf (((symbol-function 'rary-core-set-node-opacity)
+                 (lambda (_board id alpha) (push (cons id alpha) alphas))))
+        (rary-fade-node "a" 0 1 10))
+      (should (equal (car alphas) '("a" . 1.0)))
+      (should-not rary--anims)
+      (rary-add-node :id "b")
+      (rary-layout)
+      (should-not rary--anims)
+      (should-not (rary-test--overlap-p))
+      (should-not (rary-test--clock-p)))))
+
+(ert-deftest rary-test-fade-new-node ()
+  (rary-test--with-shown-board
+    (let ((id (rary-new-node 0 0)))
+      (should (assoc (cons 'fade id) rary--anims))
+      (rary-test--frames 0.3)
+      (should-not rary--anims))))
+
+(defun rary-test--overlap-p ()
+  "Return the first two nodes that overlap, or nil."
+  (cl-loop for (a . rest) on (rary-nodes)
+           thereis (cl-loop for b in rest
+                            thereis (and (< (rary-node-x a) (+ (rary-node-x b) (rary-node-w b)))
+                                         (< (rary-node-x b) (+ (rary-node-x a) (rary-node-w a)))
+                                         (< (rary-node-y a) (+ (rary-node-y b) (rary-node-h b)))
+                                         (< (rary-node-y b) (+ (rary-node-y a) (rary-node-h a)))
+                                         (list a b)))))
+
+(defun rary-test--distance (a b)
+  "Return the distance between the centers of nodes A and B (IDs)."
+  (let ((a (rary-node a)) (b (rary-node b)))
+    (sqrt (+ (expt (- (+ (rary-node-x a) (/ (rary-node-w a) 2.0))
+                      (+ (rary-node-x b) (/ (rary-node-w b) 2.0)))
+                   2)
+             (expt (- (+ (rary-node-y a) (/ (rary-node-h a) 2.0))
+                      (+ (rary-node-y b) (/ (rary-node-h b) 2.0)))
+                   2)))))
+
+(ert-deftest rary-test-layout ()
+  (rary-test--with-board
+    ;; 30 nodes on top of each other, in a chain.
+    (dotimes (i 30)
+      (rary-add-node :id (format "n%d" i) :x (* 7 (% i 3)) :y (* 5 (% i 4))
+                     :w (+ 160 (* 10 (% i 5))) :h (+ 60 (* 20 (% i 3)))))
+    (dotimes (i 29)
+      (rary-add-edge (format "n%d" i) (format "n%d" (1+ i))))
+    (let ((before (rary-test--state))
+          (steps (length rary--undo)))
+      (rary-layout)
+      (should-not (rary-test--overlap-p))
+      (should-not rary--anims)
+      ;; Integer positions, and one undo step for the whole layout.
+      (should (cl-every (lambda (n) (integerp (rary-node-x n))) (rary-nodes)))
+      (should (= (length rary--undo) (1+ steps)))
+      (rary-undo)
+      (should (equal (rary-test--state) before))
+      (rary-redo)
+      (should-not (rary-test--overlap-p))))
+  ;; Connected nodes end closer than unconnected nodes.
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0)
+    (rary-add-node :id "b" :x 900 :y 300)
+    (rary-add-node :id "c" :x 300 :y 900)
+    (rary-add-node :id "d" :x 1200 :y 1000)
+    (rary-add-edge "a" "b")
+    (rary-add-edge "c" "d")
+    (rary-layout)
+    (should (< (rary-test--distance "a" "b") (min (rary-test--distance "a" "c")
+                                                  (rary-test--distance "b" "c"))))
+    (should (< (rary-test--distance "c" "d") (min (rary-test--distance "b" "d")
+                                                  (rary-test--distance "a" "d")))))
+  ;; Only the given nodes move.
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0)
+    (rary-add-node :id "b" :x 10 :y 10)
+    (rary-add-node :id "c" :x 20 :y 20)
+    (rary-layout '("b" "c"))
+    (should (equal (list (rary-node-x (rary-node "a")) (rary-node-y (rary-node "a"))) '(0 0)))
+    (should-not (rary-test--overlap-p))))
+
+(ert-deftest rary-test-layout-animated ()
+  (rary-test--with-shown-board
+    (dotimes (i 6)
+      (rary-add-node :id (format "n%d" i) :x (* 5 i) :y 0))
+    (let ((steps (length rary--undo)))
+      (rary-layout)
+      (should (assq 'layout rary--anims))
+      (rary-test--frames 0.1)
+      ;; An input stops the layout, keeps the positions, records one step.
+      (let ((x (rary-node-x (rary-node "n5"))))
+        (rary--input)
+        (should-not (assq 'layout rary--anims))
+        (should (= (length rary--undo) (1+ steps)))
+        (should (= (rary-node-x (rary-node "n5")) (round x)))))))
+
+(ert-deftest rary-test-minimap ()
+  (rary-test--with-board
+    (should-not rary--minimap)
+    (rary-toggle-minimap)
+    (should rary--minimap)
+    (should-not rary--undo)
+    (rary-toggle-minimap)
+    (should-not rary--minimap)
+    (let ((rary-minimap t))
+      (with-current-buffer (rary-board-create "*rary-test-2*")
+        (should rary--minimap)
+        (kill-buffer)))
+    ;; A stub of the module: the panel is the pixels 100..300, and a
+    ;; pixel shows the world point 10 times its coordinates.
+    (cl-letf (((symbol-function 'rary-core-minimap-hit)
+               (lambda (_board px py)
+                 (and (<= 100 px 300) (<= 100 py 300) (vector (* 10.0 px) (* 10.0 py))))))
+      (should-not (rary--minimap-map 150 150))
+      (rary-toggle-minimap)
+      (should-not (rary--minimap-map 50 150))
+      (should (equal (rary--minimap-map 150 160) '(1500.0 1600.0 10.0)))
+      ;; The right edge of the panel uses the pixel on the left.
+      (should (equal (rary--minimap-map 300 160) '(3000.0 1600.0 10.0)))
+      (rary-set-view 0 0 2)
+      ;; The canvas is 1 x 1 pixel in batch: the center is at 0.5 pixel.
+      (rary--minimap-center (rary--minimap-map 150 160) 0 0)
+      (should (equal (rary-pixel-to-world 0.5 0.5) '(1500.0 . 1600.0)))
+      ;; A drag of 3, -2 pixels keeps the map of the press.
+      (rary--minimap-center (rary--minimap-map 150 160) 3 -2)
+      (should (equal (rary-pixel-to-world 0.5 0.5) '(1530.0 . 1580.0)))
+      (should (= (nth 2 (rary-view)) 2.0)))))
 
 (provide 'rary-test)
 ;;; rary-test.el ends here

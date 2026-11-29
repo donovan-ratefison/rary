@@ -89,6 +89,20 @@ Kill the buffers that visit files in it."
                                text))
         (should (= (cl-count ?\n text) 9))))))
 
+(ert-deftest rary-file-test-flow-edge ()
+  (rary-file-test--in-dir
+    (let ((file (expand-file-name "flow.rary" dir)))
+      (rary-file-test--with-board
+        (rary-add-node :id "a")
+        (rary-add-node :id "b" :x 300)
+        (rary-add-edge "a" "b" :id "ab" :kind 'flow)
+        (rary-file-write file))
+      (should (string-search "{\"id\":\"ab\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"flow\"}"
+                             (rary-file-test--contents file)))
+      (rary-file-test--with-board
+        (rary-file-read file)
+        (should (eq (rary-edge-kind (rary-edge "ab")) 'flow))))))
+
 (ert-deftest rary-file-test-defaults-omitted ()
   (rary-file-test--in-dir
     (let ((file (expand-file-name "d.rary" dir)))

@@ -26,3 +26,9 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A double click or `RET` on a node loads `rary-text` when no function opens an editor, so `make demo` can edit the nodes.
 - The node editor in a side window (`o`, or `rary-text-edit-display` set to `side-window`).
 - Demos (`rary-demo`, `rary-text-demo`) and benchmarks.
+- Edge kind `flow`: dashes that move from the source to the target, in the context menu and in board files.
+- An animation clock for each board that runs only while the board is shown and has something to animate; the option `rary-animate` turns all animations off.
+- `rary-animate-view`: view moves with an ease-in-out motion; `f`, `0`, `+`, `-` and the keyboard navigation use it.
+- `rary-fade-node`; new, pasted and duplicated nodes fade in.
+- Minimap (`m`, `rary-toggle-minimap`, option `rary-minimap`): a press centers the view, a drag moves it.
+- Auto layout (`L`, `rary-layout`): a force-directed layout without overlaps, animated, one undo step, stopped by any input.

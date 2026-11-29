@@ -60,6 +60,11 @@
 (declare-function rary-core-text-height "rary-core" (board id))
 (declare-function rary-core-text-index-at "rary-core" (board id x y))
 (declare-function rary-core-set-pixel-scale "rary-core" (board scale))
+(declare-function rary-core-set-time "rary-core" (board seconds))
+(declare-function rary-core-set-minimap "rary-core" (board flag))
+(declare-function rary-core-minimap-hit "rary-core" (board px py))
+(declare-function rary-core-set-node-opacity "rary-core" (board id alpha))
+(declare-function rary-core-bounds "rary-core" (board))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -116,7 +121,8 @@ client applications; the framework does not read it."
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
-LABEL is plain text.  KIND is `arrow', `line' or `dashed'.  DATA is a
+LABEL is plain text.  KIND is `arrow', `line', `dashed' or `flow' (an
+arrow with dashes that move from FROM to TO, see `rary-animate').  DATA is a
 free plist for client applications; the framework does not read it."
   id from to label kind data)
 
@@ -177,6 +183,19 @@ a `user-error' to refuse the rename.")
 An alist (NAME . COLOR), COLOR is an integer #xRRGGBB."
   :type '(alist :key-type string :value-type natnum))
 
+(defcustom rary-animate t
+  "Non-nil means that boards animate.
+The animations are the dashes of `flow' edges, the view moves of
+`rary-animate-view', the fades of `rary-fade-node' and the motion of
+`rary-layout'.  Nil turns them all off: each animated change jumps to
+its end state at once."
+  :type 'boolean)
+
+(defcustom rary-minimap nil
+  "Non-nil means that a new board shows the minimap.
+`rary-toggle-minimap' shows or hides the minimap of one board."
+  :type 'boolean)
+
 (defcustom rary-undo-limit 200
   "Maximum number of undo steps of a board."
   :type 'natnum)
@@ -219,6 +238,13 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--step nil "Functions of the step that is open.")
 (defvar-local rary--depth 0 "Depth of the open `rary-undo-group' forms.")
 (defvar-local rary--moved nil "Hash table of the node IDs moved in the open step.")
+(defvar-local rary--anims nil
+  "Running animations, an alist (KEY . FUNCTION).  See `rary--animate'.")
+(defvar-local rary--anim-timer nil "Timer of the next animation frame, or nil.")
+(defvar-local rary--view-goal nil
+  "Target view (X Y ZOOM) of the last view animation.
+`rary-set-view' sets it to nil.")
+(defvar-local rary--minimap nil "Non-nil when the board shows the minimap.")
 
 (defvar rary--bulk nil
   "When non-nil, mutations do not update the module and do not record undo.
@@ -324,7 +350,8 @@ Do nothing when `rary--bulk' is non-nil."
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
   (rary-core-set-selection rary--board (vconcat rary--selected-nodes)
                            (vconcat rary--selected-edges))
-  (rary--schedule))
+  (rary--schedule)
+  (rary--clock))
 
 (defun rary--schedule ()
   "Mark the board dirty and start one redraw timer if none is pending."
@@ -364,10 +391,11 @@ Run `rary-selection-changed-hook' when the selection changes."
   (plist-get (cdr rary--canvas) :data-height))
 
 (defun rary--free ()
-  "Cancel the redraw timer and free the module board."
-  (when rary--timer
-    (cancel-timer rary--timer)
-    (setq rary--timer nil))
+  "Cancel the timers and free the module board."
+  (dolist (timer (list rary--timer rary--anim-timer))
+    (when timer
+      (cancel-timer timer)))
+  (setq rary--timer nil rary--anim-timer nil rary--anims nil)
   (when rary--board
     (rary-core-board-free rary--board)
     (setq rary--board nil)))
@@ -637,6 +665,8 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
     (rary--record (list #'rary-delete-edge id))
     (rary--changed 'add 'edge id)
+    (when (eq (rary-edge-kind edge) 'flow)
+      (rary--clock))
     id))
 
 (defun rary-update-edge (id &rest plist)
@@ -646,7 +676,9 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
          (old (rary--set 'rary-edge edge rary--edge-keys plist)))
     (rary--send #'rary-core-put-edge (rary--edge-vector edge))
     (rary--record (cl-list* #'rary-update-edge id old))
-    (rary--changed 'update 'edge id)))
+    (rary--changed 'update 'edge id)
+    (when (eq (rary-edge-kind edge) 'flow)
+      (rary--clock))))
 
 (defun rary-delete-edge (id)
   "Delete edge ID."
@@ -766,39 +798,48 @@ degree cone of DIR from the center of FROM."
   (rary--check)
   (list rary--view-x rary--view-y rary--zoom))
 
-(defun rary-set-view (x y zoom)
-  "Show world point X, Y at the top left, with ZOOM clamped to 0.1..4.0."
-  (rary--check)
+(defun rary--put-view (x y zoom)
+  "Set the view to X, Y and ZOOM, clamped to 0.1..4.0, and schedule a redraw."
   (setq rary--view-x (float x)
         rary--view-y (float y)
         rary--zoom (min 4.0 (max 0.1 (float zoom))))
   (rary--schedule))
 
-(defun rary-fit-view ()
-  "Set the view so that all nodes are visible with a margin."
+(defun rary-set-view (x y zoom)
+  "Show world point X, Y at the top left, with ZOOM clamped to 0.1..4.0.
+Stop the view animation."
   (rary--check)
-  (if (null rary--order)
-      (rary-set-view 0 0 1.0)
-    (let ((margin 40.0)
-          (w (rary--width))
-          (h (rary--height)))
-      (cl-loop for n in rary--order
-               minimize (rary-node-x n) into x0
-               minimize (rary-node-y n) into y0
-               maximize (+ (rary-node-x n) (rary-node-w n)) into x1
-               maximize (+ (rary-node-y n) (rary-node-h n)) into y1
-               finally do
-               (let* ((fit (min (/ (max 1.0 (- w (* 2 margin))) (max 1.0 (- x1 x0)))
-                                (/ (max 1.0 (- h (* 2 margin))) (max 1.0 (- y1 y0)))))
-                      (zoom (min 4.0 (max 0.1 (/ fit rary--scale))))
-                      (s (* zoom rary--scale)))
-                 (rary-set-view (- (/ (+ x0 x1) 2.0) (/ w 2.0 s))
-                                (- (/ (+ y0 y1) 2.0) (/ h 2.0 s))
-                                zoom))))))
+  (rary--stop 'view)
+  (setq rary--view-goal nil)
+  (rary--put-view x y zoom))
+
+(defun rary--fit-target (&optional margin max-zoom)
+  "Return the view (X Y ZOOM) that shows all nodes.
+MARGIN is in pixels (default 40).  MAX-ZOOM caps the zoom (default
+4.0).  Without nodes, return the world origin at zoom 1."
+  (pcase (rary-core-bounds rary--board)
+    ('nil (list 0.0 0.0 1.0))
+    (`[,x ,y ,bw ,bh]
+     (let* ((margin (or margin 40.0))
+            (w (rary--width))
+            (h (rary--height))
+            (fit (min (/ (max 1.0 (- w (* 2 margin))) (max 1.0 bw))
+                      (/ (max 1.0 (- h (* 2 margin))) (max 1.0 bh))))
+            (zoom (min (or max-zoom 4.0) 4.0 (max 0.1 (/ fit rary--scale))))
+            (s (* zoom rary--scale)))
+       (list (- (+ x (/ bw 2.0)) (/ w 2.0 s)) (- (+ y (/ bh 2.0)) (/ h 2.0 s)) zoom)))))
+
+(defun rary-fit-view ()
+  "Show all nodes with a margin of 40 pixels, with a short animation.
+Without nodes, show the world origin at zoom 1."
+  (interactive)
+  (rary--check)
+  (apply #'rary-animate-view (rary--fit-target)))
 
 (defun rary-reveal-node (id)
   "Pan the view the minimum amount to show node ID with a margin of 20 pixels.
-Keep the zoom.  When the node is larger than the view, show its top left."
+Keep the zoom.  When the node is larger than the view, show its top
+left.  The view moves with a short animation."
   (rary--check)
   (let* ((n (rary--get-node id))
          (s (* rary--zoom rary--scale))
@@ -807,9 +848,9 @@ Keep the zoom.  When the node is larger than the view, show its top left."
                 (cond ((< (- x m) v) (- x m))
                       ((> (+ x w m) (+ v size)) (min (- x m) (- (+ x w m) size)))
                       (t v))))
-      (rary-set-view (start rary--view-x (rary-node-x n) (rary-node-w n) (/ (rary--width) s))
-                     (start rary--view-y (rary-node-y n) (rary-node-h n) (/ (rary--height) s))
-                     rary--zoom))))
+      (rary-animate-view (start rary--view-x (rary-node-x n) (rary-node-w n) (/ (rary--width) s))
+                         (start rary--view-y (rary-node-y n) (rary-node-h n) (/ (rary--height) s))
+                         rary--zoom))))
 
 (defun rary-pixel-to-world (px py)
   "Return the world point (X . Y) at canvas pixel PX, PY."
@@ -850,6 +891,373 @@ window shows the board."
                                rary--view-x rary--view-y (* rary--zoom rary--scale))
         (canvas-refresh rary--canvas)))))
 
+;;; Animation
+
+;; One clock for each board: a one-shot timer that draws a frame and
+;; plans the next one.  It runs only while a window shows the board
+;; and the board has a running animation or a flow edge.  A one-shot
+;; timer does not run frames late to catch up, as a repeat timer does.
+
+(defconst rary--frame-time (/ 1.0 60) "Seconds between two animation frames.")
+
+(defun rary--ease (u)
+  "Return the ease-in-out value of U for a motion from 0 to 1.
+U is clamped to 0..1.  The curve is a cubic, slow at the two ends.
+It gives exactly 0.0 for 0 and exactly 1.0 for 1."
+  (let ((u (min 1.0 (max 0.0 (float u)))))
+    (if (< u 0.5)
+        (* 4 u u u)
+      (- 1 (/ (expt (- 2 (* 2 u)) 3) 2)))))
+
+(defun rary--visible-p ()
+  "Return non-nil when a window on a visible frame shows the board."
+  (get-buffer-window nil 'visible))
+
+(defun rary--flow-p ()
+  "Return non-nil when the board has a flow edge."
+  (cl-loop for e being the hash-values of rary--edges thereis (eq (rary-edge-kind e) 'flow)))
+
+(defun rary--clock ()
+  "Start the animation clock when the board has something to animate."
+  (when (and (not rary--anim-timer) rary--board (rary--visible-p)
+             (or rary--anims (and rary-animate (rary--flow-p))))
+    (setq rary--anim-timer (run-with-timer 0 nil #'rary--tick (current-buffer)))))
+
+(defun rary--tick (buffer)
+  "Draw one animation frame of the board in BUFFER and plan the next one.
+When no window shows the board or `rary-animate' is nil, put the
+animations at their end state and stop the clock."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq rary--anim-timer nil)
+      (let ((now (float-time)))
+        (if (not (and rary-animate (rary--visible-p)))
+            (while rary--anims
+              (rary--stop (caar rary--anims) t))
+          (dolist (a rary--anims)
+            (unless (funcall (cdr a) now)
+              (setq rary--anims (delq a rary--anims))))
+          (rary-core-set-time rary--board now)
+          (rary-redraw)
+          (when (or rary--anims (rary--flow-p))
+            (setq rary--anim-timer
+                  (run-with-timer (max 0 (- (+ now rary--frame-time) (float-time))) nil
+                                  #'rary--tick buffer))))))))
+
+(defun rary--animate (key fn)
+  "Run the animation FN in place of the running animation KEY.
+KEY is `view', `layout' or (fade . ID).  At each frame, the clock
+calls FN with the time in seconds, and FN returns nil when it ends.
+FN with the time 1.0e+INF goes to its end state, FN with nil stops in
+its current state; both return nil when the animation ended.  When
+`rary-animate' is nil or no window shows the board, run FN to its end
+state now."
+  (rary--stop key)
+  (if (not (and rary-animate (rary--visible-p)))
+      (while (funcall fn 1.0e+INF))
+    (push (cons key fn) rary--anims)
+    (rary--clock)))
+
+(defun rary--stop (key &optional finish)
+  "Stop the running animation KEY.  With FINISH, put it at its end state."
+  (when-let* ((a (assoc key rary--anims)))
+    (setq rary--anims (delq a rary--anims))
+    (if finish
+        (while (funcall (cdr a) 1.0e+INF))
+      (funcall (cdr a) nil))))
+
+(defun rary--input ()
+  "Stop the view animation and the layout.  This is in `pre-command-hook'."
+  (rary--stop 'view)
+  (rary--stop 'layout))
+
+(defun rary--shown (window)
+  "Start the clock of the board in WINDOW when it needs it.
+This is in `window-buffer-change-functions'."
+  (with-current-buffer (window-buffer window)
+    (rary--clock)))
+
+(defun rary-animate-view (x y zoom &optional seconds)
+  "Move the view to X, Y and ZOOM in SECONDS with an ease-in-out motion.
+SECONDS defaults to 0.25.  X, Y is the world point at the top left
+and ZOOM is clamped to 0.1..4.0, as for `rary-set-view'.  The zoom
+changes at a constant rate in log space around the world point that
+has the same pixel in the start view and in the end view, so the
+motion has no jump.  The motion ends exactly on the target.
+`rary-set-view' and a new input stop it.  When `rary-animate' is nil
+or no window shows the board, set the view at once."
+  (rary--check)
+  (let* ((x1 (float x))
+         (y1 (float y))
+         (z1 (min 4.0 (max 0.1 (float zoom))))
+         (x0 rary--view-x)
+         (y0 rary--view-y)
+         (z0 rary--zoom)
+         (r (log (/ z1 z0)))
+         ;; The fixed world point: z0 (P - V0) = z1 (P - V1).
+         (px (and (> (abs r) 1e-4) (/ (- (* z1 x1) (* z0 x0)) (- z1 z0))))
+         (py (and px (/ (- (* z1 y1) (* z0 y0)) (- z1 z0))))
+         (seconds (or seconds 0.25))
+         (start (float-time)))
+    (setq rary--view-goal (list x1 y1 z1))
+    (rary--animate
+     'view
+     (lambda (now)
+       (when now
+         (let* ((u (rary--ease (/ (- now start) seconds)))
+                (z (* z0 (exp (* r u)))))
+           (cond ((= u 1.0) (rary--put-view x1 y1 z1))
+                 (px (rary--put-view (- px (/ (* z0 (- px x0)) z)) (- py (/ (* z0 (- py y0)) z)) z))
+                 (t (rary--put-view (+ x0 (* u (- x1 x0))) (+ y0 (* u (- y1 y0))) z)))
+           (< u 1.0)))))))
+
+(defun rary-fade-node (id from to &optional seconds)
+  "Change the opacity of node ID from FROM to TO in SECONDS (default 0.15).
+FROM and TO are numbers from 0.0 to 1.0.  An input does not stop a
+fade.  When `rary-animate' is nil or no window shows the board, set the
+opacity TO at once."
+  (rary--check)
+  (rary--get-node id)
+  (let ((start (float-time))
+        (seconds (or seconds 0.15)))
+    (rary--send #'rary-core-set-node-opacity id (min 1.0 (max 0.0 (float from))))
+    (rary--animate
+     (cons 'fade id)
+     (lambda (now)
+       (when (gethash id rary--nodes)
+         (let ((u (if now (min 1.0 (/ (- now start) seconds)) 1.0)))
+           (rary--send #'rary-core-set-node-opacity id
+                       (min 1.0 (max 0.0 (+ from (* u (- to from))))))
+           (rary--schedule)
+           (< u 1.0)))))))
+
+(defun rary--fade-in (ids)
+  "Fade in the new nodes IDS quickly."
+  (dolist (id ids)
+    (rary-fade-node id 0.0 1.0)))
+
+;;; Layout
+
+(defconst rary--layout-steps 110
+  "Steps of a layout.  The clock runs one step at each frame.")
+
+(defconst rary--layout-gap 40.0
+  "Gap in world units that the layout keeps between two cards.")
+
+(defun rary--layout-nodes (node-ids)
+  "Return the nodes of a layout of NODE-IDS: a list (NODE . FREE).
+All nodes except frames take part.  FREE is non-nil for a node that
+moves: a node of NODE-IDS, or every node when NODE-IDS is nil."
+  (cl-loop for n in (rary-nodes)
+           unless (eq (rary-node-kind n) 'frame)
+           collect (cons n (or (null node-ids) (member (rary-node-id n) node-ids)))))
+
+(defun rary--separate (cx cy hw hh free gap)
+  "Push apart the overlapping boxes of a layout until no two overlap.
+CX, CY are the center vectors, HW, HH the half sizes, FREE the vector
+of the moving nodes.  GAP is the minimum gap.  Stop after 200 passes."
+  (let ((n (length cx)) (pass 0) (again t))
+    (while (and again (< pass 200))
+      (setq again nil pass (1+ pass))
+      (dotimes (i n)
+        (cl-loop
+         for j from (1+ i) below n do
+         (let* ((dx (- (aref cx j) (aref cx i)))
+                (dy (- (aref cy j) (aref cy i)))
+                (ox (- (+ (aref hw i) (aref hw j) gap) (abs dx)))
+                (oy (- (+ (aref hh i) (aref hh j) gap) (abs dy))))
+           (when (and (> ox 0) (> oy 0) (or (aref free i) (aref free j)))
+             (setq again t)
+             ;; Move along the axis with the smaller overlap.  A fixed
+             ;; node does not move: the free node moves the full amount.
+             (let* ((fi (if (aref free i) (if (aref free j) 0.5 1.0) 0.0))
+                    (fj (- 1.0 fi)))
+               (if (< ox oy)
+                   (let ((d (* (if (< dx 0) -1 1) (+ ox 0.5))))
+                     (aset cx i (- (aref cx i) (* fi d)))
+                     (aset cx j (+ (aref cx j) (* fj d))))
+                 (let ((d (* (if (< dy 0) -1 1) (+ oy 0.5))))
+                   (aset cy i (- (aref cy i) (* fi d)))
+                   (aset cy j (+ (aref cy j) (* fj d)))))))))))))
+
+(defun rary-layout (&optional node-ids)
+  "Place the nodes with a force-directed layout and animate the motion.
+NODE-IDS are the nodes that move.  Without NODE-IDS (interactively:
+when less than two nodes are selected), all nodes move.  The other
+nodes stay in place.  Frames do not take part.
+
+The nodes push each other away, with their sizes, an edge pulls its
+two nodes together and a light gravity pulls the nodes to the center
+of their start box.  At the end, no two cards overlap.  The nodes
+glide to their place in about two seconds, then the layout stops.
+The whole layout is one undo step.  Any input stops it and keeps the
+current positions.  When `rary-animate' is nil or no window shows the
+board, move the nodes to their end place at once."
+  (interactive (list (and (cdr (rary-selected-nodes)) (rary-selected-nodes))))
+  (rary--check)
+  ;; ponytail: O(n^2) pair loop in Elisp, good to about 150 nodes at 60
+  ;; frames per second byte-compiled; use a grid or Barnes-Hut beyond.
+  (let* ((items (vconcat (rary--layout-nodes node-ids)))
+         (n (length items))
+         (ids (cl-map 'vector (lambda (it) (rary-node-id (car it))) items))
+         (free (cl-map 'vector #'cdr items))
+         (hw (cl-map 'vector (lambda (it) (/ (rary-node-w (car it)) 2.0)) items))
+         (hh (cl-map 'vector (lambda (it) (/ (rary-node-h (car it)) 2.0)) items))
+         (cx (cl-map 'vector (lambda (it) (+ (rary-node-x (car it)) (/ (rary-node-w (car it)) 2.0)))
+                     items))
+         (cy (cl-map 'vector (lambda (it) (+ (rary-node-y (car it)) (/ (rary-node-h (car it)) 2.0)))
+                     items))
+         (vx (make-vector n 0.0))
+         (vy (make-vector n 0.0))
+         (start (cl-loop for i below n when (aref free i)
+                         collect (let ((node (car (aref items i))))
+                                   (list (aref ids i) (rary-node-x node) (rary-node-y node)))))
+         (index (make-hash-table :test #'equal))
+         (degree (make-vector n 0))
+         (gx (/ (cl-loop for i below n when (aref free i) sum (aref cx i)) (max 1 (length start))))
+         (gy (/ (cl-loop for i below n when (aref free i) sum (aref cy i)) (max 1 (length start))))
+         (gap rary--layout-gap)
+         ;; Half sizes with half the gap, in 1/16 world units.
+         (bw (cl-map 'vector (lambda (v) (round (* 16 (+ v (/ gap 2))))) hw))
+         (bh (cl-map 'vector (lambda (v) (round (* 16 (+ v (/ gap 2))))) hh))
+         (step 0)
+         links)
+    (dotimes (i n)
+      (puthash (aref ids i) i index))
+    (dolist (e (rary-edges))
+      (let ((i (gethash (rary-edge-from e) index))
+            (j (gethash (rary-edge-to e) index)))
+        (when (and i j (/= i j))
+          (cl-incf (aref degree i))
+          (cl-incf (aref degree j))
+          (push (cons i j) links))))
+    (cl-labels
+        ((put (&optional round)
+           ;; Show the current positions.  They are not undo steps.
+           (let ((rary-inhibit-undo t)
+                 (f (if round #'round #'identity)))
+             (dotimes (i n)
+               (when (and (aref free i) (gethash (aref ids i) rary--nodes))
+                 (rary-move-node (aref ids i) (funcall f (- (aref cx i) (aref hw i)))
+                                 (funcall f (- (aref cy i) (aref hh i))))))))
+         (finish ()
+           ;; Integer positions, and one undo step from START.
+           (put t)
+           (rary-undo-group
+             (pcase-dolist (`(,id ,x ,y) start)
+               (when (gethash id rary--nodes)
+                 (rary--record (list #'rary-move-node id x y) id))))
+           nil)
+         (forces (alpha)
+           ;; Repulsion and collision for each pair.  This loop uses
+           ;; fixnums in 1/16 world units: float math in Elisp makes a
+           ;; new object for each value, and the garbage collection
+           ;; would cost more than the math.
+           (let ((c (round (* 4000.0 256 alpha)))
+                 (ix (cl-map 'vector (lambda (v) (round (* 16 v))) cx))
+                 (iy (cl-map 'vector (lambda (v) (round (* 16 v))) cy))
+                 (ax (make-vector n 0))
+                 (ay (make-vector n 0)))
+             (dotimes (i n)
+               (let ((xi (aref ix i)) (yi (aref iy i)) (wi (aref bw i)) (hi (aref bh i))
+                     (fx 0) (fy 0))
+                 (cl-loop
+                  for j from (1+ i) below n do
+                  ;; RX, RY: the push on J, away from I.  I gets the opposite.
+                  (let* ((dx (- (aref ix j) xi))
+                         (dy (- (aref iy j) yi))
+                         (d2 (max 256 (+ (* dx dx) (* dy dy))))
+                         (rx (/ (* c dx) d2))
+                         (ry (/ (* c dy) d2))
+                         (ox (- (+ wi (aref bw j)) (abs dx)))
+                         (oy (- (+ hi (aref bh j)) (abs dy))))
+                    (when (and (> ox 0) (> oy 0))
+                      ;; The boxes overlap: push along the smaller overlap.
+                      (if (< ox oy)
+                          (setq rx (+ rx (if (< dx 0) (- (/ ox 4)) (/ ox 4))))
+                        (setq ry (+ ry (if (< dy 0) (- (/ oy 4)) (/ oy 4))))))
+                    (setq fx (- fx rx) fy (- fy ry))
+                    (aset ax j (+ (aref ax j) rx))
+                    (aset ay j (+ (aref ay j) ry))))
+                 (aset ax i (+ (aref ax i) fx))
+                 (aset ay i (+ (aref ay i) fy))))
+             (dotimes (i n)
+               (aset vx i (+ (aref vx i) (/ (aref ax i) 16.0)))
+               (aset vy i (+ (aref vy i) (/ (aref ay i) 16.0)))))
+           ;; Springs on the edges, with a rest length from the sizes.
+           (pcase-dolist (`(,i . ,j) links)
+             (let* ((dx (- (+ (aref cx j) (aref vx j)) (+ (aref cx i) (aref vx i))))
+                    (dy (- (+ (aref cy j) (aref vy j)) (+ (aref cy i) (aref vy i))))
+                    (d (max 1.0 (sqrt (+ (* dx dx) (* dy dy)))))
+                    (rest (+ 60.0 (/ (+ (aref hw i) (aref hh i) (aref hw j) (aref hh j)) 1.5)))
+                    (k (/ (* (- d rest) alpha 0.7) d (min (aref degree i) (aref degree j))))
+                    (bias (/ (float (aref degree i)) (+ (aref degree i) (aref degree j)))))
+               (aset vx j (- (aref vx j) (* dx k bias)))
+               (aset vy j (- (aref vy j) (* dy k bias)))
+               (aset vx i (+ (aref vx i) (* dx k (- 1 bias))))
+               (aset vy i (+ (aref vy i) (* dy k (- 1 bias))))))
+           ;; Gravity, friction and motion.  A step moves 80 units at most.
+           (dotimes (i n)
+             (if (not (aref free i))
+                 (progn (aset vx i 0.0) (aset vy i 0.0))
+               (let* ((ux (* 0.6 (+ (aref vx i) (* (- gx (aref cx i)) 0.05 alpha))))
+                      (uy (* 0.6 (+ (aref vy i) (* (- gy (aref cy i)) 0.05 alpha))))
+                      (sp (sqrt (+ (* ux ux) (* uy uy))))
+                      (c (if (> sp 80.0) (/ 80.0 sp) 1.0)))
+                 (aset vx i (* c ux))
+                 (aset vy i (* c uy))
+                 (aset cx i (+ (aref cx i) (aref vx i)))
+                 (aset cy i (+ (aref cy i) (aref vy i))))))))
+      (rary--animate
+       'layout
+       (lambda (now)
+         (cond ((null now) (finish))
+               ((>= step rary--layout-steps)
+                (rary--separate cx cy hw hh free (/ gap 2))
+                (finish))
+               (t (forces (expt 0.001 (/ (float step) rary--layout-steps)))
+                  (setq step (1+ step))
+                  ;; Without the clock, draw only the end state.
+                  (unless (= now 1.0e+INF)
+                    (put))
+                  t)))))))
+
+;;; Minimap
+
+(defun rary-toggle-minimap ()
+  "Show or hide the minimap in the bottom right corner of the board.
+A press in the minimap centers the view on that point, and a drag
+moves the view.  The minimap is not an undo step and is not saved.
+The option `rary-minimap' sets it for new boards."
+  (interactive)
+  (rary--check)
+  (setq rary--minimap (not rary--minimap))
+  (rary-core-set-minimap rary--board rary--minimap)
+  (rary--schedule))
+
+(defun rary--minimap-map (px py)
+  "Return the minimap map at canvas pixel PX, PY, or nil outside the minimap.
+The value is (X Y K): the world point X, Y that the minimap shows at
+the pixel, and K, the world units of one minimap pixel."
+  (when-let* ((rary--minimap)
+              (p (rary-core-minimap-hit rary--board px py)))
+    ;; The map is linear with the same scale on the two axes.
+    (let ((q (rary-core-minimap-hit rary--board (1+ px) py)))
+      (list (aref p 0) (aref p 1)
+            (if q
+                (- (aref q 0) (aref p 0))
+              (- (aref p 0) (aref (rary-core-minimap-hit rary--board (1- px) py) 0)))))))
+
+(defun rary--minimap-center (map dx dy)
+  "Center the view on the world point that MAP shows DX, DY pixels away.
+MAP is a value of `rary--minimap-map' at the press.  A drag keeps the
+map of the press: the box of the minimap changes with the view."
+  (pcase-let* ((`(,x ,y ,k) map)
+               (s (* rary--zoom rary--scale)))
+    (rary-set-view (- (+ x (* k dx)) (/ (rary--width) 2.0 s))
+                   (- (+ y (* k dy)) (/ (rary--height) 2.0 s))
+                   rary--zoom)))
+
 ;;; Commands
 
 (defun rary--event-xy (event)
@@ -876,7 +1284,9 @@ See `rary-mode'.  All model changes of the drag are one undo step."
            (node (and id (rary-node id)))
            (shift (memq 'shift (event-modifiers event)))
            (single (and id (equal rary--selected-nodes (list id))))
-           (mode (cond ((eq (event-basic-type event) 'mouse-2) 'pan)
+           (map (rary--minimap-map (car start) (cdr start)))
+           (mode (cond (map 'minimap)
+                       ((eq (event-basic-type event) 'mouse-2) 'pan)
                        ((eq (car hit) 'edge) 'edge)
                        ((null hit) (if shift 'frame 'pan))
                        ((eq (nth 2 hit) 'port) 'link)
@@ -897,6 +1307,7 @@ See `rary-mode'.  All model changes of the drag are one undo step."
                      (rary-select rary--selected-nodes (rary--toggle edge rary--selected-edges))
                    (rary-select nil (list edge)))))
         ('toggle (rary-select (rary--toggle id rary--selected-nodes) rary--selected-edges))
+        ('minimap (rary--minimap-center map 0 0))
         ('resize (setq starts (cons (rary-node-w node) (rary-node-h node))))
         ('move (unless (member id rary--selected-nodes)
                  (rary-select (list id)))
@@ -920,6 +1331,8 @@ See `rary-mode'.  All model changes of the drag are one undo step."
                       (dy (/ (- (cdr xy) (cdr start)) s)))
                   (pcase mode
                     ('pan (rary-set-view (- vx dx) (- vy dy) rary--zoom))
+                    ('minimap (rary--minimap-center map (- (car xy) (car start))
+                                                    (- (cdr xy) (cdr start))))
                     ('move (dolist (st starts)
                              (rary-move-node (car st) (+ (cadr st) dx) (+ (cddr st) dy))))
                     ('resize (rary-update-node id :w (max 40 (+ (car starts) dx))
@@ -966,7 +1379,8 @@ See `rary-mode'.  All model changes of the drag are one undo step."
 (defun rary-activate (&optional event)
   "Activate the element under the pointer, or the selected element.
 For a mouse EVENT: on a node, run `rary-node-activate-functions' with
-its ID; on the background, add a node there with `rary-new-node'.
+its ID; on the background, add a node there with `rary-new-node'; on
+the minimap, do nothing.
 Else: with exactly one selected node, run the hook with its ID; with
 one selected edge and no selected node, run `rary-edit-edge-label'.
 When the hook is empty, load `rary-text' first: it gives the editor."
@@ -976,10 +1390,11 @@ When the hook is empty, load `rary-text' first: it gives the editor."
     (require 'rary-text nil t))
   (if (mouse-event-p event)
       (let* ((xy (rary--event-xy event))
-             (hit (rary-hit (car xy) (cdr xy))))
+             (hit (and (not (rary--minimap-map (car xy) (cdr xy)))
+                       (or (rary-hit (car xy) (cdr xy)) 'background))))
         (pcase hit
           (`(node ,id ,_) (run-hook-with-args 'rary-node-activate-functions id))
-          ('nil (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
+          ('background (let ((w (rary-pixel-to-world (car xy) (cdr xy))))
                   (rary-new-node (car w) (cdr w))))))
     (pcase (list rary--selected-nodes rary--selected-edges)
       (`((,id) ,_) (run-hook-with-args 'rary-node-activate-functions id))
@@ -994,7 +1409,7 @@ Return its ID.  This is the default of `rary-new-node-function'."
     id))
 
 (defun rary-new-node (&optional x y)
-  "Add a node at world X, Y with `rary-new-node-function' and select it.
+  "Add a node at world X, Y with `rary-new-node-function', select it, fade it in.
 Without X and Y, use the center of the view.  Return the node ID."
   (interactive)
   (rary--check)
@@ -1002,6 +1417,7 @@ Without X and Y, use the center of the view.  Return the node ID."
          (id (rary-undo-group
                (funcall rary-new-node-function (or x (car c)) (or y (cdr c))))))
     (rary-select (list id))
+    (rary--fade-in (list id))
     id))
 
 (defun rary-delete-selection ()
@@ -1150,7 +1566,8 @@ in the kill ring too, for other buffers."
 The new nodes and edges get new IDs.  With X and Y, put the top left
 of the group at world X, Y.  Else, put the nodes at their copied
 positions plus 24 world units for each paste since the copy.  All
-changes are one undo step.  Return the new node IDs."
+changes are one undo step.  The new nodes fade in.  Return the new
+node IDs."
   (interactive)
   (rary--check)
   (unless rary--clipboard
@@ -1172,6 +1589,7 @@ changes are one undo step.  Return the new node IDs."
                            (copy-tree plist)))
                   (mapcar #'cdr new)))))
     (rary-select ids)
+    (rary--fade-in ids)
     ids))
 
 (defun rary-duplicate ()
@@ -1240,7 +1658,7 @@ not change the board."
       (`(edge ,id)
        (let ((kinds (make-sparse-keymap))
              (current (rary-edge-kind (rary-edge id))))
-         (dolist (kind '(arrow line dashed))
+         (dolist (kind '(arrow line dashed flow))
            (rary--item kinds kind (capitalize (symbol-name kind))
                        (lambda () (interactive) (rary--set-edge-kind kind))
                        t `(:button (:radio . ,(eq kind current)))))
@@ -1258,6 +1676,9 @@ not change the board."
        (rary--item map 'sep-view "--" nil)
        (rary--item map 'select-all "Select all" #'rary-select-all (and rary--order t))
        (rary--item map 'fit-view "Fit view" #'rary-fit-view t)
+       (rary--item map 'layout "Lay out" #'rary-layout (and rary--order t))
+       (rary--item map 'minimap "Minimap" #'rary-toggle-minimap t
+                   `(:button (:toggle . ,rary--minimap)))
        (rary--item map 'undo "Undo" #'rary-undo (and rary--undo t))
        (rary--item map 'redo "Redo" #'rary-redo (and rary--redo t))))
     (run-hook-wrapped 'rary-context-menu-functions
@@ -1359,13 +1780,17 @@ DIR is `left', `right', `up' or `down'; interactively, the arrow key."
           (rary-move-node id (+ (rary-node-x n) (* 10 (car u)))
                           (+ (rary-node-y n) (* 10 (cdr u)))))))))
 
-(defun rary--zoom-at (factor px py)
+(defun rary--zoom-at (factor px py &optional animate)
   "Multiply the zoom by FACTOR.
-The world point at pixel PX, PY stays at that pixel."
-  (let* ((w (rary-pixel-to-world px py))
-         (zoom (min 4.0 (max 0.1 (* rary--zoom factor))))
-         (s (* zoom rary--scale)))
-    (rary-set-view (- (car w) (/ px s)) (- (cdr w) (/ py s)) zoom)))
+The world point at pixel PX, PY stays at that pixel.  With ANIMATE,
+move with `rary-animate-view' from the target of the last view
+animation, so that fast key presses add up."
+  (pcase-let* ((`(,vx ,vy ,z) (or (and animate rary--view-goal) (rary-view)))
+               (s (* z rary--scale))
+               (zoom (min 4.0 (max 0.1 (* z factor))))
+               (s1 (* zoom rary--scale)))
+    (funcall (if animate #'rary-animate-view #'rary-set-view)
+             (+ vx (/ px s) (- (/ px s1))) (+ vy (/ py s) (- (/ py s1))) zoom)))
 
 (defun rary-zoom-in-at-mouse (event)
   "Zoom in around the pointer position of EVENT."
@@ -1382,12 +1807,12 @@ The world point at pixel PX, PY stays at that pixel."
 (defun rary-zoom-in ()
   "Zoom in around the center of the canvas."
   (interactive)
-  (rary--zoom-at 1.1 (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
+  (rary--zoom-at 1.1 (/ (rary--width) 2.0) (/ (rary--height) 2.0) t))
 
 (defun rary-zoom-out ()
   "Zoom out around the center of the canvas."
   (interactive)
-  (rary--zoom-at (/ 1 1.1) (/ (rary--width) 2.0) (/ (rary--height) 2.0)))
+  (rary--zoom-at (/ 1 1.1) (/ (rary--width) 2.0) (/ (rary--height) 2.0) t))
 
 (defun rary--pan (dx dy)
   "Move the view by DX, DY logical pixels."
@@ -1400,9 +1825,9 @@ The world point at pixel PX, PY stays at that pixel."
 (defun rary-pan-down () "Pan the view down." (interactive) (rary--pan 0 60.0))
 
 (defun rary-reset-view ()
-  "Show the world origin at zoom 1."
+  "Show the world origin at zoom 1, with a short animation."
   (interactive)
-  (rary-set-view 0 0 1.0))
+  (rary-animate-view 0 0 1.0))
 
 (defvar-keymap rary-mode-map
   "<down-mouse-1>" #'rary-mouse-down
@@ -1455,6 +1880,8 @@ The world point at pixel PX, PY stays at that pixel."
   "l" #'rary-link
   "e" #'rary-edit-edge-label
   "f" #'rary-fit-view
+  "m" #'rary-toggle-minimap
+  "L" #'rary-layout
   "+" #'rary-zoom-in
   "=" #'rary-zoom-in
   "-" #'rary-zoom-out
@@ -1487,12 +1914,21 @@ Mouse:
   is not selected, it selects only that node first.  The menu key and
   S-<f10> open the menu of the selection.
 - The wheel zooms at the pointer.
+- With the minimap on (\\[rary-toggle-minimap]), a press in the minimap centers the view
+  there and a drag moves the view.
 
 Keys:
 - \\[rary-copy], \\[rary-cut] and \\[rary-paste] copy, cut and paste nodes, also between two
   boards.  \\[rary-duplicate] duplicates the selected nodes.
 - \\[rary-set-color] sets the color of the selected nodes.  \\[rary-rename] renames the
   selected node.
+- \\[rary-fit-view], \\[rary-reset-view], \\[rary-zoom-in] and \\[rary-zoom-out] move the view with a short
+  animation.
+- \\[rary-layout] places the nodes with a force-directed layout.  Any input
+  stops it.  \\[rary-undo] puts all nodes back.
+
+Animations: `flow' edges have moving dashes, the view moves and new
+nodes fade in.  Set `rary-animate' to nil to turn them off.
 
 \\{rary-mode-map}"
   (rary--require-module)
@@ -1507,10 +1943,14 @@ Keys:
         rary--nodes (make-hash-table :test #'equal)
         rary--edges (make-hash-table :test #'equal)
         rary--moved (make-hash-table :test #'equal)
-        rary--depth 0)
+        rary--depth 0
+        rary--minimap rary-minimap)
+  (rary-core-set-minimap rary--board rary--minimap)
   (add-hook 'kill-buffer-hook #'rary--free nil t)
   (add-hook 'change-major-mode-hook #'rary--free nil t)
   (add-hook 'window-size-change-functions #'rary--fit nil t)
+  (add-hook 'window-buffer-change-functions #'rary--shown nil t)
+  (add-hook 'pre-command-hook #'rary--input nil t)
   ;; The buffer text is the canvas glyph: never write it to a file.
   (add-hook 'write-contents-functions #'rary--refuse-write nil t)
   (add-hook 'enable-theme-functions #'rary--theme-changed)
