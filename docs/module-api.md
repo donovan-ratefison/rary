@@ -447,3 +447,32 @@ each frame. A board has at most one layout.
 - Step time on the test machine (`cargo run --release --example bench --
   layout`, a grid start with a chain and a link from I to I + 40): 0.1 ms
   for 150 nodes, 0.5 ms for 500, 3.9 ms for 2000, 13.6 ms for 5000.
+
+## Keys
+
+Emacs gives no key release to Lisp, and the key repeat of the system
+repeats only the last key. These functions give the keys that are held down
+now, for games. They do not change the keys that Emacs gets.
+
+| Function | Result |
+|---|---|
+| `(rary-core-key-tracking-start)` | Start to follow the keys. Return t when the tracking is on, nil when it is not possible. A second call does nothing and returns t. |
+| `(rary-core-key-tracking-stop)` | Stop to follow the keys and empty the set. Nil. |
+| `(rary-core-keys-down)` | The names of the keys held down now, a list of strings with each name one time, in no defined order. Nil when the tracking is off. |
+
+- The module adds GLib emission hooks on the GtkWidget signals
+  `"key-press-event"`, `"key-release-event"` and `"focus-out-event"` of the
+  Emacs process. It gets the GDK 3 functions with `dlsym`: the module does
+  not link GTK.
+- A name is the GDK key name of the key value, in lower case for a letter:
+  `"Right"`, `"Left"`, `"Up"`, `"Down"`, `"space"`, `"f"`, `"Control_L"`.
+  The name comes from the press, with the modifiers of that moment:
+  Shift+1 gives `"exclam"`. The release removes the key by its hardware key
+  code, so a release after a change of the modifiers removes the key.
+- A focus loss of a widget (for example, the frame loses the focus) empties
+  the set. A key pressed while Emacs has no focus is not in the set.
+- The start returns nil when GTK 3 is not in the process (terminal Emacs,
+  macOS, `cargo test`), or when GTK has no widget yet (batch). In an Emacs
+  built for X with GTK, the start returns t but no key arrives: that Emacs
+  reads the X key events itself. `rary-key-tracking-start` starts only on a
+  pgtk frame.

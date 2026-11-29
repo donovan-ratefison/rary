@@ -195,6 +195,56 @@ the source."
             (message "Installed and loaded %s" dest)))
       (delete-file tmp))))
 
+;;; Keys held down
+
+(declare-function rary-core-key-tracking-start "rary-core" ())
+(declare-function rary-core-key-tracking-stop "rary-core" ())
+(declare-function rary-core-keys-down "rary-core" ())
+
+(defvar rary-key-tracking-p nil
+  "Non-nil when rary follows the keys held down.
+See `rary-key-tracking-start'.")
+
+(defvar rary--key-clients 0
+  "The count of clients of `rary-key-tracking-start'.")
+
+(defun rary-key-tracking-start ()
+  "Start to follow the keys held down, for `rary-keys-down'.
+Emacs gives no key release to Lisp: a game reads the keys held down
+here.  Each call adds a client.  `rary-key-tracking-stop' removes a
+client, and the last client stops the tracking.  Only a frame of the
+pure GTK interface (pgtk) can follow the keys.
+Return non-nil when the tracking is on.  Else return nil and add no
+client."
+  ;; An X Emacs reads the X key events itself: GTK sees no key there.
+  (when (and (eq window-system 'pgtk)
+             (fboundp 'rary-core-key-tracking-start)
+             (rary-core-key-tracking-start))
+    (cl-incf rary--key-clients)
+    (setq rary-key-tracking-p t)))
+
+(defun rary-key-tracking-stop ()
+  "Remove a client of `rary-key-tracking-start'.
+The last client stops the tracking and empties the set of keys."
+  (when (> rary--key-clients 0)
+    (cl-decf rary--key-clients)
+    (when (= rary--key-clients 0)
+      (rary-core-key-tracking-stop)
+      (setq rary-key-tracking-p nil))))
+
+(defun rary-keys-down ()
+  "Return the names of the keys held down now, a list of strings.
+The order is not defined.  The names are GDK key names, with letters
+in lower case: \"Right\", \"space\", \"f\", \"Control_L\".  When Emacs
+loses the focus, the set is empty.  Return nil when the tracking is
+off (see `rary-key-tracking-start')."
+  (and rary-key-tracking-p (rary-core-keys-down)))
+
+(defun rary-key-down-p (name)
+  "Return non-nil when the key NAME is held down.
+NAME is a GDK key name as in `rary-keys-down', for example \"Left\"."
+  (member name (rary-keys-down)))
+
 ;;; Data
 
 (cl-defstruct rary-node

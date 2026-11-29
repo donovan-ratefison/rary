@@ -1,6 +1,7 @@
 //! Emacs glue for `rary-core`: the functions of docs/module-api.md.
 
 pub mod image;
+pub mod keys;
 pub mod layout;
 pub mod render;
 pub mod stroke;
@@ -10,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use emacs::{defun, Env, Error, Result, Value, Vector};
+use emacs::{defun, Env, Error, IntoLisp, Result, Value, Vector};
 use render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Theme, View};
 
 emacs::plugin_is_GPL_compatible!();
@@ -723,4 +724,24 @@ fn set_crossfade(board: i64, alpha: Value<'_>) -> Result<()> {
         return Err(Error::msg(format!("Bad crossfade opacity {a}")));
     }
     with_board(board, |s| Ok(s.set_crossfade(a)))
+}
+
+/// Follow the keys held down (see docs/module-api.md, "Keys"). Return t when it works, else nil.
+#[defun]
+fn key_tracking_start() -> Result<bool> {
+    Ok(keys::start())
+}
+
+/// Stop to follow the keys and empty the set of keys held down.
+#[defun]
+fn key_tracking_stop() -> Result<()> {
+    keys::stop();
+    Ok(())
+}
+
+/// The names of the keys held down now, a list of strings.
+#[defun]
+fn keys_down(env: &Env) -> Result<Value<'_>> {
+    let names = keys::down().into_iter().map(|k| k.into_lisp(env)).collect::<Result<Vec<_>>>()?;
+    env.list(&names)
 }

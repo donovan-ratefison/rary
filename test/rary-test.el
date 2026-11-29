@@ -16,6 +16,9 @@
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
 (declare-function rary-core-set-text-min-px "rary-core" (board px))
+(declare-function rary-core-key-tracking-start "rary-core" ())
+(declare-function rary-core-key-tracking-stop "rary-core" ())
+(declare-function rary-core-keys-down "rary-core" ())
 
 (defmacro rary-test--with-board (&rest body)
   "Run BODY in a new board buffer, then kill the buffer."
@@ -1328,6 +1331,63 @@ EVENTS is a list of (X . Y).  The last position is the release."
                        (rary-add-node :id \"a\" :format 'org :text \"*bold*\")
                        (prin1 (list (featurep 'rary-text) (aref (rary--node-vector (rary-node \"a\")) 6))))")))
     (should (string-search "nil(t \"<b>bold</b>" (buffer-string)))))
+
+;;; Keys held down
+
+(defmacro rary-test--with-fake-keys (start &rest body)
+  "Run BODY with a fake key module.  START is the result of its start.
+In BODY, `calls' is the list of the module calls, the last one first."
+  (declare (indent 1))
+  `(let ((calls nil)
+         (window-system 'pgtk)
+         (rary--key-clients 0)
+         (rary-key-tracking-p nil))
+     (cl-letf (((symbol-function 'rary-core-key-tracking-start)
+                (lambda () (push 'start calls) ,start))
+               ((symbol-function 'rary-core-key-tracking-stop)
+                (lambda () (push 'stop calls) nil))
+               ((symbol-function 'rary-core-keys-down)
+                (lambda () (list "Right" "space"))))
+       ,@body)))
+
+(ert-deftest rary-test-key-tracking-clients ()
+  (rary-test--with-fake-keys t
+    (should-not (rary-keys-down))
+    (should (rary-key-tracking-start))
+    (should (rary-key-tracking-start))
+    (should rary-key-tracking-p)
+    (should (equal (rary-keys-down) '("Right" "space")))
+    (should (rary-key-down-p "space"))
+    (should-not (rary-key-down-p "Left"))
+    ;; The first stop keeps the tracking for the other client.
+    (rary-key-tracking-stop)
+    (should rary-key-tracking-p)
+    (should-not (memq 'stop calls))
+    (rary-key-tracking-stop)
+    (should-not rary-key-tracking-p)
+    (should-not (rary-keys-down))
+    (should (equal calls '(stop start start)))
+    ;; A stop without a client does nothing.
+    (rary-key-tracking-stop)
+    (should (= rary--key-clients 0))
+    (should (equal calls '(stop start start)))))
+
+(ert-deftest rary-test-key-tracking-not-possible ()
+  (rary-test--with-fake-keys nil
+    (should-not (rary-key-tracking-start))
+    (should (= rary--key-clients 0))
+    (should-not rary-key-tracking-p))
+  (rary-test--with-fake-keys t
+    (let ((window-system 'x))
+      (should-not (rary-key-tracking-start))
+      (should-not calls))))
+
+(ert-deftest rary-test-key-tracking-module-batch ()
+  ;; In batch, GTK has no widget: the module installs nothing.
+  (skip-unless (fboundp 'rary-core-key-tracking-start))
+  (should-not (rary-core-key-tracking-start))
+  (should-not (rary-core-keys-down))
+  (rary-core-key-tracking-stop))
 
 (provide 'rary-test)
 ;;; rary-test.el ends here

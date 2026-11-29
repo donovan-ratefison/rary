@@ -1010,6 +1010,13 @@ handles. `rary-hover-functions` gets the
 element under the pointer each time it changes, and
 `rary-drop-functions` gets the moved node IDs at the end of a drag.
 
+Emacs gives no key release to Lisp. For a game, `rary-key-tracking-start`
+follows the keys held down, and `(rary-keys-down)` gives their GDK names,
+for example `("Right" "space")`. `(rary-key-down-p "Left")` tests one key.
+Each start adds a client, and the last `rary-key-tracking-stop` stops the
+tracking. The keys still go to Emacs as before. A focus loss empties the
+set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
+
 
 | Group | Functions and variables |
 |---|---|
@@ -1026,6 +1033,7 @@ element under the pointer each time it changes, and
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
+| Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
 | Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
@@ -1090,6 +1098,9 @@ contract between Emacs Lisp and the module is in
 - The Org and Markdown conversion cache drops all its entries at 2000.
 - The module finds an edge by a linear search when it adds or removes
   one. Boards with very many edges get slower edits.
+- The keys held down (`rary-keys-down`) work only on a pgtk frame. The
+  test used GTK on X (Xvfb). Under native Wayland, the tracking starts,
+  but no test sent keys.
 - Only GNU/Linux was tested. A prebuilt module exists only for
   GNU/Linux on x86_64.
 - At 1915 x 990 pixels, a frame of the film graph (118 cards, 154

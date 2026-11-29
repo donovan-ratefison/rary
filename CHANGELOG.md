@@ -71,6 +71,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-text-view-functions`: a client can show a referenced source in its own way (title and text), with the live sync.
 - Three examples of rary as a framework in `examples/`: `rary-mindmap` (the outline of an Org buffer as a mind map), `rary-deps` (the `require` graph of the Elisp files of a directory, read with `read`) and `rary-flow` (a small flow editor that runs Emacs Lisp expressions after a confirmation), with `make example-mindmap`, `make example-deps`, `make example-flow` and ERT tests.
 - A project page in `site/index.html` and a GitHub Pages workflow that publishes it.
+- Keys held down, for games: `rary-key-tracking-start`, `rary-key-tracking-stop`, `rary-keys-down`, `rary-key-down-p` and `rary-key-tracking-p`, with a count of clients. Module functions `rary-core-key-tracking-start`, `rary-core-key-tracking-stop` and `rary-core-keys-down`: GLib emission hooks on the GTK key events of a pgtk Emacs, with no change to the keys that Emacs gets.
 
 ### Changed
 
