@@ -28,11 +28,11 @@ org-demo: build
 # Compile on each run and delete the .elc files at the end: a stale
 # .elc file never hides a newer .el file.
 showcase: build
-	$(EMACS) -Q --batch -L . -f batch-byte-compile rary.el rary-showcase.el
+	@trap 'rm -f rary.elc rary-showcase.elc' EXIT INT TERM; \
+	$(EMACS) -Q --batch -L . -f batch-byte-compile rary.el rary-showcase.el && \
 	$(EMACS) -Q -mm -L . --eval "(setq load-prefer-newer t inhibit-startup-screen t)" \
 	  --eval "(progn (tool-bar-mode -1) (menu-bar-mode -1) (scroll-bar-mode -1) (load-theme 'modus-operandi t))" \
-	  -l rary-showcase --eval "(run-with-timer 1 nil #'rary-showcase)"; \
-	  rm -f rary.elc rary-showcase.elc
+	  -l rary-showcase --eval "(run-with-timer 1 nil #'rary-showcase)"
 
 bench: build
 	$(EMACS) -Q -L . -l rary.el --eval "(setq rary-bench-exit t)" -f rary-bench
