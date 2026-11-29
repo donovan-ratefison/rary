@@ -48,6 +48,10 @@ bench-film: build
 live-demo: build
 	$(EMACS) -Q -L . -l rary-live -f rary-live-demo
 
+# The examples of examples/: a mind map, a require graph, a flow editor.
+example-mindmap example-deps example-flow: build
+	$(EMACS) -Q -L . -l examples/rary-$(@:example-%=%).el -f rary-$(@:example-%=%)
+
 install:
 	scripts/install.sh
 
@@ -56,5 +60,5 @@ install:
 # install: a call to the module without `declare-function' warns.
 check: test
 	$(EMACS) -Q --batch -L . -L test --eval "(setq byte-compile-error-on-warn t load-suffixes '(\".elc\" \".el\"))" \
-	  -f batch-byte-compile *.el test/*.el; status=$$?; rm -f *.elc test/*.elc; exit $$status
+	  -f batch-byte-compile *.el test/*.el examples/rary-*.el; status=$$?; rm -f *.elc test/*.elc examples/*.elc; exit $$status
 	! git grep -nP '\x{2014}'
