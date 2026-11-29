@@ -1,73 +1,290 @@
 # rary
 
-rary is a node canvas framework for Emacs 32. A board shows nodes and
-edges that you can move, link, resize and zoom. The scene, the
-interactions and the undo are in Emacs Lisp. A Rust module draws the
-board with Cairo and Pango into the canvas image of Emacs 32. Org and
-Markdown are first-class node content: a node can own its text or show
-an Org heading or a file, and it follows the changes of its source.
+A node canvas for Emacs: boards of cards and edges that you move, link
+and zoom, with Org and Markdown text, live Emacs buffers in the nodes,
+and a Lisp API to build your own tools on it.
 
-Status: experimental. rary works only with development builds of
-Emacs 32.
+![rary: a call graph grows, the camera follows a flow, a live node streams, a card moves on a kanban board](docs/rary.gif)
 
-![rary draws the call graph of its own source code (make showcase)](docs/showcase.png)
+[Watch the 21 second video (MP4)](docs/rary.mp4)
 
-![A board with 500 cards](docs/demo.png)
+[![CI](https://github.com/donovan-ratefison/rary/actions/workflows/ci.yml/badge.svg)](https://github.com/donovan-ratefison/rary/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-![Org and Markdown nodes](docs/text-demo.png)
+The scene, the interactions and the undo are in Emacs Lisp. A Rust
+module draws the board with Cairo and Pango into the canvas image of
+Emacs 32. Status: experimental. rary needs a development build of
+Emacs 32 with the canvas image type; the install script builds one.
 
-## Requirements
+## Contents
 
-- Emacs 32 with canvas support: the image type `canvas` and the
-  function `canvas-refresh`. Emacs master after commit `c9f0656d47`
-  (2026-11-21) shows a black canvas on Cairo builds. Commit `0f36c10`
-  works.
-- A Rust toolchain with cargo, Rust 1.92 or later
-  (<https://rustup.rs>).
-- A C linker, pkg-config and the development files of Cairo, Pango and
-  GLib. On Debian: `build-essential pkg-config libcairo2-dev
-  libpango1.0-dev`. The build does not need libclang.
+- [What you can do with it](#what-you-can-do-with-it)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Keys and mouse](#keys-and-mouse)
+- [Context menu and clipboard](#context-menu-and-clipboard)
+- [Org and Markdown](#org-and-markdown)
+- [Board files](#board-files)
+- [Live nodes](#live-nodes)
+- [Org boards](#org-boards)
+- [Animation](#animation)
+- [Minimap](#minimap)
+- [Dark themes](#dark-themes)
+- [Auto layout](#auto-layout)
+- [Showcase](#showcase)
+- [Build your own tool](#build-your-own-tool)
+- [Development](#development)
+- [Known limits](#known-limits)
+- [Credits](#credits)
+- [License](#license)
+
+## What you can do with it
+
+- **The board.** Cards with Org or Markdown text, links that you
+  click, edges with labels, a minimap, undo, copy and paste, board
+  files that diff well.
+- **Live nodes.** A node shows a shell, a command, a log file, an Org
+  Babel result or any buffer, with its colors. Double click it and
+  type in place.
+- **Org note graph.** `M-x rary-org-graph` shows your Org notes and
+  the links between them. The graph grows from the center.
+- **Agenda kanban.** `M-x rary-org-agenda` shows your TODO headings in
+  columns. Drag a card to another column to change its state in the
+  Org file.
+- **A film about itself.** `make showcase` reads the rary source code
+  and draws its call graph, then the camera walks along a call chain.
+  The board follows the light and dark Emacs themes.
+- **Your own tool.** A public Lisp API: nodes, edges, hooks, menus,
+  animations, custom node formats. The three examples make a mind
+  map, a require graph and a small flow editor.
+
+| The board | Live nodes |
+|---|---|
+| ![Org and Markdown nodes with links](docs/board.png) | ![A shell, a command, a log file and an Org Babel result as live nodes](docs/live.png) |
+| **Org note graph** | **Agenda kanban** |
+| ![Org notes and their links, colored by tag](docs/org-graph.png) | ![TODO headings in TODO, NEXT and DONE columns](docs/agenda.png) |
+| **The film, in a dark theme** | **Your own tool: an Org mind map** |
+| ![The call graph of rary in modus-vivendi](docs/film.png) | ![The outline of an Org file as a mind map](docs/mindmap.png) |
 
 ## Install
 
-With `package-vc-install`:
+rary needs a development build of Emacs 32 with the canvas image type
+and a Rust module. One script installs both on Debian and Ubuntu.
+
+### Requirements
+
+- Debian 12 or later, or Ubuntu 22.04 or later, on x86_64. Other
+  GNU/Linux systems work if you install the packages yourself (the
+  script names them).
+- `git` and `sudo` (or a root shell).
+- Rust 1.92 or later with cargo. Install it with rustup:
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  . "$HOME/.cargo/env"
+  ```
+
+- Disk space after the install: 155 MB for Emacs, 260 MB for the
+  checkout with the cargo build files, 680 MB for rustup and cargo,
+  plus the system packages.
+
+### The one command
+
+```sh
+git clone https://github.com/donovan-ratefison/rary && cd rary && scripts/install.sh --deps
+```
+
+The script does these steps:
+
+1. It installs the missing system packages with `apt-get` (`--deps`).
+   It uses `sudo` when you are not root. Without `--deps`, it prints
+   the `apt-get` command and stops.
+2. It checks cargo and the Rust version. It stops before the long
+   build when they are missing.
+3. It builds the pinned Emacs commit with pgtk, Cairo and dynamic
+   modules into `~/.local/opt/emacs-canvas`
+   (`scripts/install-emacs-canvas.sh`). It fetches only that commit,
+   not the full Emacs history. It does not touch the Emacs of your
+   system.
+4. It builds the module `rary-core.so` with cargo.
+5. It runs a self test: it makes the demo board of 500 cards in batch.
+
+At the end it prints the command that starts the demo:
+
+```sh
+~/.local/opt/emacs-canvas/bin/emacs -Q -L ~/rary -l rary -l rary-text -l rary-file -f rary-demo
+```
+
+Times measured in clean containers on one machine (8 cores, 23 GB
+RAM, home network), from zero, one run at a time:
+
+| Step | Debian 13 | Ubuntu 24.04 |
+|---|---|---|
+| `apt-get install git curl ca-certificates sudo` | 37 s | 88 s |
+| rustup | 213 s | 109 s |
+| `scripts/install.sh --deps` | 592 s | 753 s |
+| `scripts/install.sh` again (nothing to do) | 1 s | 1 s |
+| `make test` | 7 s | 7 s |
+
+Inside `scripts/install.sh --deps` on Ubuntu 24.04: the system
+packages 370 s (most of it is the download), the Emacs fetch 111 s,
+configure 31 s, the Emacs build 203 s, the module 37 s, the self test
+1 s. The download speed and the number of cores change these times
+most.
+
+Options:
+
+| Option | Effect |
+|---|---|
+| `--deps` | Install the missing Debian or Ubuntu packages. |
+| `--emacs PATH` | Use this Emacs with canvas. Do not build one. |
+| `--prefix DIR` | Build Emacs into DIR (default `~/.local/opt/emacs-canvas`). |
+| `--jobs N` | Use N parallel jobs for the Emacs build (default: all cores). |
+
+`make install` runs `scripts/install.sh`.
+
+### The pinned Emacs commit
+
+rary uses the canvas image type of Emacs master. Emacs master after
+commit `c9f0656d47` (2026-11-21) shows a black canvas on Cairo builds.
+A bug report is on bug-gnu-emacs. Commit `0f36c10` draws correctly,
+so the script builds that commit. The variable `EMACS_COMMIT` at the
+top of `scripts/install-emacs-canvas.sh` holds it, and
+`--commit HASH` builds another one. The script fetches the commit from
+the GitHub mirror of Emacs, because Savannah refuses a fetch of one
+commit by its hash.
+
+The build has no native compilation: it needs a `libgccjit` that
+matches the C compiler, and it doubles the build time. The hot code of
+rary is in the Rust module.
+
+### With package-vc
+
+In the Emacs with canvas:
 
 ```elisp
 (package-vc-install "https://github.com/donovan-ratefison/rary")
 ```
 
-Then build the module with `M-x rary-build-module`. The command runs
-`cargo build --release` in the package directory, shows the output in
-a compilation buffer, then copies the library to `rary-core.so` and
-loads it. Before the module is built, rary loads, but a board signals
-an error that tells you to run `M-x rary-build-module`.
+This installs the Lisp files and the autoloads of `rary-demo`,
+`rary-text-demo`, `rary-showcase`, `rary-build-module`,
+`rary-install-module` and the `.rary` file mode. The package does not
+have the module yet. A board then signals an error that names the two
+ways to get it:
 
-The manual way:
+- `M-x rary-build-module` runs `cargo build --release` in the package
+  directory (`~/.emacs.d/elpa/rary/`), shows the output in a
+  compilation buffer, then installs and loads `rary-core.so`. It needs
+  Rust and the Cairo and Pango development packages (Debian and
+  Ubuntu: `build-essential pkg-config libcairo2-dev libpango1.0-dev`).
+  The first build took 35 s to 56 s in the tests.
+- `M-x rary-install-module` downloads the prebuilt module of the
+  GitHub release `v` + the package version (for example
+  `rary-core-x86_64-linux-gnu.so` and its `.sha256` file from release
+  `v0.1.0`). It checks the SHA-256 sum before it installs the file.
+  The prebuilt module needs glibc 2.30 or later (Debian 11, Ubuntu
+  20.04 and later). Only GNU/Linux on x86_64 has a prebuilt module.
 
-```sh
-git clone https://github.com/donovan-ratefison/rary
-cd rary
-make build
-```
+When a module is already loaded, the two commands replace the file and
+tell you to restart Emacs.
+
+### Use rary from your Emacs
+
+After `scripts/install.sh`, add the checkout (here `~/rary`) to the
+`load-path` of the Emacs with canvas:
 
 ```elisp
-(add-to-list 'load-path "/path/to/rary")
+(add-to-list 'load-path "~/rary")
 (require 'rary-text)   ; Org and Markdown nodes
 (require 'rary-file)   ; .rary board files
+(require 'rary-live)   ; live nodes
+(require 'rary-org)    ; Org note graph and agenda board
 ```
 
-Only GNU/Linux was tested. On macOS, `rary-build-module` copies the
-`.dylib` library to the name that `module-file-suffix` gives.
+On macOS, `rary-build-module` copies the `.dylib` library to the name
+that `module-file-suffix` gives. macOS was not tested.
+
+### Update
+
+```sh
+cd rary && git pull && scripts/install.sh
+```
+
+The script rebuilds Emacs only when the pinned commit changed. After
+an update with package-vc (`M-x package-vc-upgrade`), run
+`M-x rary-build-module` or `M-x rary-install-module` again, then
+restart Emacs.
+
+### Remove everything
+
+```sh
+rm -rf ~/.local/opt/emacs-canvas   # Emacs with canvas
+rm -rf ~/.cache/rary               # sources of a stopped Emacs build
+rm -rf ~/rary                      # the checkout and its module
+```
+
+With package-vc: `M-x package-delete RET rary`. Rust:
+`rustup self uninstall`. The script does not remove the system packages
+that it installed. `apt-get` printed their names at the start.
+
+### Troubleshooting
+
+These errors came up in tests on clean Debian 13 and Ubuntu 24.04
+containers.
+
+- `install: no cargo.` Install Rust with rustup (see Requirements),
+  then run `. "$HOME/.cargo/env"` or open a new shell.
+- `rustc 1.85.0 is too old, rary needs 1.92 or later.` The gtk-rs
+  crates need Rust 1.92. A Rust from the distribution packages can be
+  older. Install Rust with rustup, or run `rustup update stable`.
+- `warn: no default linker (cc) was found` at the end of rustup. This
+  is normal on a clean system: `scripts/install.sh --deps` installs
+  `build-essential` next.
+- `git fetch` of Emacs from Savannah fails with HTTP 500. Savannah
+  does not serve one commit by its hash. The script uses the GitHub
+  mirror for this reason. Keep `EMACS_REPO` on the mirror.
+- `apt-get` times out on `archive.ubuntu.com`. Some networks reach the
+  Ubuntu CDN badly. Set a near mirror in
+  `/etc/apt/sources.list.d/ubuntu.sources`, then run the script again.
+- `Unknown package to fetch: file:///...` from `package-vc-install`.
+  Emacs guesses the version control system only for known hosts. For a
+  local or other URL, give it: `(package-vc-install URL nil 'Git)`.
+- `Empty checkout for rary` from `package-vc-install`. git refused the
+  clone. For example, git refuses a local repository of another user
+  ("dubious ownership"). Run the same `git clone` in a shell to see the
+  reason.
+- `rustup could not choose a version of cargo to run` in the
+  compilation buffer of `rary-build-module`. Emacs runs with another
+  `HOME` than the one where rustup was installed. Set `CARGO_HOME` and
+  `RUSTUP_HOME`, or start Emacs with your normal `HOME`.
+- `Cannot load the rary-core module: it is not built.` The package has
+  no module yet. Run `M-x rary-build-module` or
+  `M-x rary-install-module`.
+- `HTTP status 404. The release v0.1.0 has no module ... yet.` No
+  release has a prebuilt module for this version. Run
+  `M-x rary-build-module`.
+- A black board. The Emacs is a master build after `c9f0656d47`. Use
+  the pinned commit (`scripts/install-emacs-canvas.sh`).
+- Under a bare X server (Xvfb), a pgtk Emacs needs `GDK_BACKEND=x11`.
 
 ## Quick start
 
-- `M-x rary-showcase`: a film of about 50 seconds in which rary draws
-  the call graph of its own source code. See [Showcase](#showcase).
-- `M-x rary-demo`: a board with 500 cards and their edges.
-- `M-x rary-text-demo`: Org and Markdown nodes, two of them show
-  temporary source files.
-- `C-x C-f notes.rary`: open a board file, or make a new empty board.
-  Add a node with `n`, save with `C-x C-s`.
+From the checkout:
+
+| Command | What you see |
+|---|---|
+| `make demo` | A board with 500 cards and their edges. |
+| `make showcase` | A film of about 50 seconds: rary draws the call graph of its own source code. Any key stops it. |
+| `make live-demo` | A shell, a command, a log file and an Org Babel block as live nodes. |
+| `make org-demo` | Example notes as a growing graph, then example tasks as a kanban board. The files go to a new temporary directory. |
+| `make example-mindmap`, `make example-deps`, `make example-flow` | The three examples of [Build your own tool](#build-your-own-tool). |
+
+The same with `M-x` (for example after `package-vc-install`):
+`rary-demo`, `rary-text-demo` (Org and Markdown nodes),
+`rary-showcase`, `rary-live-demo`, `rary-org-demo`. With your own
+files: `M-x rary-org-graph` (notes of `org-directory`),
+`M-x rary-org-agenda` (TODO headings of `org-agenda-files`), and
+`C-x C-f notes.rary` (a board file: `n` adds a node, `C-x C-s` saves).
 
 ## Keys and mouse
 
@@ -88,6 +305,7 @@ On a board:
 | Wheel | Zoom at the pointer. |
 | Click or drag in the minimap | Center the view on that point, move the view. |
 | `RET` | Activate the selected node (open its editor), or edit the label of the selected edge. |
+| `RET`, double click on a live node | Focus: show the real buffer of the node over it. A press on the board, or `C-c C-]`, ends it. See [Live nodes](#live-nodes). |
 | `<menu>`, `S-<f10>` | Open the context menu of the selection. |
 | `M-w`, `C-w`, `C-y` | Copy, cut, paste the selected nodes (also between two boards). |
 | `d` | Duplicate the selected nodes. |
@@ -118,7 +336,7 @@ On a board:
 | `q` | Bury the board buffer. |
 | `C-x C-s`, `C-x C-w`, `M-x revert-buffer` | Save, save as, read again (board files). |
 
-The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`.
+The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`. A note graph board and an agenda board add their own keys: see [Org boards](#org-boards).
 
 The mouse pointer shows what a press does at its place:
 
@@ -174,7 +392,8 @@ menu for the selection, at the selected node.
 - Edge: Edit label..., Kind (Arrow, Line, Dashed, Flow), Delete.
 - Background: New node here, Paste here, Paste text as node, Add Org
   heading here..., Add file here..., Select all, Fit view, Lay out,
-  Minimap (a toggle), Undo, Redo.
+  Minimap (a toggle), Undo, Redo. With `rary-live` loaded, the
+  submenu Live adds live nodes.
 
 The colors come from the option `rary-colors`. `c` asks for a color
 name, "Default" (the theme color) or "Custom..." (any Emacs color).
@@ -203,76 +422,6 @@ returns the menu:
   menu)
 (add-hook 'rary-context-menu-functions #'my-board-menu)
 ```
-
-## Animation
-
-The edge kind `flow` is an arrow on a faint track with dashes that
-move from the source to the target. Use it to show a direction of
-work, for example the steps of a process.
-
-The view moves with an ease-in-out motion of 0.25 seconds for `f`,
-`0`, `+`, `-` and the keyboard navigation. The wheel and the pan stay
-immediate. New nodes (`n`, paste, duplicate) fade in.
-
-Each board has one animation clock. It runs only while a window shows
-the board and the board has a flow edge or a running animation. A
-buried board or a board with nothing to animate has no timer.
-
-Any input stops a view animation or a layout where it is. Set the
-option `rary-animate` to nil to turn all animations off: then each
-animated change jumps to its end state at once (for accessibility or
-slow machines).
-
-## Minimap
-
-`m` shows or hides the minimap in the bottom right corner. It shows
-all nodes in their colors and the visible part of the board. A press
-in the minimap centers the view on that point, and a drag moves the
-view. The minimap is not an undo step and is not saved in the board
-file. Set the option `rary-minimap` to t to show it on new boards.
-
-## Auto layout
-
-`L` (`M-x rary-layout`) places the nodes with a force-directed
-layout: the nodes push each other away with their sizes, the edges
-pull their nodes together, and a light gravity pulls the nodes to the
-center of their start box. The nodes glide to their place in about
-two seconds, then the layout stops. At the end, no two cards overlap.
-
-- With two or more selected nodes, only the selected nodes move. The
-  other nodes stay in place and push the moving nodes away.
-- Frames do not take part.
-- The whole layout is one undo step. `C-/` puts all nodes back.
-- Any input stops the layout and keeps the current positions.
-
-The layout compares each pair of nodes, so its cost grows with the
-square of the node count. With 150 nodes, one step takes about 5 ms
-when `rary.el` is byte-compiled.
-
-## Showcase
-
-`M-x rary-showcase` (or `make showcase`) plays a film of about 50
-seconds. You only look:
-
-1. A title card fades in on an empty board.
-2. rary reads its own source files with `read` (it never evaluates
-   them). The graph grows from the center: one node for each
-   function, colored by file, with the first line of its docstring,
-   and one edge for each call. The layout runs while the graph grows.
-3. The camera shows the whole graph and the minimap turns on.
-4. The camera walks along a call chain: each edge of the chain becomes
-   a flow edge, and the camera glides to the next function at a zoom
-   where you can read the cards.
-5. The board follows a dark theme (`modus-vivendi`) and comes back to
-   the themes of the session.
-6. The camera shows the whole graph again and a card with hints fades
-   in. Then the board is a normal board.
-
-Any key or mouse press stops the film at once and leaves a normal
-board. The film is a list of timed steps: Emacs stays free during the
-film. `make showcase` byte-compiles `rary.el` and `rary-showcase.el`
-on each run, starts Emacs with the theme `modus-operandi`, and deletes
-the `.elc` files when Emacs exits.
 
 ## Org and Markdown
 
@@ -322,90 +471,7 @@ footnotes, Markdown reference links, setext headings and raw HTML
 (shown as text), emphasis across two lines. The line breaks of the
 source stay: a paragraph is not filled again.
 
-## Use as a framework
-
-This example makes a board with the public API, adds two nodes and
-an edge, reacts to the changes and to the activation of a node, and
-registers a custom format:
-
-```elisp
-;;; my-board.el --- A small rary client  -*- lexical-binding: t; -*-
-(require 'rary)
-
-(defun my-board-bold (node)
-  "Return the text of NODE in bold, as Pango markup."
-  (concat "<b>" (rary-format-plain node) "</b>"))
-
-(add-to-list 'rary-format-functions '(bold . my-board-bold))
-
-(defun my-board ()
-  "Show a board with two nodes and one edge, and return its buffer."
-  (interactive)
-  (let ((buf (rary-board-create "*my board*")))
-    (with-current-buffer buf
-      (let ((a (rary-add-node :x 40 :y 40 :title "Plain" :text "A <plain> body."))
-            (b (rary-add-node :x 360 :y 100 :title "Bold" :text "A bold body."
-                              :format 'bold :color #xfef3c7)))
-        (rary-add-edge a b :label "next"))
-      (add-hook 'rary-change-functions
-                (lambda (op type id) (message "%s %s %s" op type id))
-                nil t)
-      (add-hook 'rary-node-activate-functions
-                (lambda (id) (message "Open %s" (rary-node-title (rary-node id))))
-                nil t))
-    (pop-to-buffer-same-window buf)
-    buf))
-```
-
-The functions work on the board in the current buffer. A node is a
-`rary-node` struct with the slots `id x y w h title text format kind
-color image tint flip data`, an edge is a `rary-edge` struct with the
-slots `id from to label kind data`. The node kinds are `card`, `text`,
-`frame`, `image` and `caption`. A node of kind `image` draws the SVG or
-PNG file of its `image` slot (an absolute file name), filled with the
-color `tint` when it is not nil, mirrored when `flip` is non-nil, with
-its title below. `rary-set-image-label-style` shows this title as a pill
-(default) or as plain semibold text with a color, an outline and a size.
-A node of kind `caption` shows only its text, centered in its box,
-in its `color`: the pointer, the selection, the keyboard navigation,
-the layout and the minimap skip it. The edge kinds are `arrow`, `line`, `dashed` and `flow`.
-The `data` slot is a free plist for your application.
-
-`rary-set-backdrop` draws world rectangles with vertical gradients
-below the scene, `rary-set-decor` draws shapes (rectangles, ellipses,
-polygons, lines) with plain, linear or radial fills below the nodes or
-above them, with a parallax, and `rary-set-hud` draws texts at fixed
-places on the canvas, with the outline of `rary-set-hud-style`.
-`rary-clear` keeps them. `rary-set-text-min-px` sets the screen size
-under which text shows as bars (7 logical pixels by default).
-`rary-refresh-theme` sends the theme of `rary-theme-function` again,
-for example after a mode sets a buffer-local theme function. `rary-show-popover`
-shows a card with a title, a subtitle and icon buttons above a node;
-a click on a button runs `rary-popover-functions`. A selected node of
-kind `image` has a halo on the ground in place of the border and the
-handles. `rary-hover-functions` gets the
-element under the pointer each time it changes, and
-`rary-drop-functions` gets the moved node IDs at the end of a drag.
-
-| Group | Functions and variables |
-|---|---|
-| Board | `(rary-board-create &optional NAME)`, `(rary-clear)`, `(rary-redraw)`, `rary-mode` |
-| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)` |
-| Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
-| Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
-| Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
-| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
-| Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
-| Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
-| Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
-| Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
-| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
-| Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
-| Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)` |
-| Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)` |
-
-## File format
+## Board files
 
 A board file has the extension `.rary`. It is JSON with one node or
 one edge on each line, so that a diff shows the changed nodes:
@@ -438,6 +504,546 @@ one edge on each line, so that a diff shows the changed nodes:
 - When a file cannot be read as a board, `find-file` shows it as JSON
   text with the error message.
 
+## Live nodes
+
+Load `rary-live` to get live nodes:
+
+```elisp
+(require 'rary-live)
+```
+
+A live node shows the content of an Emacs buffer on the board: a
+shell, a compilation, a command, a log file, the result of an Org
+Babel block, a REPL, any buffer. The node body is a snapshot of the
+buffer text with its colors, in a monospace font. It scales with the
+zoom and costs nothing while the buffer does not change.
+
+`M-x rary-live-demo` (or `make live-demo`) shows a board with a
+shell, a command that prints a line each second, the log file that
+the command writes, and an Org node with a Babel block and its result.
+
+### Make a live node
+
+| Command | Node |
+|---|---|
+| `M-x rary-live-add-buffer` | Any existing buffer, chosen with completion. |
+| `M-x rary-live-add-shell` | A new shell in a directory. The option `rary-live-terminal` selects `shell` (built in, the default), `eat` or `vterm` (when the package is installed). |
+| `M-x rary-live-add-command` | Runs a shell command in a directory, as `compile` does, in an interactive (comint) buffer. The title starts with the state: `[running]`, `[exit 0]` or `[failed, exit N]`. |
+| `M-x rary-live-add-file` | Follows the end of a file with `auto-revert-tail-mode`. |
+| `M-x rary-live-add-babel` | Runs an Org Babel source block and shows its result. See below. |
+
+The same commands are in the context menu of the background, in the
+submenu Live (Add buffer..., Add shell..., Add command..., Follow
+file..., Restart all live nodes...). They put the node at the pointer.
+
+### What the snapshot shows
+
+- A buffer that follows its end (shell, comint, compilation, terminal,
+  `*Messages*`, a file in `auto-revert-tail-mode`) shows its last
+  lines. Another buffer shows the lines from the start of a window
+  that shows it, or from the top. Follow end in the context menu
+  changes this for one node (the node data key `:live-view`, `"tail"`
+  or `"top"`).
+- The node size gives the number of lines and columns. Long lines
+  are cut, as in a terminal. A buffer with `visual-line-mode` wraps
+  them at the node width.
+- Colors, bold, italic and underline come from the `face` and
+  `font-lock-face` properties and the overlays, so the ANSI colors of
+  a shell show. ANSI codes that stay in the text (a log file) are
+  shown as colors too.
+- Invisible text is hidden (a folded Org heading shows `...`), and a
+  `display` string replaces its text.
+- Control characters and bytes that are not valid UTF-8 never break
+  the node: control characters are dropped, bad bytes show as U+FFFD.
+- The board refreshes a live node at most 15 times per second, and
+  only when the node is in the visible part of a visible board. A
+  node out of view refreshes when a pan or a zoom shows it.
+
+### Focus: type in the buffer
+
+`RET` or a double click on a live node starts the focus: a child frame
+with the real buffer covers the node, so you type in the shell in
+place. Its header line has the buttons Done, To right and To bottom.
+
+| Key or mouse | Action |
+|---|---|
+| `RET`, double click a live node | Focus: show the real buffer over the node. |
+| A press on the board outside the child frame | End the focus. The node shows the new snapshot. |
+| `C-c C-]` in the buffer in focus | End the focus. |
+
+### On a live node
+
+The context menu of a live node has: Focus, Open in side window, Open
+at the bottom, Follow end, Detach (keep the text), Restart, and Run
+again for a command or a Babel node.
+
+- Detach turns the node into a plain text node with the text of its
+  snapshot. The buffer stays.
+- Delete asks the usual question. When rary made the buffer (a shell,
+  a command, a Babel result, a file that was not open), a second
+  question asks whether to kill the buffer and its process too.
+- When the buffer is killed, the node keeps its last snapshot and
+  shows "Buffer closed". Restart makes it again when the node knows
+  how (shell, command, file, Babel).
+
+### Org Babel
+
+`M-x rary-live-add-babel` runs a source block and shows its result in
+a new live node:
+
+- In an Org buffer, with point in a source block: the block of a node
+  editor, of a file that a node shows, or of any Org file. When a node
+  of a board shows that file, the result node gets an edge from it.
+- On a board, with an Org node selected: its first source block. The
+  node menu has Run source block.
+
+The edge is a `flow` edge while the block runs. The normal Babel
+question (`org-confirm-babel-evaluate`, the `:eval` header) asks
+first. The result goes only to the live node (`:results silent`): the
+Org text does not change. Run again runs the block again.
+
+### Safety of board files
+
+A board file saves a live node with its kind, its command and its
+directory, but opening a board file never runs anything. A shell, a
+command and a Babel node come back "not started". A file node opens
+its file again, because reading a file runs nothing: rary opens it
+with local variables off and skips a file larger than
+`large-file-warning-threshold`. A node with a buffer name that exists
+in the session shows that buffer.
+
+Restart (one node) and Restart all live nodes (all nodes that are not
+started) show the list of the commands and directories that will run
+and ask with `yes-or-no-p`. A command that already ran in this session
+runs again without the question.
+
+### Agent sessions
+
+A live node works with any comint or terminal buffer, so it works
+with the buffers of agent packages. rary does not depend on such a
+package. Example with a command line agent:
+
+```elisp
+;; A shell node in the project, then type the agent command in focus.
+(rary-live-add-shell "~/src/my-project/")
+;; Or start it directly as a command node (comint, interactive).
+(rary-live-add-command "aider --no-pretty" "~/src/my-project/")
+```
+
+An agent with a full screen terminal interface needs a real terminal:
+set `rary-live-terminal` to `eat` or `vterm` and use
+`rary-live-add-shell`. This was not tested with a real agent command
+line program, and `eat` and `vterm` were not tested.
+
+## Org boards
+
+Load `rary-org` to see your Org notes as a graph and your TODO
+headings as a kanban board. You need no setup and no other package.
+`M-x rary-org-demo` (or `make org-demo`) writes example notes and
+tasks to a new temporary directory and opens both boards: you can try
+them without your own files.
+
+```elisp
+(require 'rary-org)
+```
+
+### Note graph
+
+`M-x rary-org-graph` shows the notes of a directory on a new board:
+one node for each note, one edge for each link between two notes.
+The directory is `org-roam-directory` when org-roam is loaded, else
+`org-directory`. With a prefix argument (`C-u M-x rary-org-graph`),
+the command asks for the directory.
+
+- A note is an Org file, or an Org heading with an `:ID:` property
+  (the model of org-roam). Sub-directories are included. Hidden
+  directories and files that start with `.` or `#` are not.
+- An edge is an `[[id:...]]` link to a note, or a `[[file:...]]` link
+  to an Org file of the directory. A link belongs to the deepest
+  heading note around it, else to its file note. Two links in
+  opposite directions make one line without arrows. The echo area
+  gives the number of links to notes that do not exist.
+- The scan reads the files as text in a temporary buffer. It does not
+  visit them, it does not run their local variables or hooks, and it
+  does not need org-roam. It keeps the result of each file until the
+  modification time of the file changes.
+- A node shows the `#+title:` of the file (or the heading) and the
+  first lines of the note. It is a reference node: a double click
+  opens the note in the editor, and the node follows the changes of
+  the note. A node with more links is a little larger.
+- The color comes from the first `#+filetags:` tag of the note. When
+  no note has a file tag, the color comes from the sub-directory. The
+  legend at the top right gives each color and its count.
+- Up to 150 notes (option `rary-org-animate-limit`), the graph grows
+  from the center in about 4 seconds with a live layout, and the view
+  follows it. A larger graph goes on a grid spiral at once, in
+  breadth-first order from the note with the most links: no two nodes
+  overlap, but the edges are long. The echo area says which layout
+  was used.
+- The notes without links go to a grid at the right of the graph.
+
+Keys on a note graph board, in addition to the board keys:
+
+| Key | Action |
+|---|---|
+| `/`, `s` | Find a note with completion, select it and center the view on it. |
+| `v` | Show only the selected note and its neighbors: the other nodes fade. `v` again shows all notes. |
+| `o` | Open the selected note: visit its file at its place. |
+| `N` | New note linked to the selected note. See below. |
+| `g` | Read the notes again. |
+
+The context menu of a note has Show neighbors only, Open note and New
+note linked to this one. The menu of the background has Find note
+and Read the notes again.
+
+`N` asks for a title and for a confirmation. Then it writes a new
+file `YYYYMMDDHHMMSS-title.org` in the board directory, with an ID
+property and a `#+title:` line, and it adds the link
+`[[id:ID][Title]]` at the end of the selected note (its file, or the
+end of its heading subtree). When a buffer visits the selected note,
+the link goes into that buffer and the buffer is saved. The new note
+appears next to the selected note.
+
+`g` reads the notes again. The nodes keep their places: new notes go
+next to a linked note, or to a new grid at the right; the nodes of
+deleted notes go away; the edges and the colors follow the files.
+
+A note graph board is a board file buffer: `C-x C-s` saves it as a
+`.rary` file with the positions. Save it in the note directory: the
+references are relative to the board directory. When you open the
+file again with `rary-org` loaded, the board gets the note graph keys back, and `g` reads
+the notes of the directory of the file.
+
+### Agenda board
+
+`M-x rary-org-agenda` shows the TODO headings of `org-agenda-files`
+as cards in columns. With a prefix argument, it asks for an Org file
+or a directory.
+
+- One column for each TODO keyword of `org-todo-keywords` and of the
+  `#+TODO:` lines of the files, in their order. A column is a frame
+  node with the keyword as title.
+- A card shows the heading title, the deadline, the scheduled date,
+  the priority, the tags and the file (with the category when it is
+  not the file name). An overdue card is red and its text starts with
+  **Overdue**. The other cards have the color of their category when
+  the board has two categories or more, else the color of their
+  priority (A orange, B yellow, C blue).
+- In a column, the cards are in the order: priority, then deadline,
+  then scheduled date, then place in the file.
+- Done headings closed more than 7 days ago are hidden (option
+  `rary-org-hide-done-days`, nil shows all). A done heading without a
+  `CLOSED` time stays.
+
+What the board writes to your files, and when:
+
+- A card shows a heading through its ID. When some shown headings
+  have no ID, the command asks once: "Add IDs to N headings in M
+  files?". Yes adds an `:ID:` property to each of these headings and
+  saves the files. No makes a read-only board: the cards are plain
+  nodes that keep a marker on their heading, the board shows
+  "Read-only: no IDs, no changes", and a drag, `t` or `,` changes
+  nothing. `g` on a board with IDs gives an ID to the new headings
+  without a question.
+- Drag a card to another column: the board calls `org-todo` with the
+  keyword of the column at the heading, so your logging rules apply
+  (when Org asks for a note, it asks). Then it saves the Org buffer
+  and says, for example, "DONE: Write the report (saved in
+  work.org)". Set `rary-org-save-after-change` to nil to leave the
+  buffer modified. The cards glide to their new places. A drop
+  outside any column puts the card back.
+- The undo of a state change is in the Org buffer: `C-/` there undoes
+  it, and the card goes back to its column with the live sync. The
+  board itself records no undo steps.
+
+Keys on an agenda board:
+
+| Key | Action |
+|---|---|
+| Drag a card to a column | Set the TODO state of the heading to the keyword of the column. |
+| `t` | Change the TODO state of the selected card: the Org fast selection when the keywords have keys, else the keyword with completion. |
+| `,` | Change the priority of the selected card with `org-priority`. |
+| `RET`, double click | Open the heading in the node editor (read-only board: visit the heading). |
+| `o` | Visit the heading in its file. |
+| `T` | Show only the cards with a tag (completion; empty shows all). |
+| `C` | Show only the cards of a category (completion; empty shows all). |
+| `g` | Read the files again and build the board again. |
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `rary-org-save-after-change` | `t` | Save the Org buffer after a change of state, of priority, or new IDs. |
+| `rary-org-hide-done-days` | `7` | Hide the done headings closed more than N days ago. Nil shows all. |
+| `rary-org-animate-limit` | `150` | The note graph grows with an animation up to this number of notes. |
+
+## Animation
+
+The edge kind `flow` is an arrow on a faint track with dashes that
+move from the source to the target. Use it to show a direction of
+work, for example the steps of a process.
+
+The view moves with an ease-in-out motion of 0.25 seconds for `f`,
+`0`, `+`, `-` and the keyboard navigation. The wheel and the pan stay
+immediate. New nodes (`n`, paste, duplicate) fade in.
+
+Each board has one animation clock. It runs only while a window shows
+the board and the board has a flow edge or a running animation. A
+buried board or a board with nothing to animate has no timer.
+
+Any input stops a view animation or a layout where it is. Set the
+option `rary-animate` to nil to turn all animations off: then each
+animated change jumps to its end state at once (for accessibility or
+slow machines).
+
+Each animation frame draws once: an animation that starts in a frame
+(for example a view motion that starts from another animation) joins
+the clock of the board and does not start a second clock.
+
+## Minimap
+
+`m` shows or hides the minimap in the bottom right corner. It shows
+all nodes in their colors and the visible part of the board. A press
+in the minimap centers the view on that point, and a drag moves the
+view. The minimap is not an undo step and is not saved in the board
+file. Set the option `rary-minimap` to t to show it on new boards.
+
+## Dark themes
+
+The board takes its colors from the Emacs theme. In a dark theme (a
+background with a relative luminance under 0.2), a card with a color
+shows a dark tone of the same hue: lower saturation, a lightness a bit
+above the node fill of the theme. The light colors of `rary-colors`
+do not shine on a dark board, and the text keeps a contrast ratio of
+4.5 or more. The stored color does not change: a board file is the
+same in both themes, and the light theme shows the color as it is.
+
+Set the option `rary-exact-colors` to t to show the colors as they
+are in a dark theme too. Set it before the board shows, or load the
+theme again.
+
+The background dots are a small lightness step from the background
+color (a smaller step in a dark theme), and they fade when the view
+is zoomed out.
+
+## Auto layout
+
+`L` (`M-x rary-layout`) places the nodes with a force-directed
+layout: the nodes push each other away with their sizes, the edges
+pull their nodes together, and a light gravity pulls the nodes to the
+center of their start box. The nodes glide to their place in about
+two seconds, then the layout stops. At the end, no two cards overlap.
+
+- With two or more selected nodes, only the selected nodes move. The
+  other nodes stay in place and push the moving nodes away.
+- Frames do not take part.
+- The whole layout is one undo step. `C-/` puts all nodes back.
+- Any input stops the layout and keeps the current positions.
+
+The layout compares each pair of nodes, so its cost grows with the
+square of the node count. The steps compute in integers (1/256 of a
+world unit), so a step makes almost no garbage: with 150 nodes and
+259 edges, one step takes about 1.5 to 2.5 ms when `rary.el` is
+byte-compiled and allocates about 9 KB. A layout of 150 nodes has 0
+or 1 garbage collection. The last pass, which removes the overlaps,
+keeps the boxes in a grid of cells and compares a box only with the
+boxes near it: 500 crowded nodes lay out in about 2.5 s.
+
+## Showcase
+
+`M-x rary-showcase` (or `make showcase`) plays a film of about 50
+seconds. You only look:
+
+1. A title card fades in on an empty board.
+2. rary reads its own source files with `read` (it never evaluates
+   them). The graph grows from the center: one node for each
+   function, colored by file, with the first line of its docstring,
+   and one edge for each call. The layout runs while the graph grows.
+3. The camera shows the whole graph and the minimap turns on.
+4. The camera walks along a call chain: each edge of the chain becomes
+   a flow edge, and the camera glides to the next function at a zoom
+   where you can read the cards.
+5. The board follows a dark theme (`modus-vivendi`) and comes back to
+   the themes of the session.
+6. The camera shows the whole graph again and a card with hints fades
+   in. It also names `make live-demo`, `make org-demo` and
+   `M-x rary-org-graph`. Then the board is a normal board.
+
+Any key or mouse press stops the film at once and leaves a normal
+board. The film is a list of timed steps: Emacs stays free during the
+film. `make showcase` byte-compiles `rary.el` and `rary-showcase.el`
+on each run, starts Emacs with the theme `modus-operandi`, and deletes
+the `.elc` files when Emacs exits.
+
+## Build your own tool
+
+rary is a framework: the demos and the Org boards use only the API
+below. A client package makes a board, fills it with nodes and edges,
+and reacts to the user through hooks. It needs no Rust: the module
+draws whatever the model holds.
+
+### Walkthrough
+
+1. Make a board with `(rary-board-create NAME)`. It returns a buffer
+   in `rary-mode`. All other functions work on the board of the
+   current buffer.
+2. Add nodes with `(rary-add-node :title ... :text ... :x ... :y ...)`
+   and edges with `(rary-add-edge FROM TO :kind 'flow)`. Keep your
+   own data in the `:data` plist of a node or an edge: a board file
+   saves it.
+3. React to the user: `rary-node-activate-functions` (double click or
+   `RET` on a node), `rary-change-functions` (each model change),
+   `rary-drop-functions` (the end of a drag),
+   `rary-context-menu-functions` (your menu items). Make the hooks
+   buffer-local with `add-hook ... nil t` or `setq-local`.
+4. Place and show: `rary-layout` (force layout), or your own
+   positions with `rary-move-node`, then `rary-fit-view`.
+5. Animate: a `flow` edge moves by itself, `rary-animate-view` moves
+   the camera, `rary-fade-node` fades a node, and
+   `rary-run-animation` runs your own animation on the clock of the
+   board.
+
+This small client makes a board with two nodes and an edge, reacts to
+the changes and to the activation of a node, and registers a custom
+format:
+
+```elisp
+;;; my-board.el --- A small rary client  -*- lexical-binding: t; -*-
+(require 'rary)
+
+(defun my-board-bold (node)
+  "Return the text of NODE in bold, as Pango markup."
+  (concat "<b>" (rary-format-plain node) "</b>"))
+
+(add-to-list 'rary-format-functions '(bold . my-board-bold))
+
+(defun my-board ()
+  "Show a board with two nodes and one edge, and return its buffer."
+  (interactive)
+  (let ((buf (rary-board-create "*my board*")))
+    (with-current-buffer buf
+      (let ((a (rary-add-node :x 40 :y 40 :title "Plain" :text "A <plain> body."))
+            (b (rary-add-node :x 360 :y 100 :title "Bold" :text "A bold body."
+                              :format 'bold :color #xfef3c7)))
+        (rary-add-edge a b :label "next"))
+      (add-hook 'rary-change-functions
+                (lambda (op type id) (message "%s %s %s" op type id))
+                nil t)
+      (add-hook 'rary-node-activate-functions
+                (lambda (id) (message "Open %s" (rary-node-title (rary-node id))))
+                nil t))
+    (pop-to-buffer-same-window buf)
+    buf))
+```
+
+### Three examples
+
+The files in [examples/](examples/) are 95 to 150 lines each,
+with comments. Run one with `make example-NAME`, or:
+
+```sh
+emacs -Q -L . -l examples/rary-flow.el -f rary-flow
+```
+
+- [examples/rary-mindmap.el](examples/rary-mindmap.el): the outline of
+  the current Org buffer as a mind map. One card for each heading, a
+  line to its parent, one color for each top-level branch, one column
+  for each depth. `RET` or a double click visits the heading. From a
+  buffer that is not in Org mode, it shows
+  [examples/mindmap-sample.org](examples/mindmap-sample.org). See the
+  image above.
+- [examples/rary-deps.el](examples/rary-deps.el): the `require` graph
+  of the Emacs Lisp files of a directory (default: the rary directory,
+  `C-u` asks). The files are read with `read`, never loaded. Blue
+  cards are the files of the directory with the summary line of
+  their header, gray cards are other libraries. A solid arrow is a
+  `require` at load time, a dashed arrow an optional or late
+  `require`.
+
+  ![The require graph of the rary files](docs/deps.png)
+
+- [examples/rary-flow.el](examples/rary-flow.el): a small flow editor.
+  Input nodes hold a Lisp value, Transform nodes an Emacs Lisp
+  expression of `x`, Output nodes show their input. Connect nodes
+  with the port of a selected node, edit a text with `RET`, add nodes
+  from the context menu of the background. `C-c C-c` runs the flow
+  from the inputs to the outputs: each node shows its result in its
+  title, and the edges that carry a result become `flow` edges for a
+  moment. A run evaluates the Transform expressions, so the command
+  first shows them and asks. Nothing else evaluates them: a board
+  file that you open runs nothing.
+
+  ![A flow: two inputs, a sum, a square and an output, during a run](docs/flow.png)
+
+`test/rary-examples-test.el` builds the graph of each example in batch.
+
+### API
+
+The functions work on the board in the current buffer. A node is a
+`rary-node` struct with the slots `id x y w h title text format kind
+color image tint flip data`, an edge is a `rary-edge` struct with the
+slots `id from to label kind data`. The node kinds are `card`, `text`,
+`frame`, `image` and `caption`. A node of kind `image` draws the SVG or
+PNG file of its `image` slot (an absolute file name), filled with the
+color `tint` when it is not nil, mirrored when `flip` is non-nil, with
+its title below. `rary-set-image-label-style` shows this title as a pill
+(default) or as plain semibold text with a color, an outline and a size.
+A node of kind `caption` shows only its text, centered in its box,
+in its `color`: the pointer, the selection, the keyboard navigation,
+the layout and the minimap skip it. The edge kinds are `arrow`, `line`,
+`dashed` and `flow`.
+The `data` slot is a free plist for your application.
+
+`rary-set-backdrop` draws world rectangles with vertical gradients
+below the scene, `rary-set-decor` draws shapes (rectangles, ellipses,
+polygons, lines) with plain, linear or radial fills below the nodes or
+above them, with a parallax, and `rary-set-hud` draws texts at fixed
+places on the canvas, with the outline of `rary-set-hud-style`.
+`rary-clear` keeps them. `rary-set-text-min-px` sets the screen size
+under which text shows as bars (7 logical pixels by default).
+`rary-refresh-theme` sends the theme of `rary-theme-function` again,
+for example after a mode sets a buffer-local theme function. `rary-show-popover`
+shows a card with a title, a subtitle and icon buttons above a node;
+a click on a button runs `rary-popover-functions`. A selected node of
+kind `image` has a halo on the ground in place of the border and the
+handles. `rary-hover-functions` gets the
+element under the pointer each time it changes, and
+`rary-drop-functions` gets the moved node IDs at the end of a drag.
+
+
+| Group | Functions and variables |
+|---|---|
+| Board | `(rary-board-create &optional NAME)`, `(rary-clear)`, `(rary-redraw)`, `rary-mode` |
+| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)` |
+| Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
+| Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
+| Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
+| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS)`, `(rary-fit-view)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap` |
+| Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
+| Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
+| Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
+| Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions` |
+| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate` |
+| Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
+| Hooks and options | `rary-change-functions`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
+| Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
+| Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
+| Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
+
+The node format is `live`. The node data has `:live-buffer` (the
+buffer name) and, when rary can make the buffer again, `:live-kind`
+(`"file"`, `"shell"`, `"command"` or `"babel"`) with `:live-file`,
+`:live-dir`, `:live-command`, or `:live-babel-node` and
+`:live-babel-index`, or `:live-babel-file` and `:live-babel-pos`.
+
+`rary-text-view-functions` is an alist (VIEW . FUNCTION). A
+referenced node with the string VIEW as `:view` in its data shows its
+source through FUNCTION: FUNCTION gets the read result (TITLE TEXT
+FORMAT DATA) and returns a new one. rary-org uses the views `"note"`
+and `"task"`. A view name in a board file only selects a registered
+function: a board file cannot name a function to call.
+
 ## Development
 
 - `make build`: build the module and copy it to `rary-core.so`.
@@ -446,12 +1052,30 @@ one edge on each line, so that a diff shows the changed nodes:
 - `make showcase`: build, then play the film of `rary-showcase`.
 - `make bench`: build, then measure pan, zoom and drag in Emacs.
 - `make bench-render`: measure the drawing without Emacs.
+- `make bench-film`: build, then measure the three film cases in
+  Emacs (camera zoom over the film graph, the same in a dark theme,
+  `rary-layout` on 150 nodes and 259 edges) and write
+  `bench-film.txt`. `make bench-render` also prints the module time of
+  these cases by part of the scene (`cargo run --release --example
+  bench -- film`).
+- `make live-demo`: build, then start Emacs with `rary-live-demo`.
+- `make org-demo`: build, then start Emacs with `rary-org-demo`.
+- `make example-mindmap`, `make example-deps`, `make example-flow`:
+  build, then start Emacs with one example.
+- `make install`: run `scripts/install.sh`.
+- `make check`: the tests, a byte-compilation with warnings as errors
+  (without the module, as after a package install) and a search for
+  the em dash character. The CI runs it on each push.
 
-The Makefile uses `EMACS`, set it to your Emacs 32 binary. The
+The Makefile finds the Emacs with canvas: the author's build, then
+`~/.local/opt/emacs-canvas`, then `emacs` in the path. Set `EMACS` to
+use another binary. The
 contract between Emacs Lisp and the module is in
 [docs/module-api.md](docs/module-api.md).
 
 ## Known limits
+
+### Boards
 
 - The zoom range is 0.1 to 4.0 for all boards.
 - A copied node keeps its source file name as it is. A relative name
@@ -466,11 +1090,66 @@ contract between Emacs Lisp and the module is in
 - The Org and Markdown conversion cache drops all its entries at 2000.
 - The module finds an edge by a linear search when it adds or removes
   one. Boards with very many edges get slower edits.
-- Only GNU/Linux was tested.
-- At 1915 x 990 pixels, a frame with about 150 visible nodes takes
-  about 20 ms to draw and show (the module draw and the canvas
-  refresh), so the layout and the camera moves run at 45 to 55 frames
-  per second on the test machine, not 60.
+- Only GNU/Linux was tested. A prebuilt module exists only for
+  GNU/Linux on x86_64.
+- At 1915 x 990 pixels, a frame of the film graph (118 cards, 154
+  edges) takes 3.5 to 5.5 ms to draw in the module, and Emacs takes
+  3.5 to 5 ms more to show the canvas (`canvas-refresh`). The camera
+  moves and the dark theme run at 60 frames per second on the test
+  machine. A `rary-layout` of 150 nodes and 259 edges runs at 54 to
+  59 frames per second (median frame gap 16.8 to 17.2 ms): the first
+  frames, with many long crossing edges, take 19 to 25 ms to draw.
+  With 500 nodes, a layout step takes about 20 ms in Emacs Lisp, so
+  the animated layout runs at about 30 frames per second.
+
+### Live nodes
+
+- The snapshot is read-only: type in the focus child frame.
+- A focus child frame has the size of the node on the screen, at least
+  `rary-text-edit-min-size`. It does not follow a pan or a zoom: a
+  press on the board ends the focus.
+- A Babel block runs in Emacs, so Emacs waits until it ends. The flow
+  edge does not move during the run.
+- A Babel node of an Org file finds its block again by position: an
+  edit above the block in the file can move it.
+- The size of a line comes from one measure of the board font; a face
+  with a larger font (an Org heading) can need more room than the
+  node gives.
+- In top mode, the lines that start in invisible text are skipped; in
+  tail mode, a line is counted before its invisible parts are removed.
+- A relative file name in the node data is relative to the board
+  directory, as for Org and Markdown sources.
+
+### Org boards
+
+- The note scan uses regexps: an `:ID:` line belongs to the heading
+  above it, in a property drawer or not. A duplicate ID keeps its
+  first note only.
+- A note node shows the first 12 lines of the note without its
+  keyword and property lines, not exactly the lines that fit.
+- org-roam aliases, `cite:` and `roam:` links are not edges.
+- A graph above `rary-org-animate-limit` notes gets the grid spiral,
+  not a force layout: the force layout of `rary-layout` compares all
+  pairs of nodes, so its cost grows with the square of the node count.
+- The agenda board reads the agenda files with `find-file-noselect`
+  (only the safe local variables of the files run), as the Org
+  agenda does. The note graph never visits the files.
+- When Org asks for a note after a state change, the buffer is saved
+  before you write the note: save it again after the note.
+- Board undo (`C-/` on the board) is off on an agenda board.
+
+## Credits
+
+- [excali-mode](https://github.com/yibie/excali-mode) by yibie: read
+  as a reference for the canvas techniques. No code is used.
+- The canvas image type of Emacs: the
+  [canvas patch](https://github.com/minad/emacs-canvas-patch) by
+  Daniel Mendler, and the people who brought it into Emacs master.
+  [Pale](https://codeberg.org/MonadicSheep/pale) and
+  [emacs-reader](https://codeberg.org/MonadicSheep/emacs-reader) by
+  MonadicSheep show what the canvas can do.
+- Cairo, Pango, resvg and the gtk-rs crates: they draw the board and
+  its images.
 
 ## License
 

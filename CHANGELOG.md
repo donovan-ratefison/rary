@@ -51,6 +51,26 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-core-set-text-min-px` and `rary-set-text-min-px`: the screen size under which text shows as bars.
 - Node kind `caption`: the text only, centered in its box; the pointer, the selection, the keyboard navigation, the layout and the minimap skip it.
 - `rary-refresh-theme`: send the theme of `rary-theme-function` again and redraw.
+- `scripts/install.sh`: installs rary in one command on Debian and Ubuntu (`scripts/install.sh --deps`). It installs the system packages, builds the pinned Emacs with canvas in a private prefix, builds the module and runs a self test.
+- `scripts/install-emacs-canvas.sh`: builds the pinned Emacs commit (`0f36c10`) with pgtk, Cairo and dynamic modules into `~/.local/opt/emacs-canvas`. It fetches only that commit, and a second run does nothing.
+- `M-x rary-install-module`: downloads the prebuilt module of the release `v` + the package version, checks its SHA-256 sum and loads it.
+- `make install` and `make check` (byte-compilation with warnings as errors, em dash check, all tests).
+- CI on GitHub Actions: module build, Rust and ERT tests, byte-compilation, em dash check, the module as a workflow artifact. A tag `v*` builds the module on Ubuntu 20.04 (glibc floor 2.30) and attaches it with its `.sha256` file to the GitHub release.
+- The constant `rary-version`, from the Version header of rary.el.
+- Dark themes: a card with a color shows a dark tone of the same hue in a dark theme, with readable text. The option `rary-exact-colors` shows the colors as they are. Module function `rary-core-set-exact-colors`.
+- `make bench-film` and `examples/film-bench.el`: frame rate of the film cases (camera zoom, dark theme, layout of 150 nodes), with the cost of each part of a frame. `cargo run --release --example bench -- film` gives the module time by part of the scene.
+- Live nodes (`rary-live.el`): a node of format `live` shows a snapshot of an Emacs buffer (shell, command, compilation, log file, Org Babel result, any buffer) with its colors, in a monospace font. The board refreshes it at most 15 times per second, only when it is in the visible view.
+- Commands `rary-live-add-buffer`, `rary-live-add-shell`, `rary-live-add-command`, `rary-live-add-file`, `rary-live-add-babel`, `rary-live-restart`, `rary-live-restart-all`, `rary-live-run-again`, `rary-live-detach`, `rary-live-toggle-tail`, `rary-live-open-side`, `rary-live-open-bottom`, and a Live submenu in the background context menu.
+- Focus mode: `RET` or a double click on a live node shows the real buffer in a child frame over the node; a press on the board or `C-c C-]` ends it.
+- A command node shows its state in the title: `[running]`, `[exit 0]`, `[failed, exit N]`.
+- Board files keep live nodes with their kind, but opening a board runs nothing: shells, commands and Babel nodes come back "not started", and a restart lists what will run and asks first.
+- `M-x rary-live-demo` and `make live-demo`.
+- `rary-org`: `M-x rary-org-graph` shows the Org notes of a directory (files, and headings with an ID) and the id: and file: links between them as a graph board. The scan reads the files as text, never runs their local variables, needs no org-roam and keeps its result per file until the file changes. The graph grows from the center up to 150 notes; a larger graph goes on a grid spiral (500 notes in about 2 seconds). Keys: `/` find, `v` neighbors only, `o` open, `N` new linked note, `g` read again with the positions kept. The board saves as a `.rary` file.
+- `rary-org`: `M-x rary-org-agenda` shows the TODO headings of the agenda files as a kanban board, one column for each TODO keyword. A drag to another column calls `org-todo` and saves the file; `t` state, `,` priority, `RET` editor, `o` visit, `T` and `C` filters. It asks once before it adds IDs, else it makes a read-only board.
+- `M-x rary-org-demo` and `make org-demo`: example notes and tasks in a temporary directory.
+- `rary-text-view-functions`: a client can show a referenced source in its own way (title and text), with the live sync.
+- Three examples of rary as a framework in `examples/`: `rary-mindmap` (the outline of an Org buffer as a mind map), `rary-deps` (the `require` graph of the Elisp files of a directory, read with `read`) and `rary-flow` (a small flow editor that runs Emacs Lisp expressions after a confirmation), with `make example-mindmap`, `make example-deps`, `make example-flow` and ERT tests.
+- A project page in `site/index.html` and a GitHub Pages workflow that publishes it.
 
 ### Changed
 
@@ -63,3 +83,18 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New nodes (`n`, double click, Paste text as node, `rary-demo`) have the format of the new option `rary-default-format`, `org` by default, so their editor is in Org mode; `rary-add-node` still defaults to `plain`. A board loads `rary-text` when it first shows an `org` or `markdown` node.
 - `C-c C-c` in an Org editor runs the Org action on a check box, a table, a heading with tags, or a `#+BEGIN_SRC`, `#+CALL` or `#+TBLFM` line, and saves and closes everywhere else.
 - A long edge label wraps at word boundaries on at most 4 lines of at most 260 world units, centered, in a box with rounded corners; only a longer label ends with an ellipsis. An empty or blank answer to `rary-edit-edge-label` removes the label.
+- The Makefile finds Emacs with canvas in `~/.local/opt/emacs-canvas` when it is not in the author's place, else uses `emacs`.
+- The error of a board without the module names `M-x rary-build-module` and `M-x rary-install-module`.
+- Solid edges draw through a coverage mask in the module, not the Cairo stroke: the module draw of a film frame is 2 to 3 times faster, and the draw of a layout frame with 259 edges 3 to 4 times faster.
+- The background dots are a small lightness step from the background color, the same subtle look in light and dark themes, and they fade at a small zoom.
+- The overlap pass at the end of `rary-layout` uses a grid of cells: 500 crowded nodes lay out in about 2.5 s, not 8.5 to 16.7 s.
+- The steps of `rary-layout` compute in integers of 1/256 world unit, and the animation moves the nodes without an undo entry. A step of 150 nodes allocates 9 KB, not 228 KB, and a layout has 0 or 1 garbage collection, not 12. The 150-node layout runs at 54 to 59 frames per second with the animation clock, not about 50. The end positions are the same as before (no overlap, same spread).
+- `rary-text`: a press on the board outside a child frame calls the buffer-local `rary-text--edit-close-function` (default `rary-text-edit-finish`), so other child frames over a node can use the same rule.
+- The README: a short GIF and an MP4 at the top, the features with screenshots, the one command install, a quick start, all reference sections in one order with a table of contents, a walkthrough of the API, and the merged known limits.
+- The last card of `make showcase` names `make live-demo`, `make org-demo` and `M-x rary-org-graph`.
+- `make check` also byte-compiles the examples.
+
+### Fixed
+
+- An animation that starts inside an animation frame no longer starts a second clock, so a frame is drawn once.
+- The Org conversion no longer removes the last done keyword from `org-todo-keywords-1` of an Org buffer (a `delete-dups` on a shared list): `org-todo` refused "DONE" after a node showed a heading of that buffer.
