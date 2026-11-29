@@ -73,6 +73,9 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
+| `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
+| `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, PNG pixels), or nil when FILE cannot be read as an SVG or PNG image. It uses the image cache of `set-node-image`. |
 | `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
@@ -114,6 +117,7 @@ no group and no extra surface.
 | `"port"` | 0.0 | 0.0 to 1.0 | Opacity of the port of a `"card"` or `"text"` node that is not selected. From 0.5, the hit test finds the port (`"port"` part), as on a selected node. |
 | `"grow"` | 0.0 | 0.0 to 1.0 | Growth of the port: the radius is 1.4 times larger at 1.0, in the draw and in the hit test. |
 | `"select"` | 1.0 | 0.0 to 1.0 | The selection look of a selected node: the opacity of the glow, of the port and of the resize handle, the border color from the normal border to the selection color, and a border width of 1 + VALUE logical pixels. |
+| `"drop"` | 0.0 | 0.0 to 1.0 | Drop target: a border of 2 logical pixels in the selection color on the box, with this opacity, and a fill of the selection color with an opacity of 0.07 at 1.0. |
 | `"ghost"` | 0 | any number | Non-zero: the node draws, but the hit test skips it and `rary-core-bounds` does not count it. For a node that leaves the model and fades out. |
 
 `(rary-core-set-edge-fx BOARD ID PROP VALUE)`, PROP a string:
@@ -361,6 +365,33 @@ no group and no extra surface.
 - A KEY that is not a button, or nil, shows no hover look. The key stays
   when `set-toolbar` changes the buttons.
 
+## Action bar
+
+`(rary-core-set-action-bar BOARD BAR)`
+
+- BAR: nil (remove the bar) or `[NODE-ID BUTTONS]`. BUTTONS is a vector of
+  `[KEY ICON-FILE TIP STATE BADGE PROGRESS]`, as for `set-toolbar`.
+- The bar has the look of the toolbar, smaller: a pill with buttons of 30
+  logical pixels, icons of 18, 3 logical pixels between the buttons and the
+  side of the bar and 2 between two buttons. It has a constant size on the
+  canvas.
+- Its right side is on the right side of the node, 10 logical pixels above
+  the node. When there is no room above the node (4 logical pixels from the
+  top of the canvas), the bar goes in the node, 6 logical pixels from its
+  top and right sides. It stays in the canvas, and it draws only when the
+  node is in the view.
+- A new bar has the opacity 0.0: it does not draw and it is not hit.
+- The bar draws above the popover, below the HUD, the minimap and the
+  toolbar.
+
+`(rary-core-set-action-bar-state BOARD KEY ALPHA)`
+
+- The button KEY gets the hover look and the tip of a toolbar button. The
+  tip is above a bar above the node, below a bar in the node.
+- ALPHA from 0.0 to 1.0 is the opacity of the bar. Below 1.0 the bar also
+  draws `(1 - ALPHA) * 4` logical pixels lower: it rises as it fades in.
+- Without an action bar, the call does nothing.
+
 ## Drawing
 
 `(rary-core-render BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
@@ -499,9 +530,10 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
+| `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The toolbar wins over all other elements, then the popover. A port and a resize handle exist
+The toolbar wins over all other elements, then the action bar, then the popover. A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in

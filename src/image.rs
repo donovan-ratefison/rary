@@ -82,6 +82,12 @@ pub fn load(path: &Path) -> Option<Rc<Image>> {
     })
 }
 
+/// The size of the image of the file at PATH in image units (SVG user units or PNG pixels),
+/// or None when it cannot be read or parsed. It uses the cache of `load`.
+pub fn size(path: &Path) -> Option<(f64, f64)> {
+    load(path).map(|i| (i.w, i.h))
+}
+
 fn parse(path: &Path) -> Option<(Data, f64, f64)> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         let tree = usvg::Tree::from_data(&std::fs::read(path).ok()?, &usvg::Options::default()).ok()?;
@@ -328,5 +334,15 @@ mod tests {
         assert!(blue(px[81 * 120 + 40]), "{:x}", px[81 * 120 + 40]);
         assert_eq!(px[81 * 120 + 30], 0xff000000 | BG);
         assert_eq!(px[50 * 120 + 60], plain[50 * 120 + 60], "the image is above the halo");
+    }
+
+    #[test]
+    fn size_of_svg_png_and_bad_files() {
+        assert_eq!(size(&svg("size.svg", 40, 30, "<rect width='40' height='30'/>")), Some((40.0, 30.0)));
+        let path = std::env::temp_dir().join(format!("rary-test-{}-size.png", std::process::id()));
+        ImageSurface::create(Format::ARgb32, 7, 5).unwrap().write_to_png(&mut std::fs::File::create(&path).unwrap()).unwrap();
+        assert_eq!(size(&path), Some((7.0, 5.0)));
+        assert_eq!(size(&file("size.jpg", b"not a png")), None);
+        assert_eq!(size(Path::new("/no/such/file.png")), None);
     }
 }

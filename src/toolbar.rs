@@ -83,6 +83,36 @@ pub(super) struct ToolbarMap {
     buttons: Vec<(String, [f64; 4])>,
 }
 
+/// Sizes of a bar in logical pixels: the space from the bar side to a button, a button, an
+/// icon, an icon in a progress ring, the gap between two buttons, the slot of a separator and
+/// the length of its line.
+pub(super) struct Metrics {
+    pad: f64,
+    button: f64,
+    icon: f64,
+    ring_icon: f64,
+    gap: f64,
+    sep: f64,
+    sep_line: f64,
+}
+
+impl Metrics {
+    /// The length of the slot of the button B along the bar.
+    fn slot(&self, b: &ToolButton) -> f64 {
+        if b.key.is_empty() { self.sep } else { self.button }
+    }
+}
+
+const TOOLBAR: Metrics = Metrics { pad: TB_PAD, button: TB_BUTTON, icon: TB_ICON, ring_icon: TB_RING_ICON, gap: TB_GAP, sep: TB_SEP, sep_line: TB_SEP_LINE };
+
+/// The size W, H in pixels of the bar TB with the sizes M at the pixel scale S.
+fn extent(tb: &Toolbar, m: &Metrics, s: f64) -> (f64, f64) {
+    let long = 2.0 * m.pad + tb.buttons.iter().map(|b| m.slot(b)).sum::<f64>() + (tb.buttons.len().max(1) - 1) as f64 * m.gap;
+    let cross = m.button + 2.0 * m.pad;
+    let (w, h) = if tb.vertical { (cross, long) } else { (long, cross) };
+    ((w * s).round(), (h * s).round())
+}
+
 /// Fills the layers of SHADOW around the rounded box [X Y W H] with corner radius R. S is the
 /// pixel scale. The box must be filled after this: the layers also fill its inside.
 fn shadow(cr: &Context, [x, y, w, h]: [f64; 4], r: f64, s: f64, dark: bool) -> Result<(), cairo::Error> {
@@ -128,26 +158,34 @@ impl Scene {
         if tb.buttons.is_empty() {
             return Ok(());
         }
-        let (s, t, z) = (self.pixel_scale, &self.theme, view.zoom);
-        let slot = |b: &ToolButton| if b.key.is_empty() { TB_SEP } else { TB_BUTTON };
-        let long = 2.0 * TB_PAD + tb.buttons.iter().map(slot).sum::<f64>() + (tb.buttons.len() - 1) as f64 * TB_GAP;
-        let cross = TB_BUTTON + 2.0 * TB_PAD;
-        let (w, h) = if tb.vertical { (cross, long) } else { (long, cross) };
-        let (w, h, m) = ((w * s).round(), (h * s).round(), TB_MARGIN * s);
+        let s = self.pixel_scale;
+        let (w, h) = extent(tb, &TOOLBAR, s);
+        let m = TB_MARGIN * s;
         let x = (m + tb.anchor.0 * (width - 2.0 * m - w)).round();
         let y = (m + tb.anchor.1 * (height - 2.0 * m - h)).round();
+        let map = self.draw_bar(cr, width, height, view, tb, &TOOLBAR, self.toolbar_hover.as_deref(), [x, y])?;
+        self.toolbar_map = Some(map);
+        Ok(())
+    }
+
+    /// Draws the bar TB with the sizes M at the pixel X, Y, the fill of the button HOVER and
+    /// its tip. Return the map of the bar. CR has the identity matrix.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bar(&self, cr: &Context, width: f64, height: f64, view: View, tb: &Toolbar, m: &Metrics, hover: Option<&str>, [x, y]: [f64; 2]) -> Result<ToolbarMap, cairo::Error> {
+        let (s, t, z) = (self.pixel_scale, &self.theme, view.zoom);
+        let (w, h) = extent(tb, m, s);
         let (r, lw) = (w.min(h) / 2.0, s.round().max(1.0));
         panel(cr, t, [x, y, w, h], r, s, lw)?;
-        let (bs, pad) = ((TB_BUTTON * s).round(), (TB_PAD * s).round());
+        let (bs, pad) = ((m.button * s).round(), (m.pad * s).round());
         let world = |[x0, y0, x1, y1]: [f64; 4]| [x0 / z + view.x, y0 / z + view.y, x1 / z + view.x, y1 / z + view.y];
         let mut map = Vec::with_capacity(tb.buttons.len());
         let mut tip = None;
-        let mut at = TB_PAD * s;
+        let mut at = m.pad * s;
         for b in &tb.buttons {
-            let len = slot(b) * s;
+            let len = m.slot(b) * s;
             if b.key.is_empty() {
                 // A thin line across the bar in the middle of the slot.
-                let (l, mid) = ((TB_SEP_LINE * s).round(), (at + len / 2.0 - lw / 2.0).round());
+                let (l, mid) = ((m.sep_line * s).round(), (at + len / 2.0 - lw / 2.0).round());
                 if tb.vertical {
                     cr.rectangle(x + ((w - l) / 2.0).round(), y + mid, l, lw);
                 } else {
@@ -155,12 +193,12 @@ impl Scene {
                 }
                 rgb(cr, t.border);
                 cr.fill()?;
-                at += len + TB_GAP * s;
+                at += len + m.gap * s;
                 continue;
             }
             let (bx, by) = if tb.vertical { (x + pad, (y + at).round()) } else { ((x + at).round(), y + pad) };
-            at += len + TB_GAP * s;
-            let hover = b.state != ButtonState::Off && self.toolbar_hover.as_deref() == Some(b.key.as_str());
+            at += len + m.gap * s;
+            let hover = b.state != ButtonState::Off && hover == Some(b.key.as_str());
             let fill = match (b.state, hover) {
                 (ButtonState::On, false) => Some(mix(t.fill, t.selection, 0.16)),
                 (ButtonState::On, true) => Some(mix(t.fill, t.selection, 0.26)),
@@ -174,16 +212,17 @@ impl Scene {
             }
             let ink = if b.state == ButtonState::Off { mix(t.fill, t.text, 0.35) } else { t.text };
             let (cx, cy) = (bx + bs / 2.0, by + bs / 2.0);
+            let ring_r = RING_R * m.button / TB_BUTTON;
             if let Some(p) = b.progress {
                 let top = -std::f64::consts::FRAC_PI_2;
                 cr.set_line_width(RING_W * s);
                 cr.new_path();
-                cr.arc(cx, cy, RING_R * s, 0.0, 2.0 * std::f64::consts::PI);
+                cr.arc(cx, cy, ring_r * s, 0.0, 2.0 * std::f64::consts::PI);
                 rgb(cr, mix(t.fill, t.text, 0.15));
                 cr.stroke()?;
                 if p > 0.0 {
                     cr.new_path();
-                    cr.arc(cx, cy, RING_R * s, top, top + 2.0 * std::f64::consts::PI * p);
+                    cr.arc(cx, cy, ring_r * s, top, top + 2.0 * std::f64::consts::PI * p);
                     rgb(cr, if b.state == ButtonState::Off { ink } else { t.selection });
                     cr.set_line_cap(cairo::LineCap::Round);
                     cr.stroke()?;
@@ -191,12 +230,12 @@ impl Scene {
                 }
             }
             if let Some(image) = &b.icon {
-                let icon = if b.progress.is_some() { TB_RING_ICON } else { TB_ICON };
-                let o = ((TB_BUTTON - icon) / 2.0 * s).round();
+                let icon = if b.progress.is_some() { m.ring_icon } else { m.icon };
+                let o = ((m.button - icon) / 2.0 * s).round();
                 image::draw(cr, &NodeImage { image: image.clone(), tint: Some(ink), flip: false }, [bx + o, by + o, bs - 2.0 * o, bs - 2.0 * o])?;
             }
             if !b.badge.is_empty() {
-                self.draw_badge(cr, &b.badge, bx + bs + TB_GAP * s, by - TB_GAP * s, lw)?;
+                self.draw_badge(cr, &b.badge, bx + bs + m.gap * s, by - m.gap * s, lw)?;
             }
             let bbox = [bx, by, bx + bs, by + bs];
             if b.state != ButtonState::Off {
@@ -209,8 +248,7 @@ impl Scene {
         if let Some((text, bbox)) = tip {
             self.draw_tip(cr, width, height, text, [x, y, x + w, y + h], bbox, tb)?;
         }
-        self.toolbar_map = Some(ToolbarMap { bar: world([x, y, x + w, y + h]), buttons: map });
-        Ok(())
+        Ok(ToolbarMap { bar: world([x, y, x + w, y + h]), buttons: map })
     }
 
     /// A badge: the TEXT in a pill in the selection color, with its top right corner at X1, Y0.
@@ -270,6 +308,98 @@ impl Scene {
         pangocairo::functions::show_layout(cr, &l);
         cr.identity_matrix();
         Ok(())
+    }
+}
+
+/// The action bar: a small bar of buttons that floats above the top right corner of a node,
+/// with the look of the toolbar. It has a constant size on the screen.
+pub struct ActionBar {
+    pub node: String,
+    /// The buttons. The anchor and the direction are set at each draw.
+    pub bar: Toolbar,
+    /// Key of the button under the pointer: it gets a fill and its tip.
+    pub hover: Option<String>,
+    /// Opacity from 0 to 1. At 0 the bar does not draw and is not hit.
+    pub alpha: f64,
+}
+
+/// The action bar of the last frame in world units: the node, the bar with the space to the
+/// node, and the active buttons.
+pub(super) struct ActionMap {
+    node: String,
+    area: [f64; 4],
+    bar: ToolbarMap,
+}
+
+const ACTIONS: Metrics = Metrics { pad: 3.0, button: 30.0, icon: 18.0, ring_icon: 14.0, gap: 2.0, sep: 7.0, sep_line: 16.0 };
+/// Action bar, in logical pixels: the space to the node, the part of it that is a part of the
+/// bar for the hit test (the rest is for the top port of the node), the space from the canvas
+/// sides, the inset in the node when there is no room above it, and the rise of the fade in.
+const ACT_GAP: f64 = 10.0;
+const ACT_REACH: f64 = 4.0;
+const ACT_MARGIN: f64 = 4.0;
+const ACT_INSET: f64 = 6.0;
+const ACT_RISE: f64 = 4.0;
+
+impl Scene {
+    /// The action bar of the last frame at the world point X, Y as (NODE-ID, KEY), or None.
+    /// KEY is empty outside the active buttons. The space below a bar above its node is a part
+    /// of the bar for ACT_REACH pixels: the pointer goes from the node to the bar.
+    pub fn actions_hit(&self, x: f64, y: f64) -> Option<(String, String)> {
+        let m = self.actions_map.as_ref()?;
+        let on = |[x0, y0, x1, y1]: [f64; 4]| x0 <= x && x <= x1 && y0 <= y && y <= y1;
+        if !on(m.area) {
+            return None;
+        }
+        let key = m.bar.buttons.iter().find(|b| on(b.1)).map_or("", |b| &b.0);
+        Some((m.node.clone(), key.to_string()))
+    }
+
+    /// Draws the action bar in pixels: above the top right corner of its node, or in the node
+    /// at its top right when there is no room above. No bar when its node is unknown or not
+    /// in the view. CR has the identity matrix.
+    pub(super) fn draw_actions(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        self.actions_map = None;
+        let Some(mut ab) = self.actions.take() else { return Ok(()) };
+        let r = self.draw_action_bar(cr, width, height, view, &mut ab);
+        self.actions = Some(ab);
+        self.actions_map = r?;
+        Ok(())
+    }
+
+    fn draw_action_bar(&self, cr: &Context, width: f64, height: f64, view: View, ab: &mut ActionBar) -> Result<Option<ActionMap>, cairo::Error> {
+        let Some(n) = self.node(&ab.node) else { return Ok(None) };
+        if ab.alpha <= 0.0 || ab.bar.buttons.is_empty() {
+            return Ok(None);
+        }
+        let (s, z) = (self.pixel_scale, view.zoom);
+        let (nx0, ny0) = ((n.x - view.x) * z, (n.y - view.y) * z);
+        let (nx1, ny1) = (nx0 + n.w * z, ny0 + n.h * z);
+        if nx1 < 0.0 || nx0 > width || ny1 < 0.0 || ny0 > height {
+            return Ok(None);
+        }
+        ab.bar.vertical = false;
+        let (w, h) = extent(&ab.bar, &ACTIONS, s);
+        let (gap, m) = (ACT_GAP * s, ACT_MARGIN * s);
+        let above = ny0 - gap - h >= m;
+        let right = if above { nx1 } else { nx1 - ACT_INSET * s };
+        let x = if width - w > 2.0 * m { (right - w).clamp(m, width - m - w) } else { right - w }.round();
+        let y = if above { ny0 - gap - h } else { (ny0 + ACT_INSET * s).max(m) }.round();
+        // The tip goes above a bar above the node, below a bar in the node.
+        ab.bar.anchor = (1.0, if above { 1.0 } else { 0.0 });
+        let alpha = ab.alpha.min(1.0);
+        let rise = ((1.0 - alpha) * ACT_RISE * s).round();
+        if alpha < 1.0 {
+            cr.push_group();
+        }
+        let bar = self.draw_bar(cr, width, height, view, &ab.bar, &ACTIONS, ab.hover.as_deref(), [x, y + rise]);
+        if alpha < 1.0 {
+            cr.pop_group_to_source()?;
+            cr.paint_with_alpha(alpha)?;
+        }
+        let bar = bar?;
+        let area = if above { [bar.bar[0], bar.bar[1], bar.bar[2], bar.bar[3] + ACT_REACH * s / z] } else { bar.bar };
+        Ok(Some(ActionMap { node: ab.node.clone(), area, bar }))
     }
 }
 
@@ -387,5 +517,81 @@ mod tests {
         s.toolbar = None;
         assert_eq!(render(&mut s, 600, 400), plain);
         assert_eq!(s.toolbar_hit(30.0, 30.0), None);
+    }
+
+    fn actions(node: &str, alpha: f64) -> ActionBar {
+        let b = vec![button("edit", ButtonState::Normal), button("copy", ButtonState::Normal), button("delete", ButtonState::Normal)];
+        ActionBar { node: node.into(), bar: bar("top-left", b), hover: None, alpha }
+    }
+
+    fn card(id: &str, x: f64, y: f64) -> Node {
+        Node { id: id.into(), x, y, w: 220.0, h: 110.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None }
+    }
+
+    #[test]
+    fn action_bar_places_and_hits() {
+        // Three buttons: 2 * 3 + 3 * 30 + 2 * 2 = 100 wide, 36 high.
+        let mut s = Scene::default();
+        s.put_node(card("n", 100.0, 100.0));
+        s.actions = Some(actions("n", 1.0));
+        render(&mut s, 600, 400);
+        let m = s.actions_map.as_ref().unwrap();
+        // Above the node, its right side on the right side of the node, 10 pixels above it.
+        assert_eq!(m.bar.bar, [320.0 - 100.0, 100.0 - 10.0 - 36.0, 320.0, 90.0]);
+        // 4 pixels below the bar are a part of it: the pointer goes from the node to the bar.
+        // The 6 pixels above the node are for its top port.
+        assert_eq!(s.actions_hit(300.0, 93.0), Some(("n".into(), "".into())));
+        assert_eq!(s.actions_hit(300.0, 95.0), None);
+        assert_eq!(s.actions_hit(320.0 - 100.0 + 3.0 + 15.0, 54.0 + 3.0 + 15.0), Some(("n".into(), "edit".into())));
+        assert_eq!(s.actions_hit(320.0 - 3.0 - 15.0, 72.0), Some(("n".into(), "delete".into())));
+        assert_eq!(s.actions_hit(150.0, 150.0), None);
+        // No room above: in the node at its top right.
+        s.put_node(card("n", 100.0, 10.0));
+        render(&mut s, 600, 400);
+        assert_eq!(s.actions_map.as_ref().unwrap().bar.bar, [320.0 - 6.0 - 100.0, 16.0, 320.0 - 6.0, 52.0]);
+        // Opacity 0 or an unknown node: no draw and no hit.
+        s.actions.as_mut().unwrap().alpha = 0.0;
+        render(&mut s, 600, 400);
+        assert!(s.actions_hit(300.0, 30.0).is_none());
+        s.actions = Some(actions("zz", 1.0));
+        render(&mut s, 600, 400);
+        assert!(s.actions_map.is_none());
+    }
+
+    #[test]
+    fn action_bar_keeps_its_screen_size() {
+        for zoom in [0.5, 1.0, 2.0] {
+            let mut s = Scene::default();
+            s.put_node(card("n", 100.0, 200.0));
+            s.actions = Some(actions("n", 1.0));
+            let mut px = vec![0u32; 800 * 800];
+            unsafe { s.render(px.as_mut_ptr(), 800, 800, View { x: 0.0, y: 0.0, zoom }) }.unwrap();
+            let [x0, y0, x1, y1] = s.actions_map.as_ref().unwrap().bar.bar;
+            // The bar in world units is its pixel size over the zoom, at the right of the node.
+            assert!(((x1 - x0) * zoom - 100.0).abs() < 1e-9 && ((y1 - y0) * zoom - 36.0).abs() < 1e-9, "{zoom}");
+            assert!((x1 - 320.0).abs() * zoom < 1.0 && ((200.0 - y1) * zoom - 10.0).abs() < 1.0, "{zoom}");
+        }
+    }
+
+    #[test]
+    fn action_bar_fades_and_shows_its_tip() {
+        let mut s = Scene::default();
+        s.put_node(card("n", 100.0, 100.0));
+        let plain = render(&mut s, 600, 400);
+        s.actions = Some(actions("n", 1.0));
+        let full = render(&mut s, 600, 400);
+        let t = s.theme.clone();
+        // The bar fill at its middle, between two buttons.
+        assert_eq!(full[72 * 600 + 320 - 50], 0xff000000 | t.fill);
+        s.actions.as_mut().unwrap().alpha = 0.5;
+        let half = render(&mut s, 600, 400);
+        let (p, f, h) = (plain[75 * 600 + 300], full[75 * 600 + 300], half[75 * 600 + 300]);
+        let g = |c: u32| ((c >> 8) & 0xff) as i32;
+        assert!(g(h) > g(f).min(g(p)) && g(h) < g(f).max(g(p)) || g(f) == g(p), "{p:x} {h:x} {f:x}");
+        // A hover shows the tip above the bar.
+        s.actions.as_mut().unwrap().alpha = 1.0;
+        s.actions.as_mut().unwrap().hover = Some("copy".into());
+        let tip = render(&mut s, 600, 400);
+        assert!((150..300).any(|x| tip[30 * 600 + x] != full[30 * 600 + x]));
     }
 }

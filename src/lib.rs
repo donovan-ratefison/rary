@@ -438,12 +438,15 @@ fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<
 }
 
 /// Return [TYPE ID PART] for the top element at world X, Y, or nil. The toolbar is on top
-/// (["toolbar" KEY]), then the popover.
+/// (["toolbar" KEY]), then the action bar (["actions" NODE-ID KEY]), then the popover.
 #[defun]
 fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
     let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
     if let Some(key) = with_board(board, |s| Ok(s.toolbar_hit(x, y)))? {
         return env.vector(("toolbar", key)).map(Some);
+    }
+    if let Some((id, key)) = with_board(board, |s| Ok(s.actions_hit(x, y)))? {
+        return env.vector(("actions", id, key)).map(Some);
     }
     let found = with_board(board, |s| {
         Ok(match s.popover_hit(x, y) {
@@ -937,4 +940,51 @@ fn set_edge_color(board: i64, id: String, color: Value<'_>) -> Result<()> {
         };
         Ok(())
     })
+}
+
+/// Set the action bar [NODE-ID BUTTONS] above the top right corner of node NODE-ID, or remove
+/// it with nil. BUTTONS is a vector of [KEY ICON-FILE TIP STATE BADGE PROGRESS], as for
+/// `set_toolbar`. The new bar has the opacity 0: `set_action_bar_state` shows it. Return nil
+/// when an icon file cannot be read, else t.
+#[defun]
+fn set_action_bar(board: i64, bar: Option<Vector<'_>>) -> Result<bool> {
+    let ab = bar
+        .map(|v| -> Result<_> {
+            let v = sized(v, 2, "Action bar")?;
+            let b: Vector = v.get(1)?;
+            let buttons = (0..b.len()).map(|i| tool_button(b.get(i)?)).collect::<Result<Vec<_>>>()?;
+            let ok = buttons.iter().all(|b| b.1);
+            let bar = Toolbar { anchor: (1.0, 1.0), vertical: false, buttons: buttons.into_iter().map(|b| b.0).collect() };
+            Ok((render::ActionBar { node: id(v.get(0)?)?, bar, hover: None, alpha: 0.0 }, ok))
+        })
+        .transpose()?;
+    let ok = ab.as_ref().is_none_or(|a| a.1);
+    with_board(board, |s| {
+        s.actions = ab.map(|a| a.0);
+        Ok(ok)
+    })
+}
+
+/// Set the button KEY under the pointer (or nil) and the opacity ALPHA (0 to 1) of the
+/// action bar. Do nothing when there is no action bar.
+#[defun]
+fn set_action_bar_state(board: i64, key: Option<String>, alpha: Value<'_>) -> Result<()> {
+    let alpha = num(alpha)?;
+    if !alpha.is_finite() {
+        return Err(Error::msg(format!("Bad action bar opacity {alpha}")));
+    }
+    with_board(board, |s| {
+        if let Some(a) = s.actions.as_mut() {
+            a.hover = key;
+            a.alpha = alpha.clamp(0.0, 1.0);
+        }
+        Ok(())
+    })
+}
+
+/// Return [W H], the size of the image file FILE in image units (SVG user units or PNG
+/// pixels), or nil when the file cannot be read as an SVG or PNG image.
+#[defun]
+fn image_size<'e>(env: &'e Env, file: String) -> Result<Option<Value<'e>>> {
+    image::size(std::path::Path::new(&file)).map(|(w, h)| env.vector((w, h))).transpose()
 }

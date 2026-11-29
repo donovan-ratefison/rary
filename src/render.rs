@@ -18,7 +18,7 @@ use route::Route;
 
 #[path = "toolbar.rs"]
 mod toolbar;
-pub use toolbar::{ButtonState, ToolButton, Toolbar};
+pub use toolbar::{ActionBar, ButtonState, ToolButton, Toolbar};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
@@ -327,11 +327,13 @@ pub struct Fx {
     pub select: f64,
     /// A ghost draws but has no hit and is not in the bounds.
     pub ghost: bool,
+    /// Drop target, 0 to 1: a border and a light fill in the selection color.
+    pub drop: f64,
 }
 
 impl Default for Fx {
     fn default() -> Self {
-        Fx { scale: 1.0, alpha: 1.0, lift: 0.0, ring: 0.0, port: 0.0, grow: 0.0, select: 1.0, ghost: false }
+        Fx { scale: 1.0, alpha: 1.0, lift: 0.0, ring: 0.0, port: 0.0, grow: 0.0, select: 1.0, ghost: false, drop: 0.0 }
     }
 }
 
@@ -414,6 +416,10 @@ pub struct Scene {
     pub toolbar_hover: Option<String>,
     /// Toolbar of the last frame, None when it was not drawn.
     toolbar_map: Option<toolbar::ToolbarMap>,
+    /// Bar of buttons above the top right corner of a node, below the HUD.
+    pub actions: Option<ActionBar>,
+    /// Action bar of the last frame, None when it was not drawn.
+    actions_map: Option<toolbar::ActionMap>,
     theme: Theme,
     font: pango::FontDescription,
     bold: pango::FontDescription,
@@ -490,6 +496,9 @@ const LIFT_PX: f64 = 2.0;
 const LIFT_SHADOW: [(f64, f64, f64); 5] = [(2.0, 2.0, 0.06), (4.0, 4.0, 0.05), (6.0, 7.0, 0.035), (8.0, 10.0, 0.025), (10.0, 14.0, 0.016)];
 /// Ring of a neighbor card in focus: gap and width in logical pixels, opacity at `Fx::ring` 1.
 const RING: (f64, f64, f64) = (3.0, 1.5, 0.35);
+/// Drop target: border width in logical pixels and fill opacity at `Fx::drop` 1.
+const DROP_PX: f64 = 2.0;
+const DROP_FILL: f64 = 0.07;
 /// Border width of the resize handle.
 const HANDLE_BORDER_PX: f64 = 2.0;
 /// Length of an arrow head.
@@ -1251,6 +1260,8 @@ impl Default for Scene {
             toolbar: None,
             toolbar_hover: None,
             toolbar_map: None,
+            actions: None,
+            actions_map: None,
             theme,
             font,
             bold,
@@ -1385,7 +1396,7 @@ impl Scene {
     }
 
     /// Sets the effect PROP of the node to V: "scale" (0 to 4), "alpha", "lift", "ring", "port",
-    /// "grow", "select" (0 to 1) or "ghost" (non-zero is true). Err for an unknown ID, an
+    /// "grow", "select", "drop" (0 to 1) or "ghost" (non-zero is true). Err for an unknown ID, an
     /// unknown PROP or a value out of range.
     pub fn set_node_fx(&mut self, id: &str, prop: &str, v: f64) -> Result<(), String> {
         let &i = self.index.get(id).ok_or_else(|| format!("Unknown node ID: {id}"))?;
@@ -1398,6 +1409,7 @@ impl Scene {
             "port" => (&mut fx.port, 1.0),
             "grow" => (&mut fx.grow, 1.0),
             "select" => (&mut fx.select, 1.0),
+            "drop" => (&mut fx.drop, 1.0),
             "ghost" => {
                 fx.ghost = v != 0.0;
                 return Ok(());
@@ -2553,6 +2565,16 @@ impl Scene {
                 cr.set_line_width(rw * px);
                 cr.stroke()?;
             }
+            if fx.drop > 0.0 {
+                // A drop target: a light fill and a border of 2 pixels in the selection color.
+                let lw = DROP_PX * px;
+                rounded(cr, x0 + lw / 2.0, y0 + lw / 2.0, x1 - x0 - lw, y1 - y0 - lw, (r - lw / 2.0).max(0.0));
+                rgba(cr, t.selection, DROP_FILL * fx.drop);
+                cr.fill_preserve()?;
+                rgba(cr, t.selection, fx.drop);
+                cr.set_line_width(lw);
+                cr.stroke()?;
+            }
 
             if kind == NodeKind::Image {
                 if selected && w > 0.0 {
@@ -2723,6 +2745,7 @@ impl Scene {
         self.draw_link(cr, view, px)?;
         cr.identity_matrix();
         self.draw_popover(cr, width, height, view)?;
+        self.draw_actions(cr, width, height, view)?;
         self.draw_hud(cr, width, height)?;
         if self.minimap {
             self.draw_minimap(cr, width, height, view)?;

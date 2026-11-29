@@ -310,3 +310,21 @@ fn crossfade_paints_the_copy_over_the_new_frame() {
     assert!(s.crossfade.is_none());
     assert_eq!(shot(&mut s)[100 * 300 + 150], 0xff0000ff);
 }
+
+#[test]
+fn drop_target_border_and_fill() {
+    let t = Theme::default();
+    let n = Node { kind: NodeKind::Frame, title: String::new(), markup: String::new(), ..card("a", 50.0, 50.0, 200.0, 100.0) };
+    let mut s = one(n);
+    let rest = shot(&mut s);
+    s.set_node_fx("a", "drop", 1.0).unwrap();
+    let drop = shot(&mut s);
+    let at = |px: &[u32], x: usize, y: usize| px[y * 300 + x] & 0xffffff;
+    // The border of 2 pixels is the selection color, the inside has a light tint.
+    assert_eq!(at(&drop, 150, 50), t.selection);
+    assert_eq!(at(&drop, 150, 51), t.selection);
+    assert_ne!(at(&drop, 150, 100), at(&rest, 150, 100));
+    assert!(s.set_node_fx("a", "drop", 1.5).is_err());
+    s.set_node_fx("a", "drop", 0.0).unwrap();
+    assert_eq!(shot(&mut s), rest);
+}
