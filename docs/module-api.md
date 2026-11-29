@@ -352,3 +352,29 @@ before the first one), plus TOLERANCE. A node wins over an edge. The edge
 test uses the curve that the draw uses. A node of kind `"frame"` is hit only on its border and its title, so
 that a click in a frame reaches the nodes and the background in it. A node
 of kind `"caption"` is never hit: the point reaches the elements below it.
+
+## Layout
+
+The force layout of `rary-layout` runs in the module: the Elisp side
+gives the nodes and the links once, and the clock asks for one step in
+each frame. A board has at most one layout.
+
+| Function | Effect |
+|---|---|
+| `(rary-core-layout-start BOARD NODES LINKS PARAMS)` | Start a layout and stop the layout that BOARD has. NODES is a vector of `[ID X Y W H FREE]`: the box of each node, and FREE non-nil for a node that moves. LINKS is a flat vector of node index pairs `[I0 J0 I1 J1 ...]` (indices in NODES, I different from J). PARAMS is `[GAP STEPS]`: the gap between two cards in world units (0 to 10000) and the step count (1 to 100000). Return the node count. |
+| `(rary-core-layout-step BOARD N)` | Run up to N more steps and move the free nodes in the scene. Return the top left corners `[X0 Y0 X1 Y1 ...]` (floats) of all nodes in the order of NODES, or nil when all steps already ran. An error when BOARD has no layout. |
+| `(rary-core-layout-stop BOARD END)` | Stop the layout. With END non-nil, run the remaining steps, then push apart the boxes that overlap (no two boxes of the result overlap with half the gap on each side; a fixed node does not move). Move the free nodes in the scene and return the corners as `rary-core-layout-step` does, or nil when BOARD has no layout. |
+
+- The math is the math of the Elisp steps (in `rary.el`): positions and
+  velocities in 1/256 world unit, repulsion with a collision push, springs
+  on the links, gravity to the center of the free nodes, friction and a
+  speed limit of 80 world units for each step. The strength falls from 1 to
+  0.001 over the steps.
+- The repulsion of far nodes comes from a quadtree (Barnes-Hut, a cell acts
+  as one node when its size is less than 0.7 times its distance), so a step
+  costs about n log n. The near pairs use the exact push of the Elisp step.
+  The mean distances of the result are within 1 % of the exact push of all
+  pairs.
+- Step time on the test machine (`cargo run --release --example bench --
+  layout`, a grid start with a chain and a link from I to I + 40): 0.1 ms
+  for 150 nodes, 0.5 ms for 500, 3.9 ms for 2000, 13.6 ms for 5000.

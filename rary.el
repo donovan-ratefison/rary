@@ -75,6 +75,9 @@
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
 (declare-function rary-core-set-text-min-px "rary-core" (board px))
+(declare-function rary-core-layout-start "rary-core" (board nodes links params))
+(declare-function rary-core-layout-step "rary-core" (board n))
+(declare-function rary-core-layout-stop "rary-core" (board end))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -1610,8 +1613,12 @@ current positions.  When `rary-animate' is nil or no window shows the
 board, move the nodes to their end place at once."
   (interactive (list (and (cdr (rary-selected-nodes)) (rary-selected-nodes))))
   (rary--check)
+  ;; A running layout ends first: it keeps its own state in the module.
+  (rary--stop 'layout)
+  ;; The module steps with a quadtree (src/layout.rs).  Without it (an
+  ;; older module), the steps below run in Elisp.
   ;; ponytail: O(n^2) pair loop in Elisp, good to about 150 nodes at 60
-  ;; frames per second byte-compiled; use a grid or Barnes-Hut beyond.
+  ;; frames per second byte-compiled.
   (let* ((items (vconcat (rary--layout-nodes node-ids)))
          (n (length items))
          (ids (cl-map 'vector (lambda (it) (rary-node-id (car it))) items))
@@ -1646,6 +1653,7 @@ board, move the nodes to their end place at once."
          (bw (cl-map 'vector (lambda (v) (round (* 256 (+ v (/ gap 2))))) hw))
          (bh (cl-map 'vector (lambda (v) (round (* 256 (+ v (/ gap 2))))) hh))
          (step 0)
+         (mod (fboundp 'rary-core-layout-start))
          links)
     (dotimes (i n)
       (puthash (aref ids i) i index))
@@ -1656,6 +1664,16 @@ board, move the nodes to their end place at once."
           (cl-incf (aref degree i))
           (cl-incf (aref degree j))
           (push (cons i j) links))))
+    (when mod
+      (rary-core-layout-start
+       rary--board
+       (cl-map 'vector (lambda (it)
+                         (let ((node (car it)))
+                           (vector (rary-node-id node) (rary-node-x node) (rary-node-y node)
+                                   (rary-node-w node) (rary-node-h node) (cdr it))))
+               items)
+       (vconcat (mapcan (lambda (l) (list (car l) (cdr l))) links))
+       (vector gap rary--layout-steps)))
     ;; A link is [I J REST DIV]: REST is the rest length of the spring,
     ;; from the sizes, and DIV divides the pull (see `forces').
     (setq links
@@ -1667,29 +1685,35 @@ board, move the nodes to their end place at once."
                                (+ (aref degree i) (aref degree j)))))
                   links))
     (cl-labels
-        ((put ()
+        ((put (&optional pos)
            ;; Show the current positions.  They are not undo steps.  This
            ;; is the work of `rary-move-node' without the undo entry and
-           ;; the argument lists, which are garbage at each frame.
+           ;; the argument lists, which are garbage at each frame.  POS
+           ;; is the vector of the module: it has moved its scene nodes.
            (dotimes (i n)
              (when-let* (((aref free i))
                          (id (aref ids i))
                          (node (gethash id rary--nodes)))
-               (let ((x (/ (- (aref px i) (aref pw i)) 256.0))
-                     (y (/ (- (aref py i) (aref ph i)) 256.0)))
+               (let ((x (if pos (aref pos (* 2 i)) (/ (- (aref px i) (aref pw i)) 256.0)))
+                     (y (if pos (aref pos (1+ (* 2 i))) (/ (- (aref py i) (aref ph i)) 256.0))))
                  (setf (rary-node-x node) x
                        (rary-node-y node) y)
-                 (unless rary--bulk
+                 (unless (or pos rary--bulk)
                    (rary-core-move-node rary--board id x y))
                  (rary--changed 'update 'node id)))))
          (finish (&optional end)
            ;; With END, push apart the boxes that overlap.  Then integer
-           ;; positions, and one undo step from START.
-           (dotimes (i n)
-             (aset cx i (/ (aref px i) 256.0))
-             (aset cy i (/ (aref py i) 256.0)))
-           (when end
-             (rary--separate cx cy hw hh free (/ gap 2)))
+           ;; positions, and one undo step from START.  The module runs
+           ;; its remaining steps first.
+           (if-let* ((pos (and mod (rary-core-layout-stop rary--board end))))
+               (dotimes (i n)
+                 (aset cx i (+ (aref pos (* 2 i)) (aref hw i)))
+                 (aset cy i (+ (aref pos (1+ (* 2 i))) (aref hh i))))
+             (dotimes (i n)
+               (aset cx i (/ (aref px i) 256.0))
+               (aset cy i (/ (aref py i) 256.0)))
+             (when end
+               (rary--separate cx cy hw hh free (/ gap 2))))
            (let ((rary-inhibit-undo t))
              (dotimes (i n)
                (when (and (aref free i) (gethash (aref ids i) rary--nodes))
@@ -1766,7 +1790,10 @@ board, move the nodes to their end place at once."
        'layout
        (lambda (now)
          (cond ((null now) (finish))
-               ((>= step rary--layout-steps) (finish t))
+               ((or (>= step rary--layout-steps) (and mod (= now 1.0e+INF))) (finish t))
+               (mod (put (rary-core-layout-step rary--board 1))
+                    (setq step (1+ step))
+                    t)
                (t (forces (expt 0.001 (/ (float step) rary--layout-steps)))
                   (setq step (1+ step))
                   ;; Without the clock, draw only the end state.

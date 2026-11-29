@@ -1,6 +1,7 @@
 //! Emacs glue for `rary-core`: the functions of docs/module-api.md.
 
 pub mod image;
+pub mod layout;
 pub mod render;
 pub mod stroke;
 pub mod tone;
@@ -555,4 +556,109 @@ fn set_text_min_px(board: i64, px: Value<'_>) -> Result<()> {
         s.text_min_px = px;
         Ok(())
     })
+}
+
+// ponytail: the layout of a board freed during its run stays here (a few
+// vectors); remove it in `board_free` if boards often die in a layout.
+thread_local! {
+    static LAYOUTS: RefCell<HashMap<i64, layout::Layout>> = RefCell::new(HashMap::new());
+}
+
+/// Start the force layout of BOARD. NODES is a vector of [ID X Y W H FREE],
+/// LINKS a flat vector of node index pairs [I0 J0 I1 J1 ...], PARAMS [GAP STEPS].
+/// A started layout of BOARD stops. Return the node count.
+#[defun]
+fn layout_start(board: i64, nodes: Vector<'_>, links: Vector<'_>, params: Vector<'_>) -> Result<usize> {
+    with_board(board, |_| Ok(()))?;
+    let n = nodes.len();
+    let (mut ids, mut boxes, mut free) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    for k in 0..n {
+        let v = sized(nodes.get(k)?, 6, "Layout node")?;
+        ids.push(id(v.get(0)?)?);
+        let b = [num(v.get(1)?)?, num(v.get(2)?)?, num(v.get(3)?)?, num(v.get(4)?)?];
+        if !b.iter().all(|c| c.is_finite()) {
+            return Err(Error::msg(format!("Bad layout node box {b:?}")));
+        }
+        boxes.push(b);
+        free.push(v.get::<Value>(5)?.is_not_nil());
+    }
+    if links.len() % 2 == 1 {
+        return Err(Error::msg("Layout links vector has an odd length"));
+    }
+    let pairs = (0..links.len() / 2)
+        .map(|k| {
+            let (i, j) = (links.get::<i64>(2 * k)?, links.get::<i64>(2 * k + 1)?);
+            if i < 0 || j < 0 || i as usize >= n || j as usize >= n || i == j {
+                return Err(Error::msg(format!("Bad layout link {i} {j}")));
+            }
+            Ok((i as usize, j as usize))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let params = sized(params, 2, "Layout params")?;
+    let (gap, steps) = (num(params.get(0)?)?, params.get::<i64>(1)?);
+    if !(0.0..=10000.0).contains(&gap) || !(1..=100000).contains(&steps) {
+        return Err(Error::msg(format!("Bad layout params: gap {gap}, steps {steps}")));
+    }
+    let l = layout::Layout::new(ids, &boxes, free, &pairs, gap, steps as u32);
+    LAYOUTS.with(|m| m.borrow_mut().insert(board, l));
+    Ok(n)
+}
+
+/// Move the free nodes of layout L in the scene of BOARD to POS and return
+/// POS as a vector [X0 Y0 X1 Y1 ...] of all nodes.
+fn layout_put<'e>(env: &'e Env, board: i64, l: &layout::Layout, pos: &[(f64, f64)]) -> Result<Vector<'e>> {
+    with_board(board, |s| {
+        for (k, &(x, y)) in pos.iter().enumerate() {
+            if l.free[k] {
+                // A node that the scene does not have yet (bulk mode) is skipped.
+                s.move_node(&l.ids[k], x, y);
+            }
+        }
+        Ok(())
+    })?;
+    let v = env.make_vector(2 * pos.len(), ())?;
+    for (k, &(x, y)) in pos.iter().enumerate() {
+        v.set(2 * k, x)?;
+        v.set(2 * k + 1, y)?;
+    }
+    Ok(v)
+}
+
+/// Run up to N steps of the layout of BOARD and move its free nodes in the
+/// scene. Return the top left corners [X0 Y0 X1 Y1 ...] of all nodes, or nil
+/// when all steps already ran.
+#[defun]
+fn layout_step<'e>(env: &'e Env, board: i64, n: i64) -> Result<Option<Vector<'e>>> {
+    LAYOUTS.with(|m| {
+        let mut m = m.borrow_mut();
+        let l = m.get_mut(&board).ok_or_else(|| Error::msg(format!("No layout on board {board}")))?;
+        let mut ran = false;
+        for _ in 0..n.max(0) {
+            if !l.step() {
+                break;
+            }
+            ran = true;
+        }
+        if !ran {
+            return Ok(None);
+        }
+        let pos: Vec<_> = (0..l.ids.len()).map(|k| l.corner(k)).collect();
+        Ok(Some(layout_put(env, board, l, &pos)?))
+    })
+}
+
+/// Stop the layout of BOARD. With END non-nil, run its remaining steps and
+/// push apart the boxes that overlap. Move the free nodes in the scene and
+/// return the top left corners [X0 Y0 X1 Y1 ...] of all nodes, or nil when
+/// BOARD has no layout.
+#[defun]
+fn layout_stop<'e>(env: &'e Env, board: i64, end: Value<'e>) -> Result<Option<Vector<'e>>> {
+    let Some(mut l) = LAYOUTS.with(|m| m.borrow_mut().remove(&board)) else { return Ok(None) };
+    let pos = if end.is_not_nil() {
+        while l.step() {}
+        l.separate()
+    } else {
+        (0..l.ids.len()).map(|k| l.corner(k)).collect()
+    };
+    Ok(Some(layout_put(env, board, &l, &pos)?))
 }

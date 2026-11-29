@@ -302,6 +302,14 @@ fn film_profile() {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "layout-frames") {
+        layout_frames();
+        return;
+    }
+    if std::env::args().any(|a| a == "layout") {
+        layout_profile();
+        return;
+    }
     if std::env::args().any(|a| a == "film") {
         film_profile();
         return;
@@ -377,5 +385,59 @@ fn main() {
         let path = format!("out/zoom-{zoom}.png");
         img.write_to_png(&mut std::fs::File::create(&path).expect("png file")).expect("png");
         println!("wrote {path}");
+    }
+}
+
+/// Step times of the module layout (src/layout.rs) for 150 to 5000 nodes of
+/// 200 x 80 in a grid, linked in a chain and from I to I + 40 for each even I.
+fn layout_profile() {
+    use rary_core::layout::Layout;
+    println!("{:>6} {:>8} {:>8} {:>8} {:>10}", "nodes", "median", "max", "mean", "separate");
+    for n in [150, 500, 2000, 5000] {
+        let boxes: Vec<[f64; 4]> = (0..n).map(|i| [220.0 * (i % 15) as f64, 100.0 * (i / 15) as f64, 200.0, 80.0]).collect();
+        let mut links: Vec<(usize, usize)> = (1..n).map(|i| (i - 1, i)).collect();
+        links.extend((0..n - 40).step_by(2).map(|i| (i, i + 40)));
+        let ids = (0..n).map(|i| format!("n{i}")).collect();
+        let mut l = Layout::new(ids, &boxes, vec![true; n], &links, 40.0, 110);
+        let mut ms = Vec::new();
+        loop {
+            let t = Instant::now();
+            if !l.step() {
+                break;
+            }
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let t = Instant::now();
+        l.separate();
+        let sep = t.elapsed().as_secs_f64() * 1000.0;
+        let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+        let max = ms.iter().cloned().fold(0.0, f64::max);
+        ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("{n:>6} {:>8.2} {:>8.2} {:>8.2} {sep:>10.1}", ms[ms.len() / 2], max, mean);
+    }
+}
+
+/// CPU ms of each of the first 20 frames of the traced layout of 150 nodes
+/// (graph-trace.txt), the fastest of five passes, with and without edges.
+fn layout_frames() {
+    let (w, h) = (1915, 988);
+    let mut px = vec![0u32; (w * h) as usize];
+    let (start, edges) = read_board("graph-start.tsv");
+    let trace = read_trace();
+    let view = fit(&start, w as f64, h as f64);
+    for part in ["full", "no edges"] {
+        let mut scene = film_scene(&start, &edges, part, false);
+        let mut best = [f64::INFINITY; 20];
+        for _ in 0..5 {
+            for (i, b) in best.iter_mut().enumerate() {
+                for (a, &(x, y)) in start.iter().zip(&trace[i]) {
+                    scene.move_node(&a.id, x, y);
+                }
+                let t = cpu_ms();
+                unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
+                *b = b.min(cpu_ms() - t);
+            }
+        }
+        println!("{part:<9} {}", best.iter().map(|m| format!("{m:.1}")).collect::<Vec<_>>().join(" "));
     }
 }
