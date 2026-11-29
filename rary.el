@@ -1232,6 +1232,11 @@ animations at their end state and stop the clock."
               (setq rary--anims (delq a rary--anims))))
           (rary-core-set-time rary--board now)
           (rary-redraw)
+          ;; An animation that started in this tick started a clock:
+          ;; stop it, so that one clock draws each frame once.
+          (when rary--anim-timer
+            (cancel-timer rary--anim-timer)
+            (setq rary--anim-timer nil))
           (when (or rary--anims (rary--flow-p))
             (setq rary--anim-timer
                   (run-with-timer (max 0 (- (+ now rary--frame-time) (float-time))) nil
