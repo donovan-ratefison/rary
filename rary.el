@@ -2484,7 +2484,9 @@ except with Alt (Meta) at the press."
   (rary--stop 'settle t)
   (rary--stop 'guides t)
   (rary-undo-group
-    (let* ((start (rary--event-xy event))
+    (let* (;; Else a drag longer than `echo-keystrokes' echoes its events.
+           (echo-keystrokes 0)
+           (start (rary--event-xy event))
            (w0 (rary-pixel-to-world (car start) (cdr start)))
            (hit (rary-hit (car start) (cdr start)))
            (id (and (eq (car hit) 'node) (cadr hit)))
