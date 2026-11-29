@@ -9,6 +9,7 @@ use cairo::{Context, Format, ImageSurface, Matrix, SurfacePattern};
 use pango::prelude::*;
 
 use crate::image::{self, Image, NodeImage};
+use crate::inline;
 use crate::stroke::Mask;
 use crate::tone;
 
@@ -351,6 +352,8 @@ struct Text {
     fits: bool,
     /// Placeholder bars of the text lines [X Y W H], from the top left of the node.
     bars: Vec<[f64; 4]>,
+    /// The images of the body (see `inline`).
+    images: Vec<inline::Inline>,
 }
 
 struct Slot {
@@ -688,13 +691,18 @@ fn units(v: i32) -> f64 {
     v as f64 / pango::SCALE as f64
 }
 
-/// Show valid markup with its tags, and other text as plain text.
-fn set_body(layout: &pango::Layout, markup: &str) {
+/// Show valid markup with its tags, and other text as plain text. Return the images of
+/// the `<img/>` elements of the markup.
+fn set_body(layout: &pango::Layout, markup: &str) -> Vec<inline::Inline> {
+    if let Some(images) = inline::set_markup(layout, markup) {
+        return images;
+    }
     if pango::parse_markup(markup, '\0').is_ok() {
         layout.set_markup(markup);
     } else {
         layout.set_text(markup);
     }
+    Vec::new()
 }
 
 fn new_layout(pango: &pango::Context, font: &pango::FontDescription, width: f64) -> pango::Layout {
@@ -704,14 +712,14 @@ fn new_layout(pango: &pango::Context, font: &pango::FontDescription, width: f64)
     l
 }
 
-/// Body layout of node N at its full height (no ellipsis).
-fn body_layout(pango: &pango::Context, font: &pango::FontDescription, n: &Node) -> pango::Layout {
+/// Body layout of node N at its full height (no ellipsis), and its images.
+fn body_layout(pango: &pango::Context, font: &pango::FontDescription, n: &Node) -> (pango::Layout, Vec<inline::Inline>) {
     let body = new_layout(pango, font, inner_width(n));
     // Wrap at word boundaries first. Pango breaks a word, a `<tt>` line or an
     // `allow_breaks="false"` span when it is wider than the node: it always keeps the width.
     body.set_wrap(pango::WrapMode::WordChar);
-    set_body(&body, &n.markup);
-    body
+    let images = set_body(&body, &n.markup);
+    (body, images)
 }
 
 /// Placeholder bars [X Y W H] of the lines of LAYOUT drawn at X, TOP.
@@ -1777,11 +1785,12 @@ impl Scene {
             let body = new_layout(&self.pango, &self.font, n.w);
             body.set_wrap(pango::WrapMode::WordChar);
             body.set_alignment(pango::Alignment::Center);
-            set_body(&body, &n.markup);
+            let images = set_body(&body, &n.markup);
             let top = (n.h - units(body.size().1)) / 2.0;
-            let bars = line_bars(&body, 0.0, top);
+            let mut bars = line_bars(&body, 0.0, top);
+            inline::bars(&body, &images, 0.0, top, &mut bars);
             let title = new_layout(&self.pango, &self.bold, 1.0);
-            self.slots[i].text = Some(Text { title, body, title_h: 0.0, body_top: top, fits: true, bars });
+            self.slots[i].text = Some(Text { title, body, title_h: 0.0, body_top: top, fits: true, bars, images });
         }
         if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Image {
             // The title is a one line label below the node. No body.
@@ -1801,7 +1810,7 @@ impl Scene {
             title.set_text(&n.title);
             let title_h = if n.title.is_empty() { 0.0 } else { units(title.size().1) };
             let body = new_layout(&self.pango, &self.font, 1.0);
-            self.slots[i].text = Some(Text { title, body, title_h, body_top: 0.0, fits: true, bars: Vec::new() });
+            self.slots[i].text = Some(Text { title, body, title_h, body_top: 0.0, fits: true, bars: Vec::new(), images: Vec::new() });
         }
         if self.slots[i].text.is_none() {
             let n = &self.slots[i].node;
@@ -1813,12 +1822,14 @@ impl Scene {
             let body_top = PAD + title_h + if title_h > 0.0 && !n.markup.is_empty() { TITLE_GAP } else { 0.0 };
             // The same layout as `text_height`. A height limit only when the body does not
             // fit: Pango can drop the last line at a limit equal to the height of the text.
-            let body = body_layout(&self.pango, &self.font, n);
+            let (body, images) = body_layout(&self.pango, &self.font, n);
             if let Some((a, b)) = self.slots[i].highlight {
                 highlight(&body, a, b, self.theme.selection);
             }
             let room = n.h - PAD - body_top;
-            if units(body.size().1) > room + 0.01 {
+            // A body with images that does not fit is cut by the clip of the node: the
+            // ellipsis drops whole lines, and an image line is tall.
+            if units(body.size().1) > room + 0.01 && images.is_empty() {
                 body.set_height(((room * pango::SCALE as f64) as i32).max(1));
                 body.set_ellipsize(pango::EllipsizeMode::End);
                 // Pango shows at least one line. Show no body when its first line does not fit.
@@ -1838,8 +1849,9 @@ impl Scene {
             }
             if n.kind != NodeKind::Frame && !n.markup.is_empty() {
                 bars.extend(line_bars(&body, PAD, body_top));
+                inline::bars(&body, &images, PAD, body_top, &mut bars);
             }
-            self.slots[i].text = Some(Text { title, body, title_h, body_top, fits, bars });
+            self.slots[i].text = Some(Text { title, body, title_h, body_top, fits, bars, images });
         }
         self.slots[i].text.as_ref().unwrap()
     }
@@ -1854,7 +1866,7 @@ impl Scene {
         }
         let body_top = self.text(i).body_top;
         let n = &self.slots[i].node;
-        let body_h = if n.markup.is_empty() { 0.0 } else { units(body_layout(&self.pango, &self.font, n).size().1) };
+        let body_h = if n.markup.is_empty() { 0.0 } else { units(body_layout(&self.pango, &self.font, n).0.size().1) };
         Some(body_top + body_h + PAD)
     }
 
@@ -2827,6 +2839,11 @@ impl Scene {
                     rgb(cr, text_c);
                     text_at(x, y + text.body_top);
                     pangocairo::functions::show_layout(cr, &text.body);
+                    if !text.images.is_empty() {
+                        cr.identity_matrix();
+                        let o = ((x - view.x) * z, (y + text.body_top - view.y) * z);
+                        inline::draw(cr, &text.images, &text.body, o, zt, text_c, 1.0 - d)?;
+                    }
                     cr.set_matrix(world);
                 } else if kind == NodeKind::Frame {
                     if text.title_h > 0.0 {
@@ -2849,6 +2866,11 @@ impl Scene {
                     rgb(cr, text_c);
                     cr.move_to(0.0, text.body_top - PAD);
                     pangocairo::functions::show_layout(cr, &text.body);
+                    if !text.images.is_empty() {
+                        cr.identity_matrix();
+                        let o = ((x + PAD - view.x) * z, (y + PAD - view.y) * z + (text.body_top - PAD) * zt);
+                        inline::draw(cr, &text.images, &text.body, o, zt, text_c, 1.0 - d)?;
+                    }
                     if text.fits {
                         cr.set_matrix(world);
                     } else {
@@ -3234,7 +3256,7 @@ mod tests {
                 let h = s.text_height("a").unwrap();
                 s.put_node(Node { markup: body.into(), w, h, ..node("a", 0.0, 0.0) });
                 let i = s.index["a"];
-                let full = body_layout(&s.pango, &s.font, &s.slots[i].node).line_count();
+                let full = body_layout(&s.pango, &s.font, &s.slots[i].node).0.line_count();
                 let t = s.text(i);
                 assert!(!t.body.is_ellipsized() && t.body.line_count() == full, "{body:?} w {w} h {h}");
                 assert!(t.fits && t.body_top + units(t.body.size().1) + PAD <= h + 0.01);

@@ -1,6 +1,7 @@
 //! Emacs glue for `rary-core`: the functions of docs/module-api.md.
 
 pub mod image;
+pub mod inline;
 pub mod keys;
 pub mod layout;
 pub mod render;

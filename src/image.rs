@@ -43,6 +43,8 @@ struct Cache {
     rasters: HashMap<(u64, i32, i32), ImageSurface>,
     /// Pixels in `rasters`.
     pixels: i64,
+    /// PNG pixels in `files`.
+    file_pixels: i64,
     next: u64,
 }
 
@@ -57,6 +59,10 @@ const RASTER_MAX_PX: f64 = 2048.0;
 // (64 MB); keep the rasters of the last frames (like the halos) if a zoom on many sprites gets slow.
 const RASTERS_MAX: usize = 256;
 const RASTER_PIXELS_MAX: i64 = 16 << 20;
+// ponytail: the file cache is cleared when it has more than 128 files or 32 M PNG pixels
+// (128 MB). The nodes keep the images that they show; a clear only reads files again.
+const FILES_MAX: usize = 128;
+const FILE_PIXELS_MAX: i64 = 32 << 20;
 
 /// The image of the file at PATH (`.svg`, else PNG), or None when it cannot be read or parsed.
 /// The cache gives the same image to two calls, and reads the file again when its
@@ -75,6 +81,12 @@ pub fn load(path: &Path) -> Option<Rc<Image>> {
         if !(w > 0.0 && h > 0.0) {
             return None;
         }
+        let pixels = if matches!(data, Data::Png(_)) { (w * h) as i64 } else { 0 };
+        if c.files.len() >= FILES_MAX || c.file_pixels + pixels > FILE_PIXELS_MAX {
+            c.files.clear();
+            c.file_pixels = 0;
+        }
+        c.file_pixels += pixels;
         c.next += 1;
         let img = Rc::new(Image { id: c.next, data, w, h });
         c.files.insert(path.to_path_buf(), (mtime, img.clone()));
@@ -100,12 +112,35 @@ fn parse(path: &Path) -> Option<(Data, f64, f64)> {
     }
 }
 
-/// SVG raster of W x H pixels, from the cache.
-fn raster(img: &Image, tree: &usvg::Tree, w: i32, h: i32) -> Result<ImageSurface, cairo::Error> {
+impl Image {
+    /// Size in image units: SVG user units or PNG pixels.
+    pub fn size(&self) -> (f64, f64) {
+        (self.w, self.h)
+    }
+}
+
+/// Raster of IMG of W x H pixels, from the cache.
+fn raster(img: &Image, w: i32, h: i32) -> Result<ImageSurface, cairo::Error> {
     let key = (img.id, w, h);
     if let Some(s) = CACHE.with(|c| c.borrow().rasters.get(&key).cloned()) {
         return Ok(s);
     }
+    let tree = match &img.data {
+        Data::Svg(tree) => tree,
+        Data::Png(src) if src.width() == w && src.height() == h => return Ok(src.clone()),
+        Data::Png(src) => {
+            let s = ImageSurface::create(Format::ARgb32, w, h)?;
+            let c = Context::new(&s)?;
+            c.scale(w as f64 / img.w, h as f64 / img.h);
+            c.set_source_surface(src, 0.0, 0.0)?;
+            c.source().set_filter(cairo::Filter::Good);
+            // Pad: the edge pixels do not mix with the transparent outside.
+            c.source().set_extend(cairo::Extend::Pad);
+            c.paint()?;
+            drop(c);
+            return Ok(keep(key, s));
+        }
+    };
     let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(cairo::Error::InvalidSize)?;
     let t = tiny_skia::Transform::from_scale(w as f32 / img.w as f32, h as f32 / img.h as f32);
     resvg::render(tree, t, &mut pm.as_mut());
@@ -121,16 +156,40 @@ fn raster(img: &Image, tree: &usvg::Tree, w: i32, h: i32) -> Result<ImageSurface
             }
         }
     }
+    Ok(keep(key, s))
+}
+
+/// Put the raster S in the cache with KEY (image ID, width, height), and return it.
+fn keep(key: (u64, i32, i32), s: ImageSurface) -> ImageSurface {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.rasters.len() >= RASTERS_MAX || c.pixels > RASTER_PIXELS_MAX {
             c.rasters.clear();
             c.pixels = 0;
         }
-        c.pixels += w as i64 * h as i64;
+        c.pixels += key.1 as i64 * key.2 as i64;
         c.rasters.insert(key, s.clone());
     });
-    Ok(s)
+    s
+}
+
+/// Draws IMG on the box [X Y W H] in whole pixels with the opacity ALPHA, from a raster
+/// of the box size in the cache: the pixels copy one to one. CR has the identity matrix
+/// and the clip of the caller.
+pub fn draw_box(cr: &Context, img: &Image, [x, y, w, h]: [f64; 4], alpha: f64) -> Result<(), cairo::Error> {
+    let f = (RASTER_MAX_PX / w.max(h)).min(1.0);
+    let s = raster(img, (w * f).round().max(1.0) as i32, (h * f).round().max(1.0) as i32)?;
+    cr.save()?;
+    cr.translate(x, y);
+    cr.scale(w / s.width() as f64, h / s.height() as f64);
+    cr.set_source_surface(&s, 0.0, 0.0)?;
+    cr.paint_with_alpha(alpha)?;
+    cr.restore()
+}
+
+#[cfg(test)]
+pub(crate) fn cached_files() -> usize {
+    CACHE.with(|c| c.borrow().files.len())
 }
 
 /// Draws the image of N in the box [X Y W H] in pixels. CR has the identity matrix.
@@ -144,12 +203,12 @@ pub fn draw(cr: &Context, n: &NodeImage, [bx, by, bw, bh]: [f64; 4]) -> Result<(
     }
     let surface = match &img.data {
         Data::Png(s) => s.clone(),
-        Data::Svg(tree) => {
+        Data::Svg(_) => {
             // Whole pixels, so that the raster copies one to one.
             (tw, th) = (tw.round(), th.round());
             (x0, y0) = ((bx + (bw - tw) / 2.0).round(), (by + bh).round() - th);
             let f = (RASTER_MAX_PX / tw.max(th)).min(1.0);
-            raster(img, tree, (tw * f).round().max(1.0) as i32, (th * f).round().max(1.0) as i32)?
+            raster(img, (tw * f).round().max(1.0) as i32, (th * f).round().max(1.0) as i32)?
         }
     };
     let (kx, ky) = (surface.width() as f64 / tw, surface.height() as f64 / th);
