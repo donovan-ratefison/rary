@@ -1426,13 +1426,18 @@ timer checks the pointer."
         (rary--hover-update (car xy) (cdr xy))))))
 
 (defun rary--hover-echo (window _object _pos)
-  "Update the hovered element of the board in WINDOW.  Return nil.
-This is the `help-echo' function of the canvas.  The value nil tells
-Emacs to show no help text."
+  "Update the pointer shape and the hovered element of the board in WINDOW.
+This is the `help-echo' function of the canvas.  It sets the shape of
+`rary--pointer-at' and runs `rary--hover-update' when
+`rary-hover-functions' is not empty.  Return nil: Emacs shows no help
+text."
   (with-current-buffer (window-buffer window)
-    (when (and rary-hover-functions (not track-mouse))
+    (unless track-mouse
       (let ((xy (rary--pointer-xy)))
-        (rary--hover-update (car xy) (cdr xy)))))
+        (when xy
+          (rary--set-pointer (rary--pointer-at (car xy) (cdr xy))))
+        (when rary-hover-functions
+          (rary--hover-update (car xy) (cdr xy))))))
   nil)
 
 ;;; Commands
@@ -1446,6 +1451,27 @@ For a drag event, use the end position."
          (xy (if (posn-image posn) (posn-object-x-y posn) (posn-x-y posn))))
     ;; Events are in logical pixels, the canvas is in screen pixels.
     (cons (* rary--scale (car xy)) (* rary--scale (cdr xy)))))
+
+(defun rary--pointer-at (px py)
+  "Return the mouse pointer shape for canvas pixel PX, PY.
+The resize handle gives `hdrag' (a left-right arrow), the minimap, a
+node (body, port, frame border, link) and an edge give `hand', and
+the background gives `arrow'.  Emacs has no diagonal or crosshair
+shape for the `pointer' property, so the port shows a hand too."
+  (let ((hit (rary-hit px py)))
+    (cond ((rary--minimap-map px py) 'hand)
+          ((eq (nth 2 hit) 'resize) 'hdrag)
+          (hit 'hand)
+          (t 'arrow))))
+
+(defun rary--set-pointer (shape)
+  "Show the mouse pointer SHAPE over the canvas of the current board.
+Change the `pointer' property of the canvas character only when SHAPE
+is new.  This does not draw the board again and does not mark the
+buffer as modified."
+  (unless (eq (get-text-property (point-min) 'pointer) shape)
+    (with-silent-modifications
+      (put-text-property (point-min) (1+ (point-min)) 'pointer shape))))
 
 (defun rary-mouse-down (event)
   "Handle the mouse press EVENT and the drag that follows it.
@@ -1485,6 +1511,7 @@ See `rary-mode'.  All model changes of the drag are one undo step."
                    (rary-select nil (list edge)))))
         ('toggle (rary-select (rary--toggle id rary--selected-nodes) rary--selected-edges))
         ('minimap (rary--minimap-center map 0 0))
+        ('pan (rary--set-pointer 'hand))
         ('resize (setq starts (cons (rary-node-w node) (rary-node-h node))))
         ('move (unless (member id rary--selected-nodes)
                  (rary-select (list id)))
@@ -2096,6 +2123,9 @@ Mouse:
 - The wheel zooms at the pointer.
 - With the minimap on (\\[rary-toggle-minimap]), a press in the minimap centers the view
   there and a drag moves the view.
+- The pointer shows what a press does: a hand over a node, an edge or
+  the minimap, a left-right arrow over the resize handle, an arrow over
+  the background.  A pan shows a hand.
 
 Keys:
 - \\[rary-copy], \\[rary-cut] and \\[rary-paste] copy, cut and paste nodes, also between two
@@ -2137,7 +2167,7 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   (add-hook 'disable-theme-functions #'rary--theme-changed)
   (let ((inhibit-read-only t))
     (erase-buffer)
-    (insert (propertize " " 'display rary--canvas 'help-echo #'rary--hover-echo))
+    (insert (propertize " " 'display rary--canvas 'pointer 'arrow 'help-echo #'rary--hover-echo))
     (goto-char (point-min)))
   (rary--send-theme))
 

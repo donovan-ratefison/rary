@@ -120,6 +120,22 @@ On a board:
 
 The keys `o`, `C-c C-o`, `C-c C-f`, `C-c C-j` and `g` come from `rary-text`.
 
+The mouse pointer shows what a press does at its place:
+
+| Under the pointer | Pointer |
+|---|---|
+| A node (body, port, link in the text, frame border), an edge, the minimap | Hand |
+| The resize handle of a selected node | Left-right arrow |
+| The background | Arrow |
+
+During a pan the pointer is a hand, during a resize it stays a
+left-right arrow. Emacs has only a small set of pointer shapes for
+text and images (`arrow`, `hand`, `hdrag`, `nhdrag`, `text`,
+`hourglass`), so there is no diagonal arrow and no crosshair. A board
+changes the `pointer` property of its canvas character from a
+`help-echo` function: a mouse movement runs no command, does not draw
+the board and does not clear the echo area.
+
 In the editor of a node:
 
 | Key | Action |

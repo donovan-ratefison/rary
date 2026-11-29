@@ -1020,6 +1020,7 @@ EVENTS is a list of (X . Y).  The last position is the release."
       (rary-stop-animation (cons 'my "key"))
       (should (eq state 'stopped))
       (should-not (assoc (cons 'my "key") rary--anims)))))
+
 (ert-deftest rary-test-edit-edge-label ()
   (rary-test--with-board
     (rary-add-node :id "a")
@@ -1033,6 +1034,57 @@ EVENTS is a list of (X . Y).  The last position is the release."
       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) answer)))
         (rary-edit-edge-label))
       (should-not (rary-edge-label (rary-edge "ab"))))))
+
+(ert-deftest rary-test-hover-pointer ()
+  (rary-test--with-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (rary-add-node :id "b" :x 300 :y 0 :w 100 :h 50)
+    (rary-add-edge "a" "b" :id "ab")
+    (rary-select '("a"))
+    ;; Each hit kind gives its shape.
+    (should (eq (rary--pointer-at 10 10) 'hand))
+    (should (eq (rary--pointer-at 100 25) 'hand))
+    (should (eq (rary--pointer-at 95 45) 'hdrag))
+    (should (eq (rary--pointer-at 200 28) 'hand))
+    (should (eq (rary--pointer-at 200 300) 'arrow))
+    ;; No movement event reaches the command loop: no command runs, so
+    ;; `pre-command-hook' (animations, the film) does not run for a movement.
+    (should-not track-mouse)
+    (should-not (lookup-key rary-mode-map [mouse-movement]))
+    ;; The canvas character calls `rary--hover-echo' at each movement.
+    (should (eq (get-text-property (point-min) 'help-echo) #'rary--hover-echo))
+    (should (eq (get-text-property (point-min) 'pointer) 'arrow))
+    (let ((win (selected-window))
+          (xy '(10 . 10))
+          (redraws 0)
+          (anim (cons 'view #'ignore))
+          (modified (buffer-modified-p)))
+      (set-window-buffer win (current-buffer))
+      (redisplay)
+      (setq rary--dirty nil)
+      (push anim rary--anims)
+      (cl-letf (((symbol-function 'rary--pointer-xy) (lambda () xy))
+                ((symbol-function 'rary-redraw) (lambda () (cl-incf redraws))))
+        (dolist (case '(((10 . 10) . hand) ((95 . 45) . hdrag) ((200 . 300) . arrow)
+                        ((200 . 28) . hand)))
+          (setq xy (car case))
+          (should-not (rary--hover-echo win nil 1))
+          (should (eq (get-text-property (point-min) 'pointer) (cdr case))))
+        ;; During a drag the shape of the press stays.
+        (setq xy '(200 . 300))
+        (let ((track-mouse t))
+          (rary--hover-echo win nil 1))
+        (should (eq (get-text-property (point-min) 'pointer) 'hand))
+        ;; Off the canvas, the shape stays.
+        (setq xy nil)
+        (rary--hover-echo win nil 1)
+        (should (eq (get-text-property (point-min) 'pointer) 'hand)))
+      ;; A hover never draws, never marks the buffer and never stops an animation.
+      (should (= redraws 0))
+      (should-not rary--dirty)
+      (should (eq (buffer-modified-p) modified))
+      (should (memq anim rary--anims))
+      (setq rary--anims (delq anim rary--anims)))))
 
 (provide 'rary-test)
 ;;; rary-test.el ends here
