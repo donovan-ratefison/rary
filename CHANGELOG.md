@@ -12,6 +12,12 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The node editor inserts images: the Image button of the header line and `C-c C-x i` copy an image file to the assets and insert a link; `C-y` with an image of another program on the clipboard saves it and inserts a link.
 - Insert image into the card... in the node menu and in the action bar of a card with Org or Markdown text: a link at the end of the text, and the card grows to show the image.
 - Module: the body markup takes `<img src alt width/>` and `<img remote/>` elements (docs/module-api.md, "Images in the body"); `rary-core-text-height` counts the images.
+- `rary-node-actions-filter-functions`: a client drops, reorders or adds the buttons of the action bar, also the buttons of rary.
+- `rary-image-assets-directory`: a client sets the assets directory of a board; rary never deletes it.
+- `rary-fit-target`, the public view that shows all nodes with a margin and a maximum zoom, and the optional MAX-ZOOM of `rary-fit-view`.
+- `rary-live-set-status`: a client shows a state such as `[running]` in the title of a buffer live node.
+- `M-x rary-clean-assets`: list the asset files that no node uses and delete them after a confirmation (`rary-image-unused-assets` gives the list).
+- JPEG and GIF files (the first frame), and the other formats of the gdk-pixbuf loaders of the system (WebP with its loader), draw in cards and in image nodes: the module reads them with gdk-pixbuf through `dlopen`.
 
 ### Changed
 
@@ -24,6 +30,9 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-update-node` with only `:x`, `:y`, `:w`, `:h`, `:image`, `:tint`, `:flip` or `:data` on a node in format `plain`, `org` or `markdown` sends the box with the new `rary-core-set-node-box`: no new markup. With `rary-inhibit-undo` it makes no undo entry. The slot names and slot indices of the keys are cached.
 - A change in an animation of the clock (`rary--tick`) makes no redraw timer: the tick draws after its animations.
 - `rary-text` arms its watch of source buffers only for the add of a node with a reference, or for a delete when a buffer is watched.
+- `C-x C-w` of a board to another file copies the asset files that the board uses to the new `NAME.rary.assets/` and changes the image nodes and the image links of the texts.
+- `rary-layout` moves a group and its members as one block; the members keep their places in the group.
+- Org image links with `[` or `]` in the file name show, with the escapes of Org; the links that rary writes have these escapes.
 
 ### Fixed
 
@@ -31,6 +40,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A decor rectangle with round corners that the view cuts keeps its corner radius near the canvas edges.
 - Animated image nodes: the node keys `:frames` (a list of image files), `:fps` and `:phase`. The module picks the frame from the board clock (`rary-core-set-node-frames`). Board files, undo, copy and `rary-add-nodes` keep the keys.
 - A slow clock for the animated images: the option `rary-ambient-fps` (default 12) when no other animation runs, and `rary-core-animated-visible-p` for the animated nodes in the view of the last draw.
+- A board that changed while no window showed it (for example at a theme change) draws when a window shows it again.
+- A `revert-buffer` of the source file keeps an open heading editor on its heading.
 
 ### Changed
 

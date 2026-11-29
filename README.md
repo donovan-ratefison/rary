@@ -602,7 +602,8 @@ for example in a game. A client package adds buttons with the hook
 `rary-node-actions-functions`. Each function gets the node and returns
 a list of buttons. A button is a plist: `:key` (a symbol), `:icon` (an
 absolute SVG or PNG file name, drawn in the text color), `:tip` and
-`:run` (a function of the node ID). A bar has 6 buttons at most:
+`:run` (a function of the node ID). The buttons of the functions come
+after the buttons of rary:
 
 ```elisp
 (defun my-zoom-button (node)
@@ -611,6 +612,23 @@ absolute SVG or PNG file name, drawn in the text color), `:tip` and
     (list (list :key 'zoom :icon "/path/to/zoom.svg" :tip "Zoom"
                 :run (lambda (_id) (rary-zoom-to-selection))))))
 (add-hook 'rary-node-actions-functions #'my-zoom-button)
+```
+
+A bar has 6 buttons at most. To drop or reorder buttons, also the
+buttons of rary, use `rary-node-actions-filter-functions`. Each function
+gets the node and the list of buttons, and returns the new list. The
+functions run one after the other, and the bar shows the first 6
+buttons of the result. The keys of the buttons of rary are `edit`,
+`image`, `copy`, `duplicate`, `color` and `delete` on a card, `edit`,
+`source`, `copy`, `color` and `delete` on a node with a source, `view`,
+`copy`, `replace` and `delete` on an image node, and `focus`, `restart`
+and `delete` on a live node:
+
+```elisp
+(defun my-no-duplicate (_node buttons)
+  "Drop the Duplicate button from all bars."
+  (seq-remove (lambda (b) (eq (plist-get b :key) 'duplicate)) buttons))
+(add-hook 'rary-node-actions-filter-functions #'my-no-duplicate)
 ```
 
 The icons of rary are in the directory `icons/` (24 x 24, line icons
@@ -631,10 +649,15 @@ with strokes of 1.5).
   clipboard (after `M-w` in Emacs), `C-y` pastes the nodes.
 - **Drop.** A drop of an image file from a file manager adds an image
   node at the pointer. A drop of another file opens it as before.
-- **Formats.** The module draws PNG and SVG files. A JPEG, GIF, WebP,
-  BMP or TIFF file becomes a PNG file with `image-convert`, which needs
-  ImageMagick, GraphicsMagick or ffmpeg. Without one of them, rary says
-  so. ImageMagick merges the frames of an animated GIF into one image.
+- **Formats.** The module draws PNG and SVG files, and the formats of
+  gdk-pixbuf: JPEG and GIF (the first frame), and the other formats
+  that the gdk-pixbuf loaders of the system read (WebP with the package
+  `webp-pixbuf-loader`). The module opens gdk-pixbuf with `dlopen`, and
+  a GTK Emacs has it loaded already. Insert, paste and drop still make
+  a PNG file of a JPEG, GIF, WebP, BMP or TIFF file with
+  `image-convert`, which needs ImageMagick, GraphicsMagick or ffmpeg:
+  the board then draws on a machine without gdk-pixbuf too. Without a
+  converter, rary says so.
 - **Assets.** The images go in the directory `NAME.rary.assets/` next to
   the board file `NAME.rary`: a pasted image as
   `pasted-YYYYMMDD-HHMMSS.png`, an inserted or dropped file as a copy
@@ -643,10 +666,28 @@ with strokes of 1.5).
   images in a directory under `temporary-file-directory`. The first
   save with `rary-file-write` copies them to the assets directory of
   the new file, and the temporary directory goes when the board buffer
-  is killed.
+  is killed. A client with its own storage sets
+  `rary-image-assets-directory` with `setq-local` in the board buffer:
+  the images go there, a file in it is not copied again, and rary
+  never deletes it.
 - **Board files** save the name of an image file in the directory of
   the board file, or below it, relative to the board file, so a board
   and its assets move together. Other image names stay absolute.
+- **Clean.** `M-x rary-clean-assets` lists the files of the assets
+  directory that no node uses, in a window, and asks before it deletes
+  them. An image node, an image link in an Org or Markdown text, a
+  node of `M-w`, and the undo and redo steps (an undo can show the
+  image again) keep a file. All open boards with the same assets
+  directory count; a board that is not open does not. With
+  `delete-by-moving-to-trash`, the files go to the trash. rary never
+  deletes an asset file without this command.
+- **Save as.** `C-x C-w` of a board to another file copies the files of
+  the old assets directory that the board uses to the new
+  `NAME.rary.assets/`. The image nodes and the image links of the texts
+  then name the copies, and the other relative image names of the
+  texts change to stay right next to the new file (relative when the
+  image is in its directory or below it, else absolute). The old files
+  stay with the old board file.
 - The context menu of an image node has View image and Replace
   image.... A new image keeps the width and the center of the node and
   takes its own proportions.
@@ -663,7 +704,9 @@ in the text flow.
 
 - **Org.** A link to a file with the extension of an image:
   `[[file:assets/plan.png]]`, `[[./plan.png]]`, `[[/abs/plan.svg]]` or
-  `[[~/plan.png]]`. A description is the caption:
+  `[[~/plan.png]]`. A file name with `[` or `]` has the escapes of Org:
+  `[[file:chart \[v2\].png]]` (the links that rary writes have them).
+  A description is the caption:
   `[[file:plan.svg][The plan]]`. The keyword lines before the line of
   the link give a caption (`#+CAPTION: The plan`) and a width in world
   units (`#+ATTR_ORG: :width 300`). They do not show. `[[plan.png]]`
@@ -679,10 +722,10 @@ in the text flow.
   of the card scales the image again.
 - **Files.** A relative name is relative to the directory of the board
   file. For a node with a source (an Org heading, a file), it is
-  relative to the source file. The module draws PNG and SVG files. A
-  file that is missing or that the module cannot read (for example a
-  JPEG file) shows a calm box with its name and "Image not found" or
-  "Cannot read the image".
+  relative to the source file. The module draws PNG, SVG, JPEG and GIF
+  files (see [Images](#images)). A file that is missing or that the
+  module cannot read shows a calm box with its name and "Image not
+  found" or "Cannot read the image".
 - **Remote images.** rary never fetches an image from the network. An
   `http:` or `https:` image shows a box with the host name and "Remote
   image".
@@ -752,8 +795,10 @@ A group is a frame that owns other nodes.
 - **Nested groups** work: a group can be a member of another group. A
   new group goes in the group of its nodes when they all have the same
   one.
-- **Layout.** `L` does not move the members of a group: they keep their
-  places in their frame. The other nodes move around them.
+- **Layout.** `L` moves a group and its members as one block: the
+  members keep their places in the group, and nested groups move with
+  their group. The block has the box of the frame and its members.
+  With selected nodes, a group moves when its frame is selected.
 - Each group command, and each drag, is one undo step.
 
 A group is a node of kind `frame` with `:group t` in its data. A member
@@ -847,7 +892,11 @@ formats.
   whose source is missing keeps its text and shows "Source missing".
   `M-x rary-text-detach` makes the node own its text.
 - The editor of a referenced node is the source buffer, narrowed to
-  the heading. A save writes the source file.
+  the heading. A save writes the source file. A `revert-buffer` of the
+  source file (in the editor or in the source buffer, also from
+  `auto-revert-mode`) keeps the editor on its heading: rary finds the
+  heading again by its Org ID, else by its heading line, the nearest
+  one to the old place.
 - `rary-text-edit-entry` opens the same editor on any Org heading, from
   a marker, without an ID and without a node. Cancel keeps the changes
   in the Org buffer, unsaved.
@@ -942,6 +991,12 @@ the command writes, and an Org node with a Babel block and its result.
 The same commands are in the context menu of the background, in the
 submenu Live (Add buffer..., Add shell..., Add command..., Follow
 file..., Restart all live nodes...). They put the node at the pointer.
+
+A client that runs its own process in a buffer node shows its state
+with `(rary-live-set-status ID STATUS)`: the title is then
+`[STATUS] BUFFER-NAME`, for example `[running] claude` or
+`[failed, exit 3] claude`. A nil STATUS shows the state of rary again.
+The status is not saved.
 
 ### What the snapshot shows
 
@@ -1364,7 +1419,8 @@ two seconds, then the layout stops. At the end, no two cards overlap.
 
 - With two or more selected nodes, only the selected nodes move. The
   other nodes stay in place and push the moving nodes away.
-- Frames do not take part.
+- A group (a frame with members) and its members move as one block, as
+  in a design tool. Other frames do not take part.
 - The whole layout is one undo step. `C-/` puts all nodes back.
 - Any input stops the layout and keeps the current positions.
 
@@ -1606,13 +1662,13 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |
-| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS EASE)`, `(rary-fit-view)`, `(rary-zoom-to-selection)`, `(rary-zoom-reset)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap`, `rary-snap`, `rary-snap-grid` |
+| View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS EASE)`, `(rary-fit-view &optional MAX-ZOOM)`, `(rary-fit-target &optional MARGIN MAX-ZOOM BOUNDS)`, `(rary-zoom-to-selection)`, `(rary-zoom-reset)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap`, `rary-snap`, `rary-snap-grid` |
 | Edges and linking | `(rary-link)`, `(rary-link-new-node)`, `rary-default-edge-kind`, `rary-flow-style` |
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
-| Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-action-bar-functions` |
-| Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)`, `(rary-image-insert-into-card ID FILE)`, `(rary-image-edit-insert FILE)`, `(rary-image-edit-yank)` |
+| Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-node-actions-filter-functions`, `rary-action-bar-functions` |
+| Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)`, `(rary-image-insert-into-card ID FILE)`, `(rary-image-edit-insert FILE)`, `(rary-image-edit-yank)`, `(rary-clean-assets &optional CONFIRM)`, `(rary-image-unused-assets)`, `rary-image-assets-directory` |
 | Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |
 | Hooks of the board | `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-file-before-write-functions` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
@@ -1625,8 +1681,14 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
-| Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
+| Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-set-status ID STATUS)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
 | Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
+
+`rary-fit-target` returns the view `(X Y ZOOM)` that shows all nodes,
+or the world box BOUNDS, with MARGIN canvas pixels (default 40) and a
+zoom of MAX-ZOOM at most. It does not move the view:
+`(apply #'rary-set-view (rary-fit-target nil 1.25))` shows all nodes at
+once, at zoom 1.25 at most.
 
 `rary-animate-view` takes an EASE function from 0..1 to 0..1; the
 default is the ease-in-out cubic. `rary-fx-tween` changes a module
@@ -1706,13 +1768,15 @@ contract between Emacs Lisp and the module is in
 - No scroll in a node: the text that does not fit is cut. `C-c C-f`
   fits the height of a node to its text.
 - An image in the text of a card has a line of its own: no image in
-  the middle of a line of text, no text beside an image. The module
-  draws PNG and SVG files only: a JPEG file in a link shows a box
-  "Cannot read the image" (Insert image converts it to PNG).
-- `C-x C-w` of a board to another directory does not change the
-  relative image names in the texts: they then name files near the new
-  board file. A paste to another directory makes them right.
-- An Org image link with `[` or `]` in the file name does not show.
+  the middle of a line of text, no text beside an image. A linked file
+  in a format other than PNG and SVG draws only when a gdk-pixbuf
+  loader reads it (JPEG and GIF usually; WebP only with its loader),
+  else it shows "Cannot read the image". rary does not convert a linked
+  file when it opens a board: that would run an external program on a
+  file that the board names. Insert image converts it to PNG.
+- `rary-clean-assets` counts only the boards that are open: a board
+  file that is not open and names files of the same assets directory
+  does not keep them.
 - A file that appears after its card was drawn shows when the card
   text, its size or the theme changes.
 - The selection is not saved in the board file. A relative source
@@ -1769,9 +1833,8 @@ contract between Emacs Lisp and the module is in
   last window that changed size sets it.
 - Drag and drop of an image file from a file manager was not tested in
   a GUI (Xvfb has no drag source).
-- A save to another directory does not copy `NAME.rary.assets/`: the
-  image names are then saved as absolute names, which still work.
-  Asset files that no node uses stay in the assets directory.
+- A `rary-file-write` from Lisp to another file (an export) does not
+  copy the assets or change the texts: only `C-x C-w` does.
 
 ### Live nodes
 
