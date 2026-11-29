@@ -470,4 +470,26 @@ CLOSED: [2000-01-01 Sat 10:00]
         (should (= (length (rary-org--cards)) 12))))))
 
 (provide 'rary-org-test)
+;;; Layout limit
+
+(ert-deftest rary-org-test-animate-limit ()
+  ;; 300 linked notes get the force layout, as the module layout is fast.
+  ;; Above `rary-org-animate-limit', the grid spiral.
+  (rary-org-test--with-dir
+      (cl-loop for i below 300
+               collect (cons (format "n%d.org" i)
+                             (format ":PROPERTIES:\n:ID: n-%d\n:END:\n#+title: N%d\n%s" i i
+                                     (if (> i 0) (format "[[id:n-%d]]\n" (/ i 2)) ""))))
+    (let* ((spiral nil)
+           (orig (symbol-function 'rary-org--spiral)))
+      (cl-letf (((symbol-function 'rary-org--spiral)
+                 (lambda (ids) (setq spiral t) (funcall orig ids))))
+        (should (>= rary-org-animate-limit 300))
+        (with-current-buffer (rary-org-graph dir)
+          (should (= (length (rary-nodes)) 300))
+          (should-not spiral))
+        (let ((rary-org-animate-limit 100))
+          (rary-org-graph dir)
+          (should spiral))))))
+
 ;;; rary-org-test.el ends here

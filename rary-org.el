@@ -49,11 +49,11 @@ Nil leaves the buffer modified: save it yourself."
 A done heading without a CLOSED time stays.  Nil shows all."
   :type '(choice (const :tag "Show all" nil) natnum))
 
-(defcustom rary-org-animate-limit 150
+(defcustom rary-org-animate-limit 500
   "The note graph grows with an animation up to this number of notes.
-A larger graph gets a grid spiral at once, with no animation: the
-force layout of `rary-layout' compares all pairs of nodes and is good
-to about 150 nodes."
+A larger graph gets a grid spiral at once, with no animation.  The
+growth of 500 notes shows about 30 frames per second; above, the read
+of the notes and the draw make it slower than the layout."
   :type 'natnum)
 
 ;;; Scan
@@ -419,9 +419,9 @@ message for the echo area."
                 (places (and (> (length nodes) rary-org-animate-limit)
                                 (rary-org--spiral (mapcar #'car order)))))
             (mapc #'add order)
-            ;; ponytail: `rary-layout' compares all pairs: 10 s or more for
-            ;; 500 nodes.  A large graph gets a grid spiral in breadth
-            ;; first order: no overlap, but long edges.
+            ;; ponytail: a graph above `rary-org-animate-limit' gets a grid
+            ;; spiral in breadth first order: no overlap, but long edges.
+            ;; The module layout of 2000 nodes takes about 0.5 s.
             (if places
                 (maphash (lambda (id xy) (rary-move-node id (car xy) (cdr xy))) places)
               (when linked
