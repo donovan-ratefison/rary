@@ -555,6 +555,7 @@ or to a grid at the right.  The nodes of deleted notes go away."
       (rary-org--place-unlinked new-unlinked))
     (when new-linked
       (rary-layout new-linked))
+    (rary--fade-in (append new-linked new-unlinked))
     (rary-org--legend palette)
     (message "%d notes, %d new" (hash-table-count want)
              (+ (length new-linked) (length new-unlinked)))))

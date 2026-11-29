@@ -12,6 +12,7 @@
 (require 'rary)
 
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
+(defvar rary-fx)
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
 (declare-function rary-core-set-text-min-px "rary-core" (board px))
@@ -650,9 +651,9 @@ In batch, the selected window is on a visible frame, so the clock can run."
     (should (rary-test--clock-p))
     (rary-test--frames)
     (should (rary-test--clock-p))
-    ;; The clock stops when the last flow edge goes.
+    ;; The clock stops when the last flow edge goes (after its leave fade).
     (rary-delete-edge "ab")
-    (rary-test--frames)
+    (rary-test--frames 0.3)
     (should-not (rary-test--clock-p))
     (rary-add-edge "a" "b" :id "ab" :kind 'flow)
     (should (rary-test--clock-p))
@@ -722,7 +723,8 @@ In batch, the selected window is on a visible frame, so the clock can run."
 
 (ert-deftest rary-test-fade-new-node ()
   (rary-test--with-shown-board
-    (let ((id (rary-new-node 0 0)))
+    (let* ((rary-fx nil)
+           (id (rary-new-node 0 0)))
       (should (assoc (cons 'fade id) rary--anims))
       (rary-test--frames 0.3)
       (should-not rary--anims))))

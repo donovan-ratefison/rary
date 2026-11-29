@@ -288,6 +288,26 @@ The click is a press and a release without a drag.  The functions
 run in the board buffer, in the undo step of the click.  See
 `rary-show-popover'.")
 
+(defvar rary-node-enter-functions nil
+  "Functions called with the list of node IDs that a user action added.
+The user actions are a new node, a paste, a duplicate, a paste of
+text, the undo of a delete and the new nodes of `rary-live' and
+`rary-org' commands.  The first function that returns non-nil shows
+the nodes.  When no function does, the nodes fade in.  The functions
+run in the board buffer.")
+
+(defvar rary-delete-functions nil
+  "Functions called with TYPE and ID before node or edge ID leaves the board.
+TYPE is `node' or `edge'.  The element is still in the model and in
+the module.  `rary-delete-node' deletes the edges of a node before the
+node.  The functions run in the board buffer.")
+
+(defvar rary-motion-functions nil
+  "Functions called with PX and PY at each pointer move on the canvas.
+PX and PY are the canvas pixel of the pointer.  The functions run in
+the board buffer, only while `rary-hover-functions' is not empty and
+no drag runs.  Keep them fast: they run at each move.")
+
 (defvar rary-drop-functions nil
   "Functions called with the list of node IDs at the end of a node drag.
 The IDs are the nodes that the drag moved.  The hook runs only when
@@ -821,7 +841,8 @@ INDEX 0 is the top."
   "Add node ID from PLIST at INDEX in the z-order.  Undo of a delete."
   (apply #'rary-add-node :id id plist)
   (unless (zerop index)
-    (rary--move-z id index)))
+    (rary--move-z id index))
+  (rary--fade-in (list id)))
 
 (defun rary-delete-node (id)
   "Delete node ID and its edges.
@@ -831,6 +852,7 @@ Undo puts the node back at its place in the z-order, with its edges."
     (rary-undo-group
       (dolist (edge (rary-node-edges id))
         (rary-delete-edge (rary-edge-id edge)))
+      (run-hook-with-args 'rary-delete-functions 'node id)
       (let ((plist (rary--plist 'rary-node node rary--node-keys))
             (index (cl-position node rary--order)))
         (remhash id rary--nodes)
@@ -891,6 +913,7 @@ must exist.  Without :id, make a new ID.  A duplicate ID signals an error."
          (from (rary-edge-from edge))
          (to (rary-edge-to edge))
          (plist (rary--plist 'rary-edge edge rary--edge-keys)))
+    (run-hook-with-args 'rary-delete-functions 'edge id)
     (remhash id rary--edges)
     (rary--send #'rary-core-remove-edge id)
     (rary--set-selection rary--selected-nodes (remove id rary--selected-edges))
@@ -1512,9 +1535,11 @@ opacity TO at once."
            (< u 1.0)))))))
 
 (defun rary--fade-in (ids)
-  "Fade in the new nodes IDS quickly."
-  (dolist (id ids)
-    (rary-fade-node id 0.0 1.0)))
+  "Show the new nodes IDS with `rary-node-enter-functions'.
+When no function shows them, fade them in quickly."
+  (unless (run-hook-with-args-until-success 'rary-node-enter-functions ids)
+    (dolist (id ids)
+      (rary-fade-node id 0.0 1.0))))
 
 ;;; Layout
 
@@ -1906,7 +1931,9 @@ text."
         (when xy
           (rary--set-pointer (rary--pointer-at (car xy) (cdr xy))))
         (when rary-hover-functions
-          (rary--hover-update (car xy) (cdr xy))))))
+          (rary--hover-update (car xy) (cdr xy))
+          (when xy
+            (run-hook-with-args 'rary-motion-functions (car xy) (cdr xy)))))))
   nil)
 
 ;;; Motion: glide, snap and guides
@@ -2583,6 +2610,7 @@ center of the view.  Return the node ID."
          (id (rary-add-node :x (or x (- (car c) 110)) :y (or y (- (cdr c) 55))
                             :text text :format rary-default-format)))
     (rary-select (list id))
+    (rary--fade-in (list id))
     id))
 
 ;;; Context menu
@@ -3019,7 +3047,9 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
     (erase-buffer)
     (insert (propertize " " 'display rary--canvas 'pointer 'arrow 'help-echo #'rary--hover-echo))
     (goto-char (point-min)))
-  (rary--send-theme))
+  (rary--send-theme)
+  ;; Hover, enter and leave effects (see `rary-fx').
+  (require 'rary-fx))
 
 ;;; Demo and bench
 
