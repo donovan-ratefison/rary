@@ -80,18 +80,37 @@ fn main() {
     ];
     println!("{W}x{H}, {FRAMES} frames per case, times in ms");
     println!("{:<22} {:>8} {:>8} {:>6}", "case", "median", "p95", "drawn");
-    for (name, view) in &cases {
+    // Cases f to h again with the minimap on, then with flow edges and a clock at 60 frames per second.
+    let extra = [
+        ("f pan + minimap", cases[1].1, true, false),
+        ("g zoom + minimap", cases[2].1, true, false),
+        ("h pan + flow edges", cases[1].1, false, true),
+        ("i zoom + flow edges", cases[2].1, false, true),
+    ];
+    let all = cases.iter().map(|&(n, v)| (n, v, false, false)).chain(extra);
+    for (name, view, minimap, flow) in all {
+        scene.set_minimap(minimap);
+        if flow {
+            let edges = scene.edges.iter().map(|e| Edge { kind: EdgeKind::Flow, ..e.clone() }).collect();
+            scene.set_edges(edges);
+        }
         frame(&mut scene, view(0)); // warm-up
-        let mut ms: Vec<f64> = (0..FRAMES).map(|i| frame(&mut scene, view(i))).collect();
+        let mut ms: Vec<f64> = (0..FRAMES)
+            .map(|i| {
+                scene.time = i as f64 / 60.0;
+                frame(&mut scene, view(i))
+            })
+            .collect();
         let halves = (stats(&mut ms[..FRAMES / 2].to_vec()).0, stats(&mut ms[FRAMES / 2..].to_vec()).0);
         let (med, p95) = stats(&mut ms);
         print!("{name:<22} {med:>8.2} {p95:>8.2} {:>6}", scene.drawn);
-        if name.starts_with('c') {
+        if name.starts_with('c') || name.starts_with('g') || name.starts_with('i') {
             print!("   median zoom in {:.2}, zoom out {:.2}", halves.0, halves.1);
         }
         println!();
     }
 
+    scene.set_minimap(false);
     std::fs::create_dir_all("out").expect("out dir");
     for (zoom, view) in [(1.0, origin), (0.5, centered(0.5)), (0.15, centered(0.15))] {
         // The PNG writer needs a surface that Cairo owns: draw into its buffer (stride is W * 4).

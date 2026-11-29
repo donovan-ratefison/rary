@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface, SurfacePattern};
 use pango::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,6 +29,8 @@ pub enum EdgeKind {
     Arrow,
     Line,
     Dashed,
+    /// An arrow with dashes that move from the source to the target with the board clock.
+    Flow,
 }
 
 impl EdgeKind {
@@ -37,6 +39,7 @@ impl EdgeKind {
         match s {
             "line" => EdgeKind::Line,
             "dashed" => EdgeKind::Dashed,
+            "flow" => EdgeKind::Flow,
             _ => EdgeKind::Arrow,
         }
     }
@@ -130,6 +133,18 @@ struct Slot {
     node: Node,
     /// Made lazily.
     text: Option<Text>,
+    /// Opacity of the node and its text, 0 to 1.
+    alpha: f64,
+}
+
+/// Mapping of the minimap of the last frame: a pixel is (OX + K * X, OY + K * Y) for the world point X, Y.
+#[derive(Clone, Copy, Debug)]
+struct MiniMap {
+    /// Panel [X Y W H] in pixels.
+    panel: [f64; 4],
+    ox: f64,
+    oy: f64,
+    k: f64,
 }
 
 pub struct Scene {
@@ -159,11 +174,23 @@ pub struct Scene {
     pub pixel_scale: f64,
     /// Number of nodes drawn (not culled) in the last frame.
     pub drawn: usize,
+    /// Board clock in seconds. It sets the phase of the `Flow` dashes.
+    pub time: f64,
+    /// True when each frame draws the minimap.
+    minimap: bool,
+    /// Minimap of the last frame, None when it was not drawn.
+    minimap_map: Option<MiniMap>,
+    /// Cached halos (shadows and glows).
+    halos: Vec<Halo>,
+    /// Frame counter. The halos drop the images that the last frame did not use.
+    frame: u64,
     pango: pango::Context,
 }
 
 const PAD: f64 = 10.0;
 const RADIUS: f64 = 8.0;
+/// Spacing of the background dots in world units. It doubles until it is GRID_MIN_PX or more.
+const GRID: f64 = 24.0;
 /// Space between the title and the body, in world units.
 const TITLE_GAP: f64 = 4.0;
 /// Space between a frame and its title, in world units.
@@ -181,6 +208,28 @@ const HANDLE_PX: f64 = 9.0;
 const HANDLE_BORDER_PX: f64 = 2.0;
 /// Length of an arrow head.
 const HEAD_PX: f64 = 9.0;
+/// Edge line width, and the width of a selected edge.
+const EDGE_PX: f64 = 1.75;
+const EDGE_SEL_PX: f64 = 2.5;
+/// Dash and gap of a `Flow` edge, and the speed of its dashes in logical pixels per second.
+const FLOW_DASH_PX: f64 = 6.0;
+const FLOW_SPEED_PX: f64 = 40.0;
+/// Background dots: smallest spacing on screen, and the dot radius.
+const GRID_MIN_PX: f64 = 12.0;
+const DOT_PX: f64 = 1.0;
+/// Card shadow layers: (y offset, spread, opacity). The layers add up to a soft shadow.
+const SHADOW: [(f64, f64, f64); 3] = [(1.0, 1.0, 0.06), (2.0, 2.0, 0.04), (4.0, 4.0, 0.025)];
+/// Glow layers around a selected node: (width, opacity).
+const GLOW: [(f64, f64); 2] = [(2.0, 0.16), (5.0, 0.08)];
+/// Widest glow layer.
+const GLOW_PX: f64 = 5.0;
+/// Largest cached halo image, in pixels.
+const HALO_MAX_PX: f64 = 1_048_576.0;
+/// Minimap panel size, margin to the canvas corner, and padding.
+const MINIMAP_W: f64 = 200.0;
+const MINIMAP_H: f64 = 140.0;
+const MINIMAP_MARGIN: f64 = 12.0;
+const MINIMAP_PAD: f64 = 8.0;
 /// Pixels per point at the Pango resolution (96 dpi).
 const PX_PER_PT: f64 = 96.0 / 72.0;
 /// Text zoom step. The text draws at a zoom of TEXT_STEP^k, the largest one that is not
@@ -221,7 +270,8 @@ fn contrast(a: u32, b: u32) -> f64 {
 /// else dark or light text, chosen by the luminance of FILL.
 fn text_colors(t: &Theme, fill: u32) -> (u32, u32) {
     if contrast(t.title, fill) >= 4.5 {
-        (t.title, t.text)
+        // The body is a bit lighter than the title, but stays readable.
+        (t.title, if contrast(t.text, fill) >= 4.5 { t.text } else { mix(t.title, fill, 0.2) })
     } else if contrast(0x000000, fill) >= contrast(0xffffff, fill) {
         (0x18181b, 0x3f3f46)
     } else {
@@ -454,6 +504,190 @@ fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+/// A soft shadow or glow around a rounded box. The halo of each box size is an image made
+/// once in nine parts: the four corners come from a small sprite (one for each corner radius),
+/// and the sides repeat its middle row and column. So a frame draws a halo with one copy and
+/// no blur, and a zoom makes one image for each new box size.
+struct Halo {
+    /// Corner radius in pixels, pixel scale, color and opacity factor of the sprite.
+    key: (f64, f64, u32, f64),
+    sprite: ImageSurface,
+    /// The middle row and the middle column of the sprite, repeated.
+    row: SurfacePattern,
+    col: SurfacePattern,
+    /// The box in the sprite is at (M, M) and has a side of 2 K + 1. A corner part is K wide.
+    m: f64,
+    k: f64,
+    /// Extents of the halo outside the box.
+    side: f64,
+    top: f64,
+    bottom: f64,
+    /// Halo images by box size in pixels, with the last frame that used them.
+    sized: HashMap<(i64, i64), (ImageSurface, u64)>,
+}
+
+impl Halo {
+    /// LAYERS are (y offset, spread, opacity) in pixels. They add up to a soft edge.
+    fn new(key: (f64, f64, u32, f64), layers: &[(f64, f64, f64)]) -> Result<Halo, cairo::Error> {
+        let (r, _, color, k_alpha) = key;
+        let max = |f: fn(&(f64, f64, f64)) -> f64| layers.iter().map(f).fold(0.0, f64::max);
+        let (side, top, bottom) = (max(|l| l.1), max(|l| l.1 - l.0), max(|l| l.0 + l.1));
+        let m = side.max(top).max(bottom);
+        let k = r + max(|l| l.0.abs());
+        let (b, size) = (2.0 * k + 1.0, 2.0 * (m + k) + 1.0);
+        let sprite = ImageSurface::create(Format::ARgb32, size as i32, size as i32)?;
+        let c = Context::new(&sprite)?;
+        for &(dy, s, a) in layers {
+            rounded(&c, m - s, m - s + dy, b + 2.0 * s, b + 2.0 * s, r + s);
+            rgba(&c, color, a * k_alpha);
+            c.fill()?;
+        }
+        // Clear the box (1 pixel smaller: the node covers its edge), so that the halo does
+        // not show through a faded node.
+        c.set_operator(cairo::Operator::Clear);
+        rounded(&c, m + 1.0, m + 1.0, b - 2.0, b - 2.0, (r - 1.0).max(0.0));
+        c.fill()?;
+        drop(c);
+        let strip = |w: f64, h: f64| -> Result<SurfacePattern, cairo::Error> {
+            let s = ImageSurface::create(Format::ARgb32, w as i32, h as i32)?;
+            let c = Context::new(&s)?;
+            let mid = -(m + k);
+            c.set_source_surface(&sprite, if w == 1.0 { mid } else { 0.0 }, if h == 1.0 { mid } else { 0.0 })?;
+            c.paint()?;
+            let p = SurfacePattern::create(&s);
+            p.set_extend(cairo::Extend::Repeat);
+            Ok(p)
+        };
+        let (row, col) = (strip(size, 1.0)?, strip(1.0, size)?);
+        Ok(Halo { key, sprite, row, col, m, k, side, top, bottom, sized: HashMap::new() })
+    }
+
+    /// Draws the halo around the box X0 Y0 X1 Y1 in whole pixels in FRAME. CR has the
+    /// identity matrix. A box smaller than the corner parts gets no halo. A box larger than
+    /// HALO_MAX_PX gets its nine parts each time, so that the cache stays small.
+    fn draw(&mut self, cr: &Context, [x0, y0, x1, y1]: [f64; 4], frame: u64) -> Result<(), cairo::Error> {
+        let (k, side, top, bottom) = (self.k, self.side, self.top, self.bottom);
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 2.0 * k + 1.0 || h < 2.0 * k + 1.0 {
+            return Ok(());
+        }
+        if (w + 2.0 * side) * (h + top + bottom) > HALO_MAX_PX {
+            return self.pieces(cr, [x0, y0, x1, y1]);
+        }
+        let size = (w as i64, h as i64);
+        if !self.sized.contains_key(&size) {
+            let img = ImageSurface::create(Format::ARgb32, (w + 2.0 * side) as i32, (h + top + bottom) as i32)?;
+            self.pieces(&Context::new(&img)?, [side, top, side + w, top + h])?;
+            self.sized.insert(size, (img, frame));
+        }
+        let (img, used) = self.sized.get_mut(&size).unwrap();
+        *used = frame;
+        cr.set_source_surface(&*img, x0 - side, y0 - top)?;
+        // The four sides out of the box, and the four corner squares in it.
+        for [x, y, w, h] in [
+            [x0 - side, y0 - top, w + 2.0 * side, top],
+            [x0 - side, y1, w + 2.0 * side, bottom],
+            [x0 - side, y0, side, h],
+            [x1, y0, side, h],
+            [x0, y0, k, k],
+            [x1 - k, y0, k, k],
+            [x0, y1 - k, k, k],
+            [x1 - k, y1 - k, k, k],
+        ] {
+            if w > 0.0 && h > 0.0 {
+                cr.rectangle(x, y, w, h);
+            }
+        }
+        cr.fill()
+    }
+
+    /// Draws the halo of the box X0 Y0 X1 Y1 in nine parts.
+    fn pieces(&self, cr: &Context, [x0, y0, x1, y1]: [f64; 4]) -> Result<(), cairo::Error> {
+        let (m, k, side, top, bottom) = (self.m, self.k, self.side, self.top, self.bottom);
+        let (w, h) = (x1 - x0, y1 - y0);
+        let size = self.sprite.width() as f64;
+        let (lx, rx, ty, by) = (x0 - m, x1 + m - size, y0 - m, y1 + m - size);
+        for (sx, sy, x, y, h) in
+            [(lx, ty, x0 - side, y0 - top, top + k), (rx, ty, x1 - k, y0 - top, top + k), (lx, by, x0 - side, y1 - k, k + bottom), (rx, by, x1 - k, y1 - k, k + bottom)]
+        {
+            cr.set_source_surface(&self.sprite, sx, sy)?;
+            cr.rectangle(x, y, side + k, h);
+            cr.fill()?;
+        }
+        for (p, dx, dy, [x, y, w, h]) in [
+            (&self.row, lx, 0.0, [x0 - side, y0 + k, side, h - 2.0 * k]),
+            (&self.row, rx, 0.0, [x1, y0 + k, side, h - 2.0 * k]),
+            (&self.col, 0.0, by, [x0 + k, y1, w - 2.0 * k, bottom]),
+            (&self.col, 0.0, ty, [x0 + k, y0 - top, w - 2.0 * k, top]),
+        ] {
+            if w > 0.0 && h > 0.0 {
+                p.set_matrix(cairo::Matrix::new(1.0, 0.0, 0.0, 1.0, -dx, -dy));
+                cr.set_source(p)?;
+                cr.rectangle(x, y, w, h);
+                cr.fill()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Color A mixed with color B: T = 0 gives A, T = 1 gives B.
+fn mix(a: u32, b: u32, t: f64) -> u32 {
+    let ch = |s: u32| {
+        let (x, y) = (((a >> s) & 0xff) as f64, ((b >> s) & 0xff) as f64);
+        ((x + (y - x) * t).round() as u32) << s
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+/// One edge to draw in a frame.
+struct Visible<'a> {
+    p: [(f64, f64); 4],
+    e: &'a Edge,
+    /// The edge or one of its nodes is selected.
+    sel: bool,
+    alpha: f64,
+}
+
+/// Dash style of an edge kind: 0 solid, 1 dashed, 2 flow.
+fn dash_style(k: EdgeKind) -> u8 {
+    match k {
+        EdgeKind::Dashed => 1,
+        EdgeKind::Flow => 2,
+        _ => 0,
+    }
+}
+
+/// Strokes the edges of G (one selection state and one dash style) in COLOR with opacity
+/// ALPHA, then fills their arrow heads. PX is world units per logical pixel. TIME is the board clock.
+fn edge_group(cr: &Context, g: &[&Visible], color: u32, alpha: f64, px: f64, time: f64) -> Result<(), cairo::Error> {
+    let sel = g[0].sel;
+    let head = HEAD_PX * px * if sel { 1.15 } else { 1.0 };
+    for v in g {
+        add_curve(cr, &v.p, (v.e.kind != EdgeKind::Line).then_some(head));
+    }
+    cr.set_line_width((if sel { EDGE_SEL_PX } else { EDGE_PX }) * px);
+    match dash_style(g[0].e.kind) {
+        1 => cr.set_dash(&[5.0 * px, 4.0 * px], 0.0),
+        2 => {
+            // A faint track, and dashes that move from the source to the target:
+            // a smaller dash offset moves the pattern forward on the path.
+            rgba(cr, color, alpha * 0.3);
+            cr.stroke_preserve()?;
+            let period = 2.0 * FLOW_DASH_PX * px;
+            cr.set_dash(&[FLOW_DASH_PX * px, FLOW_DASH_PX * px], (-time * FLOW_SPEED_PX * px).rem_euclid(period));
+        }
+        _ => {}
+    }
+    rgba(cr, color, alpha);
+    cr.stroke()?;
+    cr.set_dash(&[], 0.0);
+    for v in g.iter().filter(|v| v.e.kind != EdgeKind::Line) {
+        add_head(cr, &v.p, head);
+    }
+    cr.fill()
+}
+
 impl Default for Scene {
     fn default() -> Self {
         let pango = pangocairo::FontMap::new().create_context();
@@ -480,6 +714,11 @@ impl Default for Scene {
             zoom: 1.0,
             pixel_scale: 1.0,
             drawn: 0,
+            time: 0.0,
+            minimap: false,
+            minimap_map: None,
+            halos: Vec::new(),
+            frame: 0,
             pango,
         }
     }
@@ -488,7 +727,7 @@ impl Default for Scene {
 fn fonts(desc: &str) -> (pango::FontDescription, pango::FontDescription) {
     let font = pango::FontDescription::from_string(desc);
     let mut bold = font.clone();
-    bold.set_weight(pango::Weight::Bold);
+    bold.set_weight(pango::Weight::Semibold);
     (font, bold)
 }
 
@@ -522,7 +761,7 @@ impl Scene {
             .into_iter()
             .map(|node| {
                 let text = old.remove(&node.id).filter(|s| s.node.same_text(&node)).and_then(|s| s.text);
-                Slot { node, text }
+                Slot { node, text, alpha: 1.0 }
             })
             .collect();
         self.index = index;
@@ -541,7 +780,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None });
+                self.slots.push(Slot { node, text: None, alpha: 1.0 });
             }
         }
     }
@@ -571,6 +810,39 @@ impl Scene {
         self.slots.push(slot);
         self.reindex(i);
         true
+    }
+
+    /// Sets the opacity of the node, 0 to 1. Returns false when the ID is unknown.
+    pub fn set_node_opacity(&mut self, id: &str, alpha: f64) -> bool {
+        let Some(&i) = self.index.get(id) else { return false };
+        self.slots[i].alpha = alpha.clamp(0.0, 1.0);
+        true
+    }
+
+    /// Bounding box [X Y W H] of all nodes, or None when there is no node.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let mut it = self.nodes();
+        let n = it.next()?;
+        let b = it.fold([n.x, n.y, n.x + n.w, n.y + n.h], |b, n| {
+            [b[0].min(n.x), b[1].min(n.y), b[2].max(n.x + n.w), b[3].max(n.y + n.h)]
+        });
+        Some([b[0], b[1], b[2] - b[0], b[3] - b[1]])
+    }
+
+    /// Draws the minimap in each frame when ON.
+    pub fn set_minimap(&mut self, on: bool) {
+        self.minimap = on;
+        if !on {
+            self.minimap_map = None;
+        }
+    }
+
+    /// The world point that the minimap of the last frame shows at pixel PX, PY,
+    /// or None when the pixel is outside the minimap or there is no minimap.
+    pub fn minimap_hit(&self, px: f64, py: f64) -> Option<(f64, f64)> {
+        let m = self.minimap_map?;
+        let [x, y, w, h] = m.panel;
+        inside(px, py, x, y, w, h).then(|| ((px - m.ox) / m.k, (py - m.oy) / m.k))
     }
 
     /// Replaces all edges.
@@ -758,9 +1030,166 @@ impl Scene {
         Ok(())
     }
 
+    /// The shadow (GLOW false) or the glow (GLOW true) for the corner radius R in pixels.
+    fn halo(&mut self, r: f64, glow: bool) -> Result<&mut Halo, cairo::Error> {
+        let s = self.pixel_scale;
+        let t = &self.theme;
+        let key = match glow {
+            true => (r, s, t.selection, 1.0),
+            false => (r, s, 0x000000, if luminance(t.background) < 0.2 { 3.0 } else { 1.0 }),
+        };
+        if let Some(i) = self.halos.iter().position(|h| h.key == key) {
+            return Ok(&mut self.halos[i]);
+        }
+        let whole = |v: f64| (v * s).round();
+        let layers: Vec<_> = match glow {
+            true => GLOW.iter().map(|&(w, a)| (0.0, whole(w), a)).collect(),
+            false => SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
+        };
+        // ponytail: a small cache that drops all sprites when it is full; a zoom makes at most
+        // one sprite for each whole pixel of corner radius.
+        if self.halos.len() >= 16 {
+            self.halos.clear();
+        }
+        self.halos.push(Halo::new(key, &layers)?);
+        Ok(self.halos.last_mut().unwrap())
+    }
+
+    /// Background dots in world space, on pixel centers like the node boxes. One row of dots
+    /// goes into a small strip, then each row of dots is one copy of the strip. Between two
+    /// spacing steps, the dots of the finer step fade in, so that the grid never becomes noise.
+    fn grid(&self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        let (z, scale) = (view.zoom, self.pixel_scale);
+        let min = GRID_MIN_PX * scale;
+        let mut s = GRID;
+        while s * z < min {
+            s *= 2.0;
+        }
+        // Opacity of the dots that are not on the grid of twice the spacing.
+        let fine = if s > GRID { ((s * z - min) / min).clamp(0.0, 1.0) } else { 1.0 };
+        let r = DOT_PX * scale;
+        let half = r.ceil() as i32;
+        let strip_h = 2 * half + 1;
+        let c = self.theme.edge;
+        // Index of the first visible column and row, and their pixel positions.
+        let first = |v: f64| (v / s).ceil() as i64;
+        let pos = |k: i64, v: f64| ((k as f64 * s - v) * z).floor() + 0.5;
+        let even = |k: i64| k.rem_euclid(2) == 0;
+        let row = |coarse_row: bool| -> Result<ImageSurface, cairo::Error> {
+            // An opaque strip on the background color: its copy is a plain blit.
+            let strip = ImageSurface::create(Format::Rgb24, width as i32, strip_h)?;
+            let sc = Context::new(&strip)?;
+            rgb(&sc, self.theme.background);
+            sc.paint()?;
+            for (coarse, a) in [(true, 1.0), (false, fine)] {
+                if a < 0.02 {
+                    continue;
+                }
+                let mut k = first(view.x);
+                while pos(k, view.x) < width + r {
+                    if (coarse_row && even(k)) == coarse {
+                        sc.arc(pos(k, view.x), half as f64 + 0.5, r, 0.0, std::f64::consts::TAU);
+                        sc.close_path();
+                    }
+                    k += 1;
+                }
+                rgba(&sc, c, 0.45 * a);
+                sc.fill()?;
+            }
+            Ok(strip)
+        };
+        // When all dots have the same opacity, all rows are the same strip.
+        let coarse_row = row(true)?;
+        let fine_row = match fine {
+            f if f < 0.02 => None,
+            f if f >= 1.0 => Some(coarse_row.clone()),
+            _ => Some(row(false)?),
+        };
+        let mut k = first(view.y);
+        while pos(k, view.y) < height + r {
+            let src = if even(k) { Some(&coarse_row) } else { fine_row.as_ref() };
+            if let Some(src) = src {
+                let top = pos(k, view.y) - 0.5 - half as f64;
+                cr.set_source_surface(src, 0.0, top)?;
+                cr.rectangle(0.0, top, width, strip_h as f64);
+                cr.fill()?;
+            }
+            k += 1;
+        }
+        Ok(())
+    }
+
+    /// Minimap in the bottom right corner, in pixel coordinates (identity matrix).
+    fn draw_minimap(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        let s = self.pixel_scale;
+        let (w, h, m, pad) = ((MINIMAP_W * s).round(), (MINIMAP_H * s).round(), MINIMAP_MARGIN * s, MINIMAP_PAD * s);
+        let (x0, y0) = ((width - m - w).round(), (height - m - h).round());
+        let line = s.round().max(1.0);
+        let frame = self.frame;
+        self.halo((RADIUS * s).round(), false)?.draw(cr, [x0, y0, x0 + w, y0 + h], frame)?;
+        let t = &self.theme;
+        rounded(cr, x0 + line / 2.0, y0 + line / 2.0, w - line, h - line, RADIUS * s);
+        rgba(cr, t.fill, 0.92);
+        cr.fill_preserve()?;
+        rgb(cr, t.border);
+        cr.set_line_width(line);
+        cr.stroke()?;
+        self.minimap_map = None;
+        // The box of the nodes and of the view.
+        let z = view.zoom;
+        let Some([bx, by, bw, bh]) = self.bounds() else { return Ok(()) };
+        let (vx1, vy1) = (view.x + width / z, view.y + height / z);
+        let (bx1, by1) = ((bx + bw).max(vx1), (by + bh).max(vy1));
+        let (bx, by) = (bx.min(view.x), by.min(view.y));
+        let (bw, bh) = (bx1 - bx, by1 - by);
+        let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
+        let k = (iw / bw.max(1.0)).min(ih / bh.max(1.0));
+        let (ox, oy) = (x0 + pad + (iw - bw * k) / 2.0 - bx * k, y0 + pad + (ih - bh * k) / 2.0 - by * k);
+        cr.save()?;
+        rounded(cr, x0 + line, y0 + line, w - 2.0 * line, h - 2.0 * line, RADIUS * s - line);
+        cr.clip();
+        // One fill for each color and kind. A node without a color has the border color.
+        let mut boxes: Vec<(u32, u8, [f64; 4])> = self
+            .nodes()
+            .map(|n| {
+                let c = n.color.unwrap_or(t.border);
+                let r = [ox + n.x * k, oy + n.y * k, (n.w * k).max(1.0), (n.h * k).max(1.0)];
+                (c, n.kind as u8, r)
+            })
+            .collect();
+        boxes.sort_by_key(|b| (b.1, b.0));
+        for g in boxes.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            for (_, _, [x, y, w, h]) in g {
+                cr.rectangle(*x, *y, *w, *h);
+            }
+            let (c, kind) = (g[0].0, g[0].1);
+            // A frame is a light region, a text node is a faint box.
+            let a = match kind {
+                k if k == NodeKind::Frame as u8 => 0.18,
+                k if k == NodeKind::Text as u8 => 0.5,
+                _ => 1.0,
+            };
+            rgba(cr, if kind == NodeKind::Card as u8 && c != t.border { mix(c, t.title, 0.12) } else { c }, a);
+            cr.fill()?;
+        }
+        // The visible view.
+        let r = [ox + view.x * k, oy + view.y * k, width / z * k, height / z * k];
+        cr.rectangle(r[0], r[1], r[2], r[3]);
+        rgba(cr, t.selection, 0.08);
+        cr.fill_preserve()?;
+        rgb(cr, t.selection);
+        cr.set_line_width(1.5 * s);
+        cr.stroke()?;
+        cr.restore()?;
+        self.minimap_map = Some(MiniMap { panel: [x0, y0, w, h], ox, oy, k });
+        Ok(())
+    }
+
     fn draw(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         let z = view.zoom;
         self.zoom = z;
+        self.frame += 1;
+        let frame = self.frame;
         // World units per screen pixel, and per logical pixel.
         let dev = 1.0 / z;
         let scale = self.pixel_scale;
@@ -770,6 +1199,10 @@ impl Scene {
         let t = self.theme.clone();
         rgb(cr, t.background);
         cr.paint()?;
+        self.grid(cr, width, height, view)?;
+        // Edge ends are under a node or an arrow head, so they keep butt caps (round caps
+        // cost much more with many edges). Only the edge in creation has a round end.
+        cr.set_line_join(cairo::LineJoin::Round);
         cr.translate(-view.x * z, -view.y * z);
         cr.scale(z, z);
         let world = cr.matrix();
@@ -789,105 +1222,137 @@ impl Scene {
         let draw_text = font_px >= MIN_TEXT_PX;
         let draw_bars = !draw_text && font_px >= MIN_BAR_PX;
 
-        // Edges: one stroke and one fill for each group (selected, dashed).
+        // Edges: one stroke and one fill for each group (selected, dash style) of opaque
+        // edges, then one for each faded edge.
         let mut visible = Vec::new();
         for e in &self.edges {
-            let (Some(a), Some(b)) = (self.node(&e.from), self.node(&e.to)) else { continue };
-            let p = curve(a, b);
+            let (Some(&ia), Some(&ib)) = (self.index.get(&e.from), self.index.get(&e.to)) else { continue };
+            let (a, b) = (&self.slots[ia], &self.slots[ib]);
+            let alpha = a.alpha.min(b.alpha);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let p = curve(&a.node, &b.node);
             let xs = p.map(|q| q.0);
             let ys = p.map(|q| q.1);
             let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
             let max = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
             if !outside(min(xs), min(ys), max(xs), max(ys)) {
-                visible.push((p, e, self.selected_edges.contains(&e.id)));
+                let sel = self.selected_edges.contains(&e.id)
+                    || (!self.selected_nodes.is_empty()
+                        && (self.selected_nodes.contains(&e.from) || self.selected_nodes.contains(&e.to)));
+                visible.push(Visible { p, e, sel, alpha });
             }
         }
-        let head = HEAD_PX * px;
-        let head_of = |e: &Edge| (e.kind != EdgeKind::Line).then_some(head);
+        let color = |sel: bool| if sel { t.selection } else { t.edge };
         for sel in [false, true] {
-            for dashed in [false, true] {
-                let group = || visible.iter().filter(|(_, e, s)| *s == sel && (e.kind == EdgeKind::Dashed) == dashed);
-                if group().next().is_none() {
-                    continue;
+            for style in 0..3 {
+                let g: Vec<_> = visible
+                    .iter()
+                    .filter(|v| v.sel == sel && v.alpha >= 1.0 && dash_style(v.e.kind) == style)
+                    .collect();
+                if !g.is_empty() {
+                    edge_group(cr, &g, color(sel), 1.0, px, self.time)?;
                 }
-                for (p, e, _) in group() {
-                    add_curve(cr, p, head_of(e));
-                }
-                rgb(cr, if sel { t.selection } else { t.edge });
-                cr.set_line_width((if sel { 2.5 } else { 1.5 }) * px);
-                let dash: &[f64] = if dashed { &[5.0 * px, 4.0 * px] } else { &[] };
-                cr.set_dash(dash, 0.0);
-                cr.stroke()?;
-                for (p, _, _) in group().filter(|(_, e, _)| e.kind != EdgeKind::Line) {
-                    add_head(cr, p, head * (if sel { 1.15 } else { 1.0 }));
-                }
-                cr.fill()?;
             }
         }
-        cr.set_dash(&[], 0.0);
+        for v in visible.iter().filter(|v| v.alpha < 1.0) {
+            edge_group(cr, &[v], color(v.sel), v.alpha, px, self.time)?;
+        }
         if draw_text {
-            for (p, e, sel) in visible.iter().filter(|(_, e, _)| !e.label.is_empty()) {
-                let l = self.labels.entry(e.label.clone()).or_insert_with(|| {
+            for v in visible.iter().filter(|v| !v.e.label.is_empty()) {
+                let l = self.labels.entry(v.e.label.clone()).or_insert_with(|| {
                     let l = new_layout(&self.pango, &self.font, LABEL_W);
                     l.set_ellipsize(pango::EllipsizeMode::End);
                     l.set_single_paragraph_mode(true);
-                    l.set_text(&e.label);
+                    l.set_text(&v.e.label);
                     l
                 });
                 let (lw, lh) = (units(l.size().0), units(l.size().1));
-                let (mx, my) = bezier(p, 0.5);
-                rgb(cr, t.background);
-                rounded(cr, mx - lw / 2.0 - 4.0, my - lh / 2.0 - 1.0, lw + 8.0, lh + 2.0, 4.0);
-                cr.fill()?;
-                rgb(cr, if *sel { t.selection } else { t.text });
+                let (mx, my) = bezier(&v.p, 0.5);
+                rounded(cr, mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, lw + 12.0, lh + 4.0, (lh + 4.0) / 2.0);
+                rgba(cr, t.background, v.alpha);
+                cr.fill_preserve()?;
+                rgba(cr, if v.sel { t.selection } else { t.border }, v.alpha);
+                cr.set_line_width(px);
+                cr.stroke()?;
+                rgba(cr, if v.sel { t.selection } else { t.text }, v.alpha);
                 text_at(mx - lw / 2.0, my - lh / 2.0);
                 pangocairo::functions::show_layout(cr, l);
                 cr.set_matrix(world);
             }
         }
 
+        // Text colors by fill color: few colors, many cards.
+        let mut colors: HashMap<u32, (u32, u32)> = HashMap::new();
         self.drawn = 0;
         for i in 0..self.slots.len() {
+            let alpha = self.slots[i].alpha;
             let nd = &self.slots[i].node;
-            let (x, y, w, h, kind) = (nd.x, nd.y, nd.w, nd.h, nd.kind);
+            let (x, y, w, h, kind, color) = (nd.x, nd.y, nd.w, nd.h, nd.kind, nd.color);
             // A frame title is above the frame.
             let top = if kind == NodeKind::Frame { y - 4.0 * PAD } else { y };
-            if outside(x, top, x + w, y + h) {
+            if alpha <= 0.0 || outside(x, top, x + w, y + h) {
                 continue;
             }
             self.drawn += 1;
             let selected = self.selected_nodes.contains(&nd.id);
-            let fill = nd.color.unwrap_or(t.fill);
-            let border = if selected { t.selection } else { t.border };
+            let fill = color.unwrap_or(t.fill);
+            let (title_c, text_c) = match kind {
+                NodeKind::Card => *colors.entry(fill).or_insert_with(|| text_colors(&t, fill)),
+                _ => (t.title, t.text),
+            };
+            // A colored card has a border of its own hue, a bit darker or lighter than its fill.
+            let border = match (selected, color) {
+                (true, _) => t.selection,
+                (false, Some(c)) if kind == NodeKind::Card => mix(c, title_c, 0.18),
+                _ => t.border,
+            };
             let bw = whole(if selected { 2.0 } else { 1.0 });
             let (x0, y0) = (snap_x(x), snap_y(y));
             let (x1, y1) = (snap_x(x + w).max(x0 + dev), snap_y(y + h).max(y0 + dev));
             // Corner radius in whole screen pixels. Under 2 pixels or the border width, the corners are square.
             let r = (RADIUS * z).min((x1 - x0).min(y1 - y0) * z / 2.0).floor() * dev;
             let r = if r < 2.0 * dev || r < bw { 0.0 } else { r };
-            if kind == NodeKind::Card {
-                if r >= 4.0 * px {
-                    // Small soft shadow: one logical pixel row below the card.
-                    rgba(cr, 0x000000, 0.07);
-                    cr.rectangle(x0 + r, y1, x1 - x0 - 2.0 * r, whole(1.0));
-                    cr.fill()?;
+            // A faded node draws into a group of its size (with its shadow and handles), then
+            // paints it with its opacity. An opaque node needs no group.
+            let faded = alpha < 1.0;
+            if faded {
+                let m = (GLOW_PX + HANDLE_PX + 4.0) * px;
+                cr.save()?;
+                cr.rectangle(x - m, top - m, w + 2.0 * m, y + h - top + 2.0 * m);
+                cr.clip();
+                cr.push_group();
+            }
+            // The shadow and the glow draw in pixels. Skip the shadow of a card that is small on screen.
+            let shadow = kind == NodeKind::Card && r >= 4.0 * px;
+            if selected || shadow {
+                let to_px = |v: f64, o: f64| ((v - o) * z).round();
+                let b = [to_px(x0, view.x), to_px(y0, view.y), to_px(x1, view.x), to_px(y1, view.y)];
+                cr.identity_matrix();
+                if selected {
+                    self.halo((r * z).round(), true)?.draw(cr, b, frame)?;
                 }
+                if shadow {
+                    self.halo((r * z).round(), false)?.draw(cr, b, frame)?;
+                }
+                cr.set_matrix(world);
+            }
+            if kind == NodeKind::Card {
                 card(cr, [x0, y0, x1, y1], r, bw, fill, border)?;
             } else if kind == NodeKind::Frame || selected {
                 // The border is on pixel centers.
                 rounded(cr, x0 + bw / 2.0, y0 + bw / 2.0, x1 - x0 - bw, y1 - y0 - bw, (r - bw / 2.0).max(0.0));
                 if kind == NodeKind::Frame {
-                    rgba(cr, nd.color.unwrap_or(t.border), FRAME_ALPHA);
+                    rgba(cr, color.unwrap_or(t.border), FRAME_ALPHA);
                     cr.fill_preserve()?;
                 }
-                rgb(cr, border);
+                rgb(cr, if kind == NodeKind::Frame && !selected { mix(t.border, t.background, 0.2) } else { border });
                 cr.set_line_width(bw);
                 cr.stroke()?;
             }
 
             if draw_text || draw_bars {
-                let (title_c, text_c) =
-                    if kind == NodeKind::Card { text_colors(&t, fill) } else { (t.title, t.text) };
                 let text = self.text(i);
                 if draw_bars {
                     for b in &text.bars {
@@ -901,7 +1366,7 @@ impl Scene {
                     cr.fill()?;
                 } else if kind == NodeKind::Frame {
                     if text.title_h > 0.0 {
-                        rgb(cr, if selected { t.selection } else { t.title });
+                        rgb(cr, if selected { t.selection } else { t.text });
                         text_at(x, y - text.title_h - GAP);
                         pangocairo::functions::show_layout(cr, &text.title);
                         cr.set_matrix(world);
@@ -948,6 +1413,11 @@ impl Scene {
                 cr.rectangle(hx + b, hy + b, side - 2.0 * b, side - 2.0 * b);
                 cr.fill()?;
             }
+            if faded {
+                cr.pop_group_to_source()?;
+                cr.paint_with_alpha(alpha)?;
+                cr.restore()?;
+            }
         }
 
         if let Some([x, y, w, h]) = self.overlay_rect {
@@ -960,12 +1430,21 @@ impl Scene {
         }
         if let Some(line) = self.overlay_line {
             let p = overlay_curve(line);
+            let head = HEAD_PX * px;
             rgb(cr, t.selection);
             add_curve(cr, &p, Some(head));
-            cr.set_line_width(1.5 * px);
+            cr.set_line_width(EDGE_PX * px);
+            cr.set_line_cap(cairo::LineCap::Round);
             cr.stroke()?;
             add_head(cr, &p, head);
             cr.fill()?;
+        }
+        cr.identity_matrix();
+        if self.minimap {
+            self.draw_minimap(cr, width, height, view)?;
+        }
+        for h in &mut self.halos {
+            h.sized.retain(|_, (_, used)| *used == frame);
         }
         Ok(())
     }
@@ -1006,8 +1485,10 @@ mod tests {
         assert_eq!(px[5 * 200 + 5], 0xfff6f7f9);
         assert_eq!(scene.drawn, 1);
         // Small on screen: the node is a box on pixel edges, with its border and fill.
+        // A colored card has a border of its own hue.
         let px = render(&mut scene, 200, 200, View { x: 0.0, y: 0.0, zoom: 0.2 });
-        assert_eq!(px[4 * 200 + 4], 0xffc5cbd6);
+        let border = mix(0xaabbcc, text_colors(&Theme::default(), 0xaabbcc).0, 0.18);
+        assert_eq!(px[4 * 200 + 4], 0xff000000 | border);
         assert_eq!(px[10 * 200 + 10], 0xffaabbcc);
         assert_eq!(px[3 * 200 + 3], 0xfff6f7f9);
     }
@@ -1282,5 +1763,102 @@ mod tests {
         s.set_theme(Theme { font: "Sans 20".into(), ..Theme::default() });
         assert!(s.slots[0].text.is_none());
         assert!(s.text_height("a").unwrap() > small * 1.5);
+    }
+
+    #[test]
+    fn flow_dashes_follow_the_clock() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.put_node(node("b", 300.0, 0.0));
+        s.put_edge(Edge { kind: EdgeKind::Flow, ..edge("e", "a", "b") });
+        let view = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let first = render(&mut s, 400, 60, view);
+        assert_eq!(render(&mut s, 400, 60, view), first, "no clock change: the same frame");
+        s.time = 0.1;
+        assert_ne!(render(&mut s, 400, 60, view), first, "the dashes move");
+        // An arrow does not change with the clock.
+        s.put_edge(edge("e", "a", "b"));
+        let arrow = render(&mut s, 400, 60, view);
+        s.time = 0.0;
+        assert_eq!(render(&mut s, 400, 60, view), arrow);
+        assert_eq!(EdgeKind::parse("flow"), EdgeKind::Flow);
+    }
+
+    #[test]
+    fn minimap_draws_and_maps_pixels() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.put_node(node("b", 600.0, 400.0));
+        let view = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let off = render(&mut s, 400, 300, view);
+        assert_eq!(s.minimap_hit(300.0, 220.0), None);
+        s.set_minimap(true);
+        let on = render(&mut s, 400, 300, view);
+        // The panel is 200 x 140 with a margin of 12: from (188, 148) to (388, 288).
+        assert_ne!(on[220 * 400 + 300], off[220 * 400 + 300]);
+        assert_eq!(on[100 * 400 + 100], off[100 * 400 + 100], "the scene does not change");
+        assert_eq!(s.minimap_hit(150.0, 220.0), None);
+        // The box of the nodes and the view is (0, 0) to (700, 450): the center of the panel shows its center.
+        let (x, y) = s.minimap_hit(288.0, 218.0).unwrap();
+        assert!((x - 350.0).abs() < 1e-9 && (y - 225.0).abs() < 1e-9, "{x} {y}");
+        let (x, y) = s.minimap_hit(288.0 + 10.0, 218.0).unwrap();
+        assert!((x - 350.0 - 10.0 / s.minimap_map.unwrap().k).abs() < 1e-9 && (y - 225.0).abs() < 1e-9);
+        s.set_minimap(false);
+        assert_eq!(s.minimap_hit(288.0, 218.0), None);
+        assert_eq!(render(&mut s, 400, 300, view), off);
+    }
+
+    #[test]
+    fn node_opacity() {
+        let mut s = Scene::default();
+        let n = Node { w: 160.0, h: 160.0, color: Some(0x0000ff), ..node("a", 20.0, 20.0) };
+        s.set_nodes(vec![n.clone()]).unwrap();
+        let view = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        assert_eq!(render(&mut s, 200, 200, view)[150 * 200 + 100], 0xff0000ff);
+        assert!(s.set_node_opacity("a", 0.4));
+        assert!(!s.set_node_opacity("zz", 0.4));
+        // 40 % of the fill on the background 0xf6f7f9.
+        let p = render(&mut s, 200, 200, view)[150 * 200 + 100];
+        assert_eq!(p, 0xff000000 | mix(0xf6f7f9, 0x0000ff, 0.4), "{p:x}");
+        // put_node keeps the opacity, set_nodes resets it.
+        s.put_node(Node { title: "new".into(), ..n.clone() });
+        assert_eq!(render(&mut s, 200, 200, view)[150 * 200 + 100], p);
+        s.set_nodes(vec![n]).unwrap();
+        assert_eq!(render(&mut s, 200, 200, view)[150 * 200 + 100], 0xff0000ff);
+        s.set_node_opacity("a", 0.0);
+        render(&mut s, 200, 200, view);
+        assert_eq!(s.drawn, 0);
+    }
+
+    #[test]
+    fn bounds_of_all_nodes() {
+        let mut s = Scene::default();
+        assert_eq!(s.bounds(), None);
+        s.put_node(node("a", -10.0, 5.0));
+        assert_eq!(s.bounds(), Some([-10.0, 5.0, 100.0, 50.0]));
+        s.put_node(node("b", 200.0, -20.0));
+        assert_eq!(s.bounds(), Some([-10.0, -20.0, 310.0, 75.0]));
+    }
+
+    #[test]
+    fn halo_cache_follows_box_sizes() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.set_selection(["a".to_string()].into(), HashSet::new());
+        let view = View { x: -20.0, y: -20.0, zoom: 1.0 };
+        let first = render(&mut s, 200, 100, view);
+        // One shadow and one glow image for the 100 x 50 box, the same frame from the cache.
+        assert_eq!(s.halos.iter().map(|h| h.sized.len()).sum::<usize>(), 2);
+        assert_eq!(render(&mut s, 200, 100, view), first);
+        // The shadow shows below the card: darker than the background.
+        assert!(first[(20 + 50 + 2) * 200 + 70] & 0xff < 0xf9, "{:x}", first[72 * 200 + 70]);
+        // A new size drops the old images. A box that is too large has no cached image.
+        render(&mut s, 200, 100, View { zoom: 1.1, ..view });
+        assert_eq!(s.halos.iter().map(|h| h.sized.len()).sum::<usize>(), 2);
+        let big = render(&mut s, 200, 800, View { x: -1.0, y: -1.0, zoom: 40.0 });
+        assert_eq!(s.halos.iter().map(|h| h.sized.len()).sum::<usize>(), 0);
+        // Its glow still draws: left of the card at x = 40 pixels, below the round corner.
+        assert_ne!(big[500 * 200 + 37], 0xfff6f7f9);
+        assert_eq!(big[500 * 200 + 20], 0xfff6f7f9);
     }
 }

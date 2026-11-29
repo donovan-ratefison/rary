@@ -267,3 +267,48 @@ fn text_index_at(board: i64, id: String, x: Value<'_>, y: Value<'_>) -> Result<O
     let (x, y) = (num(x)?, num(y)?);
     with_board(board, |s| s.text_index_at(&id, x, y).ok_or_else(|| unknown("node", &id)))
 }
+
+/// Set the board clock to SECONDS. It sets the phase of the dashes of `flow` edges.
+#[defun]
+fn set_time(board: i64, seconds: Value<'_>) -> Result<()> {
+    let t = num(seconds)?;
+    if !t.is_finite() {
+        return Err(Error::msg(format!("Bad time {t}")));
+    }
+    with_board(board, |s| {
+        s.time = t;
+        Ok(())
+    })
+}
+
+/// Draw the minimap in each frame when FLAG is non-nil.
+#[defun]
+fn set_minimap(board: i64, flag: Value<'_>) -> Result<()> {
+    let on = flag.is_not_nil();
+    with_board(board, |s| Ok(s.set_minimap(on)))
+}
+
+/// Return the world point [X Y] that the minimap of the last frame shows at pixel PX, PY, or nil.
+#[defun]
+fn minimap_hit<'e>(env: &'e Env, board: i64, px: Value<'e>, py: Value<'e>) -> Result<Option<Value<'e>>> {
+    let (px, py) = (num(px)?, num(py)?);
+    let found = with_board(board, |s| Ok(s.minimap_hit(px, py)))?;
+    found.map(|(x, y)| env.vector((x, y))).transpose()
+}
+
+/// Set the opacity of node ID to ALPHA, 0.0 to 1.0.
+#[defun]
+fn set_node_opacity(board: i64, id: String, alpha: Value<'_>) -> Result<()> {
+    let a = num(alpha)?;
+    if !(0.0..=1.0).contains(&a) {
+        return Err(Error::msg(format!("Bad opacity {a}")));
+    }
+    with_board(board, |s| if s.set_node_opacity(&id, a) { Ok(()) } else { Err(unknown("node", &id)) })
+}
+
+/// Return the bounding box [X Y W H] of all nodes, or nil for an empty board.
+#[defun]
+fn bounds<'e>(env: &'e Env, board: i64) -> Result<Option<Value<'e>>> {
+    let b = with_board(board, |s| Ok(s.bounds()))?;
+    b.map(|[x, y, w, h]| env.vector((x, y, w, h))).transpose()
+}

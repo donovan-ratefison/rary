@@ -1,11 +1,12 @@
 //! Gallery of the look: `cargo run --release --example gallery`.
-//! Writes out/gallery.png (light theme), out/gallery-dark.png and out/gallery-small.png
-//! (zoom 0.35: placeholder bars instead of text).
+//! Writes out/gallery.png (light theme), out/gallery-dark.png, out/gallery-flow.png (light
+//! theme, the flow dashes at a later clock value) and out/gallery-small.png (zoom 0.35:
+//! placeholder bars instead of text). All have the minimap on.
 
 use rary_core::render::{Edge, EdgeKind, Node, NodeKind, Scene, Theme, View};
 
-const W: i32 = 1400;
-const H: i32 = 900;
+const W: i32 = 1600;
+const H: i32 = 960;
 
 const MARKUP: &str = "<b>bold</b> <i>italic</i> <u>underline</u> <s>strike</s> <tt>mono</tt>
 <span size=\"larger\">larger</span> <span foreground=\"#dc2626\">red</span> <span background=\"#fef08a\">marked</span>
@@ -46,6 +47,7 @@ fn scene() -> Scene {
         node("b", 1000.0, 560.0, 160.0, 70.0, "B", "Right of A"),
         node("c", 700.0, 760.0, 160.0, 70.0, "C", "Below A"),
         node("d", 1160.0, 760.0, 160.0, 70.0, "D", "Diagonal"),
+        Node { color: Some(0xfef3c7), ..node("fade", 1000.0, 660.0, 140.0, 60.0, "Fading in", "Opacity 0.4") },
     ];
     s.set_nodes(nodes).expect("unique IDs");
     s.set_edges(vec![
@@ -56,7 +58,11 @@ fn scene() -> Scene {
         edge("ps", "plain", "blue", "", EdgeKind::Arrow),
         edge("nv", "navy", "plain", "up", EdgeKind::Arrow),
         edge("sm", "sel", "markup", "to markup", EdgeKind::Dashed),
+        edge("wc", "wide", "clip", "", EdgeKind::Flow),
+        edge("cb", "c", "fade", "flow", EdgeKind::Flow),
     ]);
+    s.set_node_opacity("fade", 0.4);
+    s.set_minimap(true);
     s.set_selection(["sel".to_string()].into(), ["bd".to_string()].into());
     s.overlay_rect = Some([1180.0, 420.0, 140.0, 70.0]);
     s.overlay_line = Some([570.0, 345.0, 640.0, 470.0]);
@@ -78,6 +84,9 @@ fn main() {
     let mut s = scene();
     let view = View { x: 0.0, y: 0.0, zoom: 1.0 };
     write(&mut s, view, "out/gallery.png");
+    s.time = 0.15;
+    write(&mut s, view, "out/gallery-flow.png");
+    s.time = 0.0;
     write(&mut s, View { zoom: 0.35, ..view }, "out/gallery-small.png");
     s.set_theme(Theme {
         background: 0x09090b,
