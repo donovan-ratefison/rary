@@ -49,6 +49,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The title and the body of a card move together when the view moves by a part of a pixel: the body origin is a whole number of pixels below the title origin. Before, with some fonts (DejaVu Sans), the body jumped one pixel apart from the title.
 - A press on the label of an image node takes the node: the label below the node is part of its hit area.
 
 - The animation clock waits at least 2 ms before its next frame. A frame longer than 1/60 s made a timer that was due at once: Emacs did not paint or read keys until the animation ended (a frozen screen of about 1 s at the start of a long animation).

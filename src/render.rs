@@ -3091,8 +3091,9 @@ impl Scene {
                         rgb(cr, title_c);
                         pangocairo::functions::show_layout(cr, &text.title);
                     }
-                    // The body has its own whole pixel origin.
-                    let (ox, oy) = (((x + PAD - view.x) * z).round(), ((y + PAD - view.y) * z + (text.body_top - PAD) * zt).round());
+                    // The body has its own whole pixel origin, a whole number of pixels below
+                    // the origin of the title: the two move together when the view moves.
+                    let (ox, oy) = (((x + PAD - view.x) * z).round(), ((y + PAD - view.y) * z).round() + ((text.body_top - PAD) * zt).round());
                     text_origin(cr, zt, ox, oy);
                     rgb(cr, text_c);
                     pangocairo::functions::show_layout(cr, &text.body);
