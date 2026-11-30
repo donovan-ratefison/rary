@@ -318,6 +318,33 @@
     (should (null rary--undo))
     (should (null rary--redo))))
 
+(ert-deftest rary-test-public-undo-calls ()
+  (rary-test--with-board
+    (should-not (rary-last-undo-step))
+    (rary-add-node :id "a" :title "A")
+    (rary-update-node "a" :title "B")
+    ;; The last step stays the same object until the next change.
+    (let ((step (rary-last-undo-step)))
+      (should step)
+      (should (eq (rary-last-undo-step) step))
+      ;; An entry of the client is one step; undo applies it.
+      (let (log)
+        (rary-record-undo (list (lambda (x) (push x log)) 1))
+        (should-not (eq (rary-last-undo-step) step))
+        (rary-undo)
+        (should (equal log '(1))))
+      (should (eq (rary-last-undo-step) step))
+      ;; In a group, the entry joins the step of the group.
+      (rary-undo-group
+        (rary-update-node "a" :title "C")
+        (rary-record-undo (list #'ignore)))
+      (should (= (length (rary-last-undo-step)) 2))
+      ;; With `rary-inhibit-undo', nothing is recorded.
+      (let ((last (rary-last-undo-step))
+            (rary-inhibit-undo t))
+        (rary-record-undo (list #'ignore))
+        (should (eq (rary-last-undo-step) last))))))
+
 (ert-deftest rary-test-delete-selection ()
   (rary-test--with-board
     (rary-add-node :id "a")

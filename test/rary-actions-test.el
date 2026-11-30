@@ -195,6 +195,15 @@ module functions of the bar go to `rary-actions-test--sent'."
         (run-hook-with-args 'rary-action-bar-functions "a" 'edit))
       (should (equal opened "a"))
       (should-not rary-actions--node))
+    ;; `rary-actions-edit' is the same Edit for a client.
+    (rary-add-node :id "b")
+    (rary-actions-show "a")
+    (let (opened)
+      (let ((rary-node-activate-functions (list (lambda (id) (setq opened id)))))
+        (rary-actions-edit "b"))
+      (should (equal opened "b"))
+      (should (equal (rary-selected-nodes) '("b")))
+      (should-not rary-actions--node))
     ;; Color shows the Color menu of the node at the pointer.
     (rary-actions-show "a")
     (let (shown)

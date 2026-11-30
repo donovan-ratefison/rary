@@ -633,16 +633,21 @@ the directory of this board or below it."
   "Return the true names of the image files that the nodes of the board use.
 The images of image nodes and the image links of the Org and Markdown
 texts count."
-  (let (out)
-    (dolist (n (rary-nodes))
-      (when-let* ((img (rary-node-image n)))
-        (push (file-truename (expand-file-name img)) out))
-      (when (memq (rary-node-format n) '(org markdown))
-        (rary-image--relink (or (rary-node-text n) "") (rary-node-format n)
-                            (if (fboundp 'rary-text--base-dir) (rary-text--base-dir n) default-directory)
-                            default-directory
-                            (lambda (f) (push (file-truename f) out) nil))))
-    out))
+  (mapcan (lambda (n) (mapcar #'file-truename (rary-image-files n))) (rary-nodes)))
+
+(defun rary-image-files (node)
+  "Return the absolute names of the image files of NODE, in order.
+For an image node, it is its image.  For an Org or Markdown text, it
+is the files of its local image links, in text order, also the files
+that do not exist.  Remote links do not count.  A relative name is
+relative to the source file of NODE, else to `default-directory'."
+  (let ((files (and (rary-node-image node) (list (expand-file-name (rary-node-image node))))))
+    (when (memq (rary-node-format node) '(org markdown))
+      (rary-image--relink (or (rary-node-text node) "") (rary-node-format node)
+                          (if (fboundp 'rary-text--base-dir) (rary-text--base-dir node) default-directory)
+                          default-directory
+                          (lambda (f) (push f files) nil)))
+    (nreverse files)))
 
 (defun rary-image-unused-assets ()
   "Return the files of the assets directory of the board that no node uses.

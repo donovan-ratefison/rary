@@ -1058,6 +1058,19 @@ change is one step.  In bulk mode, empty the stacks."
     (when (zerop rary--depth)
       (rary--end-step)))))
 
+(defun rary-record-undo (entry)
+  "Record ENTRY, a list (FUNCTION . ARGS), as the undo of the last change.
+Undo calls `apply' on ENTRY; redo records the entries that this call
+records.  In `rary-undo-group', ENTRY joins the open step, else it is
+one step.  With `rary-inhibit-undo' non-nil, do nothing."
+  (rary--record entry))
+
+(defun rary-last-undo-step ()
+  "Return the last undo step of the board, or nil when there is none.
+The step is an opaque object: compare it with `eq', for example to
+know if a step is still the last one before a call of `rary-undo'."
+  (car rary--undo))
+
 (defun rary--end-step ()
   "Close the open step: push it on the undo stack and clear the redo stack.
 During undo and redo, keep the step in `rary--step' for `rary--replay'."
@@ -1203,10 +1216,11 @@ In the appearance `auto', the vector of `rary-theme-function'.  In
     (aset v 7 (aref base 7))
     v))
 
-(defun rary--dark-p (&optional palette)
-  "Return non-nil when the board has a dark look.
-The look is dark when the background of PALETTE (default: the palette
-of `rary--look-palette') has a relative luminance under 0.2, as in the
+(defun rary-dark-p (&optional palette)
+  "Return non-nil when the current board has a dark look.
+The look comes from the appearance of the board and the theme.  It is
+dark when the background of PALETTE (a theme vector, default: the
+palette of the board) has a relative luminance under 0.2, as in the
 module.  The color of `rary-set-background' does not change the look."
   (< (rary--luminance (aref (or palette (rary--look-palette)) 0)) 0.2))
 
@@ -1225,7 +1239,7 @@ It is the palette of `rary--look-palette', with the background color
 of `rary-set-background' when the board has one."
   (let ((v (rary--look-palette)))
     (when rary--background-color
-      (aset v 0 (rary--background-tone rary--background-color (rary--dark-p v))))
+      (aset v 0 (rary--background-tone rary--background-color (rary-dark-p v))))
     v))
 
 (defun rary-appearance ()
@@ -1260,7 +1274,7 @@ From `auto', go to the appearance that is not the look of the Emacs
 theme.  `rary-set-appearance' goes back to `auto'."
   (interactive)
   (rary--check)
-  (rary-set-appearance (if (rary--dark-p) 'light 'dark)))
+  (rary-set-appearance (if (rary-dark-p) 'light 'dark)))
 
 (defun rary-background ()
   "Return the background of the board as a plist (:color COLOR :pattern PATTERN).
@@ -1920,7 +1934,7 @@ Return nil when an icon file cannot be read, else t."
 The list has the appearance button when `rary-appearance-button' is
 non-nil.  The button shows the appearance that a click gives."
   (when rary-appearance-button
-    (let* ((dark (rary--dark-p))
+    (let* ((dark (rary-dark-p))
            (key (where-is-internal #'rary-toggle-appearance nil t))
            (tip (if dark "Light appearance" "Dark appearance")))
       (list (list :key rary--appearance-key
@@ -3956,7 +3970,7 @@ SETTER is the function that sets a color, default `rary-set-color'."
         (current rary--background-color))
     (pcase-dolist (`(,name ,light ,dark) rary-background-colors)
       (rary--item colors (intern name) name
-                  (lambda () (interactive) (rary-set-background :color (if (rary--dark-p) dark light)))
+                  (lambda () (interactive) (rary-set-background :color (if (rary-dark-p) dark light)))
                   t `(:button (:radio . ,(and (memql current (list light dark)) t)))))
     (rary--item colors 'default "Default" (lambda () (interactive) (rary-set-background :color nil))
                 t `(:button (:radio . ,(null current))))

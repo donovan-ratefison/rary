@@ -127,6 +127,32 @@
         (should (equal (rary-inline-test--images (rary-text-format (rary-node "ref")))
                        `(((src . ,(expand-file-name "notes/pic.png" dir))))))))))
 
+(ert-deftest rary-inline-test-image-files ()
+  (rary-inline-test--with-dir
+    (rary-inline-test--with-board
+      (setq default-directory dir)
+      (let ((src (expand-file-name "notes/a.org" dir)))
+        (make-directory (file-name-directory src))
+        (write-region "[[./pic.png]]" nil src nil 'silent)
+        (rary-add-node :id "org" :format 'org
+                       :text "[[./b.png]] [[https://x.org/r.png]] [[file:sub/a.svg]] [[./notes.org]]")
+        (rary-add-node :id "md" :format 'markdown :text "![x](b.png) and ![y](/abs/c.png)")
+        (rary-add-node :id "plain" :text "[[./b.png]]")
+        (rary-text-add-ref-node "file" src :id "ref")
+        ;; Local image links in text order, missing files too; no remote
+        ;; link and no link to a file that is not an image.
+        (should (equal (rary-image-files (rary-node "org"))
+                       (list (expand-file-name "b.png" dir) (expand-file-name "sub/a.svg" dir))))
+        (should (equal (rary-image-files (rary-node "md")) (list (expand-file-name "b.png" dir) "/abs/c.png")))
+        (should-not (rary-image-files (rary-node "plain")))
+        ;; A node with a source: relative to the source file.
+        (should (equal (rary-image-files (rary-node "ref")) (list (expand-file-name "notes/pic.png" dir))))
+        ;; An image node: its image.
+        (let ((png (expand-file-name "i.png" dir)))
+          (write-region rary-inline-test--png nil png nil 'silent)
+          (rary-add-node :id "img" :kind 'image :image png)
+          (should (equal (rary-image-files (rary-node "img")) (list png))))))))
+
 (ert-deftest rary-inline-test-fit-height ()
   (rary-inline-test--with-dir
     (rary-inline-test--with-board

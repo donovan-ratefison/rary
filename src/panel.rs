@@ -18,6 +18,8 @@ pub struct Row {
     /// A second line in the dim color. Empty: none.
     pub detail: String,
     pub icon: Option<Rc<Image>>,
+    /// A dot of this color #xRRGGBB in the place of the icon, when there is no icon.
+    pub color: Option<u32>,
     /// A short pill at the right. Empty: none.
     pub badge: String,
     pub disabled: bool,
@@ -219,6 +221,9 @@ const ROW_PAD: f64 = 10.0;
 const ROW_RADIUS: f64 = 8.0;
 const RADIO: f64 = 16.0;
 const ROW_ICON: f64 = 16.0;
+/// The diameter of the color dot of a row, and the contrast of its rim with the panel fill.
+const DOT: f64 = 12.0;
+const DOT_CONTRAST: f64 = 3.0;
 const BADGE_H: f64 = 20.0;
 /// Most rows that a choice list shows: then it scrolls.
 pub const MAX_ROWS: usize = 12;
@@ -483,6 +488,8 @@ impl Scene {
                         let rh = if rows.iter().any(|r| !r.detail.is_empty()) { ROW_DETAIL_H } else { ROW_H };
                         let vis = rows.len().min(MAX_ROWS);
                         let first = (*scroll).min(rows.len() - vis);
+                        // When a row has an icon or a dot, all titles start after its place.
+                        let lead = rows.iter().any(|r| r.icon.is_some() || r.color.is_some());
                         let top = y;
                         for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
                             let b = [PAD, y, cw, rh];
@@ -510,6 +517,14 @@ impl Scene {
                             let mut x = PAD + ROW_PAD + if *radio { RADIO + 10.0 } else { 0.0 };
                             if let Some(icon) = &r.icon {
                                 ops.push(Op::Icon([x, (cy - ROW_ICON / 2.0).round(), ROW_ICON, ROW_ICON], icon.clone(), if r.disabled { dim_ink } else { t.text }));
+                            } else if let Some(c) = r.color {
+                                // A thin rim keeps a dot of the fill color in view.
+                                let c = if r.disabled { mix(t.fill, c, 0.5) } else { c };
+                                let (dx, dy) = (x + ROW_ICON / 2.0, cy.round());
+                                ops.push(Op::Disc(dx, dy, DOT / 2.0, readable(c, t, DOT_CONTRAST)));
+                                ops.push(Op::Disc(dx, dy, DOT / 2.0 - 1.0, c));
+                            }
+                            if lead {
                                 x += ROW_ICON + 8.0;
                             }
                             let mut right = PAD + cw - ROW_PAD;
@@ -1324,16 +1339,21 @@ fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<
     Ok(())
 }
 
-/// The danger color of the theme T: a red mixed toward the title color until it has a
-/// contrast of 4.5 with the panel fill (darker on a light fill, lighter on a dark fill).
+/// The danger color of the theme T: a red with a contrast of 4.5 with the panel fill.
 fn danger(t: &Theme) -> u32 {
-    let mut c = DANGER;
+    readable(DANGER, t, 4.5)
+}
+
+/// C mixed toward the title color of the theme T until it has a contrast of MIN with the
+/// panel fill (darker on a light fill, lighter on a dark fill).
+fn readable(c: u32, t: &Theme, min: f64) -> u32 {
+    let mut out = c;
     let mut k = 0.0;
-    while contrast(c, t.fill) < 4.5 && k < 1.0 {
+    while contrast(out, t.fill) < min && k < 1.0 {
         k += 0.1;
-        c = mix(DANGER, t.title, k);
+        out = mix(c, t.title, k);
     }
-    c
+    out
 }
 
 /// The text color on a fill C: white when it has a contrast of 3 or more, else near black.
@@ -1352,7 +1372,7 @@ mod tests {
     }
 
     fn row(title: &str, detail: &str, badge: &str) -> Row {
-        Row { title: title.into(), detail: detail.into(), icon: None, badge: badge.into(), disabled: false }
+        Row { title: title.into(), detail: detail.into(), icon: None, color: None, badge: badge.into(), disabled: false }
     }
 
     fn chips(labels: &[&str], selected: usize) -> Item {
@@ -1703,6 +1723,42 @@ mod tests {
             let area: i32 = boxes.iter().map(|b| b[2] * b[3]).sum();
             // The box of the panel and its shadow, on the grid of the dirty boxes.
             assert!(area <= (300 + 2 * 48 + 8) * 1000, "step {k}: {boxes:?}");
+        }
+    }
+
+    #[test]
+    fn row_color_draws_a_dot_with_a_rim_that_shows() {
+        let dark = Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() };
+        for theme in [Theme::default(), dark] {
+            let mut s = Scene::default();
+            s.set_theme(theme.clone());
+            let colors = [Some(0xffffff), Some(0x111111), Some(0x2563eb), None];
+            let mut p = send_panel(None);
+            p.sections.truncate(1);
+            p.focus = None;
+            p.sections[0].items[0] = Item::Choice {
+                rows: colors.iter().map(|&c| Row { color: c, ..row("tag", "", "") }).collect(),
+                selected: None,
+                scroll: 0,
+                radio: false,
+            };
+            s.chrome.set_panel(Some(p));
+            let px = render(&mut s, 900, 700);
+            for (i, c) in colors.iter().enumerate() {
+                let b = s.chrome.panel_map.as_ref().unwrap().1.iter().find(|h| h.0 == (Part::Row, 0, i)).unwrap().1;
+                let (dx, dy) = ((b[0] + ROW_PAD + ROW_ICON / 2.0) as usize, (b[1] + ROW_H / 2.0) as usize);
+                let ring = (dx - DOT as usize / 2..=dx + DOT as usize / 2).map(|x| px[dy * 900 + x]).collect::<Vec<_>>();
+                match c {
+                    // The center has the color, and the rim has a contrast with the fill.
+                    Some(c) => {
+                        assert!(near(px[dy * 900 + dx], *c, 2), "{:x} {c:x}", px[dy * 900 + dx]);
+                        assert!(ring.iter().any(|&p| contrast(p & 0xffffff, theme.fill) >= 2.8), "{c:x} {ring:x?}");
+                    }
+                    // A row without a color keeps the place of the dot empty: its title
+                    // starts with the titles of the other rows.
+                    None => assert!(ring.iter().all(|&p| near(p, theme.fill, 1)), "{ring:x?}"),
+                }
+            }
         }
     }
 

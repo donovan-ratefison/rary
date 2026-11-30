@@ -114,8 +114,10 @@ a live node.  For example, this drops Duplicate from all bars:
     (popup-menu map (if (mouse-event-p last-input-event) last-input-event
                       (list '(0 0) (selected-window))))))
 
-(defun rary-actions--edit (id)
-  "Open the editor of node ID: run `rary-node-activate-functions'."
+(defun rary-actions-edit (id)
+  "Open the editor of node ID, as the Edit button of the action bar.
+Select the node, hide the action bar and run
+`rary-node-activate-functions' with ID."
   (rary-select (list id))
   (unless rary-node-activate-functions
     (require 'rary-text nil t))
@@ -146,7 +148,7 @@ The buttons of rary and of `rary-node-actions-functions' go through
                   delete))
            ((not (memq (rary-node-kind node) '(card text))) nil)
            ((plist-get (rary-node-data node) :ref-type)
-            (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions--edit)
+            (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions-edit)
                   (rary-actions--button 'source "Visit source (C-c C-j)"
                                         (rary-actions--on-selection #'rary-text-visit-source))
                   copy
@@ -154,7 +156,7 @@ The buttons of rary and of `rary-node-actions-functions' go through
                   delete))
            (t
             (delq nil
-             (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions--edit)
+             (list (rary-actions--button 'edit "Edit (RET)" #'rary-actions-edit)
                    (and (rary-image--card-p node)
                         (rary-actions--button 'image "Insert image into the card"
                                               (lambda (id)

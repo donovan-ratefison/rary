@@ -277,10 +277,17 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             let r: Vector = v.get(1)?;
             let rows = (0..r.len())
                 .map(|i| {
-                    let r = sized(r.get(i)?, 5, "Choice row")?;
+                    let r = sized(r.get(i)?, 6, "Choice row")?;
                     let (icon, read) = icon(r.get(2)?)?;
                     ok &= read;
-                    Ok(panel::Row { title: r.get(0)?, detail: r.get(1)?, icon, badge: r.get(3)?, disabled: r.get::<Value>(4)?.is_not_nil() })
+                    Ok(panel::Row {
+                        title: r.get(0)?,
+                        detail: r.get(1)?,
+                        icon,
+                        color: r.get::<Option<Value>>(5)?.map(color).transpose()?,
+                        badge: r.get(3)?,
+                        disabled: r.get::<Value>(4)?.is_not_nil(),
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
             if rows.is_empty() {

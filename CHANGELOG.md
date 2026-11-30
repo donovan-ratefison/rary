@@ -7,6 +7,11 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Panels: the choice row key `:color`, a color name or nil. The row shows a filled dot of that color in the place of the icon (`:icon` wins), with a thin rim that keeps a white or a black dot in view on a light and a dark panel. When a row of a list has an icon or a dot, the titles of all its rows start after that place. Module: a sixth element COLOR of a choice row.
+- `(rary-dark-p)`: non-nil when the board has a dark look (it was the private `rary--dark-p`).
+- `(rary-actions-edit ID)`: open the editor of a node, as the Edit button of the action bar (it was the private `rary-actions--edit`).
+- `(rary-image-files NODE)`: the image file of an image node and the files of the local image links of an Org or Markdown text, in text order.
+- `(rary-record-undo ENTRY)`: a client adds an entry `(FUNCTION . ARGS)` to the undo of the board. `(rary-last-undo-step)`: the last undo step, an object to compare with `eq`.
 - Panels: the field key `:error`. A refused value shows its error in place of `:detail` in a danger color, and the box border has that color, also with the focus. The color is a red with a contrast of 4.5 or more with the panel fill.
 - `(rary-panel-edit KEY)`: give the focus to the field KEY of the panel, scroll it into view and start its edit.
 - `rary-view-changed-hook`: a normal hook that runs before a redraw when the view moved or zoomed.

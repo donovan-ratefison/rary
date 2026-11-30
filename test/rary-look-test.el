@@ -65,8 +65,8 @@
       (should (>= (rary-look-test--contrast edge bg) 3.0))
       (should (>= (rary-look-test--contrast sel bg) 3.0))
       (should (> (rary-look-test--contrast border fill) 1.3))))
-  (should-not (rary--dark-p rary--light-theme))
-  (should (rary--dark-p rary--dark-theme)))
+  (should-not (rary-dark-p rary--light-theme))
+  (should (rary-dark-p rary--dark-theme)))
 
 (ert-deftest rary-look-test-appearance-cycle ()
   (rary-look-test--with-board

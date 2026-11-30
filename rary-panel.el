@@ -103,14 +103,17 @@ WHAT names the plist in the message."
          (rary-panel--need (memq (plist-get item :radio) '(nil t)) "choice :radio (t or nil)" item)
          (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
          (dolist (r list)
-           (rary-panel--plist r (if choice '(:value :title :detail :icon :badge :disabled)
+           (rary-panel--plist r (if choice '(:value :title :detail :icon :color :badge :disabled)
                                   '(:value :label :disabled))
                               (if choice "row" "option"))
            (rary-panel--need (stringp (plist-get r (if choice :title :label)))
                              (if choice "row :title" "option :label") r)
            (when choice
              (dolist (k '(:detail :icon :badge))
-               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r))))
+               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r))
+             (let ((c (plist-get r :color)))
+               (rary-panel--need (or (null c) (and (stringp c) (color-name-to-rgb c)))
+                                 "row :color (a color name or nil)" r))))
          (rary-panel--need (or (null (plist-get item :value))
                                (cl-member (plist-get item :value) list
                                           :key (lambda (r) (plist-get r :value)) :test #'equal))
@@ -188,6 +191,13 @@ The items are those of all sections, in order."
 
 ;;; State
 
+(defun rary-panel--rgb (color)
+  "Return the color name COLOR as an integer #xRRGGBB, or nil for nil.
+A \"#RRGGBB\" name gives its value also without a graphic display."
+  (cond ((null color) nil)
+        ((string-match-p "\\`#[[:xdigit:]]\\{6\\}\\'" color) (string-to-number (substring color 1) 16))
+        (t (rary--rgb color))))
+
 (defun rary-panel--item (key)
   "Return the item KEY of the panel, or nil."
   (cl-find key rary-panel--items :key (lambda (i) (plist-get i :key))))
@@ -239,7 +249,8 @@ The items are those of all sections, in order."
                                                             (funcall s (plist-get r :detail))
                                                             (plist-get r :icon)
                                                             (funcall s (plist-get r :badge))
-                                                            (and (plist-get r :disabled) t)))
+                                                            (and (plist-get r :disabled) t)
+                                                            (rary-panel--rgb (plist-get r :color))))
                                                   (plist-get item :rows)))
                                  (rary-panel--index item)
                                  (alist-get (plist-get item :key) rary-panel--scroll 0)
@@ -477,10 +488,14 @@ SPEC is a plist:
 - :sections: a list of plists (:label STRING-OR-NIL :items ITEMS).
   An item is one of:
   (:type choice :key K :rows ROWS :value V :radio B): selectable rows.  A row
-    is a plist (:value V :title S :detail S :icon FILE :badge S
-    :disabled BOOL).  A list of more than 12 rows scrolls.  With
-    :radio nil, the rows are the rows of a menu: no radio mark and no
-    fill for the selected row, only the hover and the focus look.
+    is a plist (:value V :title S :detail S :icon FILE :color C
+    :badge S :disabled BOOL).  :color, a color name such as
+    \"#2563eb\" or \"orange\", shows a dot of that color in the place
+    of the icon; :icon wins when both are set.  When a row has an icon
+    or a dot, the titles of all rows start after that place.  A list of
+    more than 12 rows scrolls.  With :radio nil, the rows are the rows
+    of a menu: no radio mark and no fill for the selected row, only the
+    hover and the focus look.
   (:type chips :key K :options OPTIONS :value V): a segmented control.
     An option is a plist (:value V :label S :disabled BOOL).
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
