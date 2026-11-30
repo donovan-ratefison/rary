@@ -54,7 +54,7 @@ fn line(a: P, b: P) -> [P; 4] {
 }
 
 /// The two halves of cubic C at T (de Casteljau).
-fn split(c: &[P; 4], t: f64) -> ([P; 4], [P; 4]) {
+pub(super) fn split(c: &[P; 4], t: f64) -> ([P; 4], [P; 4]) {
     let lerp = |a: P, b: P| add(a, mul(sub(b, a), t));
     let (a, b, d) = (lerp(c[0], c[1]), lerp(c[1], c[2]), lerp(c[2], c[3]));
     let (e, f) = (lerp(a, b), lerp(b, d));

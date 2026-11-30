@@ -21,6 +21,9 @@ use route::Route;
 mod toolbar;
 pub use toolbar::{ActionBar, ButtonState, ToolButton, Toolbar};
 
+#[path = "dirty.rs"]
+mod dirty;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
     Card,
@@ -162,7 +165,7 @@ impl Default for Theme {
 
 /// A rectangle [X0 Y0 X1 Y1] in world units below the scene, with a vertical gradient
 /// from TOP (at Y0) to BOTTOM (at Y1).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Backdrop {
     pub rect: [f64; 4],
     pub top: u32,
@@ -170,7 +173,7 @@ pub struct Backdrop {
 }
 
 /// A text at a fixed place on the canvas.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HudItem {
     pub text: String,
     /// Anchor x as a fraction of the canvas width.
@@ -528,6 +531,16 @@ pub struct Scene {
     pub edge_colors: HashMap<String, u32>,
     /// Images of the decor layers. Each frame compares the decor with its copy here.
     decor_cache: Option<DecorCache>,
+    /// The copy of the last frame for a partial redraw (see `dirty`).
+    last: Option<dirty::Last>,
+    /// The nodes and edges that the current partial frame draws, None in a full frame.
+    cull: Option<dirty::Cull>,
+    /// True: each frame paints its dirty region in a translucent color (a debug look).
+    pub show_dirty: bool,
+    /// The dirty boxes [X Y W H] in pixels of the last frame, None after a full frame.
+    pub dirty: Option<Vec<[i32; 4]>>,
+    /// The pixels that a partial frame draws into, the size of the canvas.
+    scratch: Option<ImageSurface>,
 }
 
 const PAD: f64 = 10.0;
@@ -1455,6 +1468,11 @@ impl Default for Scene {
             pattern: Pattern::Dots,
             edge_colors: HashMap::new(),
             decor_cache: None,
+            last: None,
+            cull: None,
+            show_dirty: false,
+            dirty: None,
+            scratch: None,
         }
     }
 }
@@ -1968,11 +1986,61 @@ impl Scene {
     /// `pixels` must point to `width * height` writable u32 values (ARGB32, row-major),
     /// valid until this function returns.
     pub unsafe fn render(&mut self, pixels: *mut u32, width: i32, height: i32, view: View) -> Result<(), cairo::Error> {
+        unsafe { self.render_part(pixels, width, height, view, false) }
+    }
+
+    /// Draws into `pixels` only the parts of the frame that changed since the last frame
+    /// (see `dirty`). The other pixels must be the pixels of the last frame. A change of the
+    /// view, the theme, the canvas or of most of the canvas draws the full frame.
+    ///
+    /// # Safety
+    ///
+    /// As `render`.
+    pub unsafe fn render_partial(&mut self, pixels: *mut u32, width: i32, height: i32, view: View) -> Result<(), cairo::Error> {
+        unsafe { self.render_part(pixels, width, height, view, true) }
+    }
+
+    /// `render` (PARTIAL false) or `render_partial`.
+    unsafe fn render_part(&mut self, pixels: *mut u32, width: i32, height: i32, view: View, partial: bool) -> Result<(), cairo::Error> {
+        let region = self.plan_frame((pixels as usize, width, height), view, partial);
+        let region = match region {
+            Ok(r) => r,
+            Err(e) => {
+                self.last = None;
+                return Err(e);
+            }
+        };
+        self.dirty = region.as_ref().map(|r| (0..r.num_rectangles()).map(|k| r.rectangle(k)).map(|b| [b.x(), b.y(), b.width(), b.height()]).collect());
         let surface = unsafe {
             ImageSurface::create_for_data_unsafe(pixels.cast(), Format::ARgb32, width, height, width * 4)?
         };
         let cr = Context::new(&surface)?;
-        self.draw(&cr, width as f64, height as f64, view)?;
+        // A partial frame draws its paths without a clip, as a full frame, into a copy of
+        // the canvas, and copies its region to the canvas: a clip changes the antialiasing.
+        let drawn = match &region {
+            None => self.draw(&cr, width as f64, height as f64, view),
+            Some(r) if r.is_empty() => Ok(()),
+            Some(r) => (|| {
+                let copy = match self.scratch.take() {
+                    Some(c) if (c.width(), c.height()) == (width, height) => c,
+                    _ => ImageSurface::create(Format::ARgb32, width, height)?,
+                };
+                self.draw(&Context::new(&copy)?, width as f64, height as f64, view)?;
+                dirty::add_region(&cr, r);
+                cr.clip();
+                cr.set_operator(cairo::Operator::Source);
+                cr.set_source_surface(&copy, 0.0, 0.0)?;
+                cr.paint()?;
+                cr.set_operator(cairo::Operator::Over);
+                self.scratch = Some(copy);
+                Ok(())
+            })(),
+        };
+        self.cull = None;
+        if let Err(e) = drawn {
+            self.last = None;
+            return Err(e);
+        }
         // The crossfade copy over the new frame. A copy of another size does not draw.
         if let Some((copy, a)) = &self.crossfade {
             if (copy.width(), copy.height()) == (width, height) {
@@ -1980,6 +2048,9 @@ impl Scene {
                 cr.set_source_surface(copy, 0.0, 0.0)?;
                 cr.paint_with_alpha(*a)?;
             }
+        }
+        if self.show_dirty {
+            self.tint_dirty(&cr, region.is_some())?;
         }
         drop(cr);
         surface.flush();
@@ -2218,6 +2289,7 @@ impl Scene {
         let z = view.zoom;
         // World units per logical pixel.
         let px = self.pixel_scale / z;
+        let region = self.cull.as_ref().map(|c| c.region.clone());
         let Some(c) = self.decor_cache.as_mut() else { return Ok(()) };
         let budget = DECOR_CACHE_CANVASES * width * height;
         for i in 0..c.layers.len() {
@@ -2273,7 +2345,14 @@ impl Scene {
                 if let Some((image, x0, y0)) = &l.image {
                     cr.identity_matrix();
                     cr.set_source_surface(image, x0 - sx, y0 - sy)?;
+                    // A partial frame copies only its region.
+                    cr.save()?;
+                    if let Some(r) = &region {
+                        dirty::add_region(cr, r);
+                        cr.clip();
+                    }
                     cr.paint()?;
+                    cr.restore()?;
                 }
                 continue;
             }
@@ -2472,6 +2551,9 @@ impl Scene {
         // A width of N logical pixels in whole screen pixels.
         let whole = |n: f64| (n * scale).round().max(1.0) * dev;
         let t = self.theme.clone();
+        // A partial frame paints the background only in its region (fills of whole pixels).
+        cr.save()?;
+        self.clip_to_region(cr);
         // The strips of the grid pattern cover the whole canvas.
         if !(self.backdrop.is_empty() && self.pattern == Pattern::Grid) {
             rgb(cr, t.background);
@@ -2482,6 +2564,7 @@ impl Scene {
         } else {
             self.draw_backdrop(cr, width, height, view)?;
         }
+        cr.restore()?;
         // Edge ends are under a node or an arrow head, so they keep butt caps (round caps
         // cost much more with many edges). Only the edge in creation has a round end.
         cr.set_line_join(cairo::LineJoin::Round);
@@ -2517,7 +2600,11 @@ impl Scene {
         let mut visible = Vec::new();
         // The drawn tone of each edge color: few colors, many edges.
         let mut tones: HashMap<u32, u32> = HashMap::new();
-        for e in &self.edges {
+        for (k, e) in self.edges.iter().enumerate() {
+            // A partial frame draws only the edges in its region.
+            if self.cull.as_ref().is_some_and(|c| !c.edges[k]) {
+                continue;
+            }
             let (Some(&ia), Some(&ib)) = (self.index.get(&e.from), self.index.get(&e.to)) else { continue };
             let (a, b) = (&self.slots[ia], &self.slots[ib]);
             let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
@@ -2600,16 +2687,7 @@ impl Scene {
         self.mask = Some(mask);
         if draw_text {
             for v in visible.iter().filter(|v| !v.e.label.is_empty()) {
-                let l = self.labels.entry(v.e.label.clone()).or_insert_with(|| {
-                    let l = new_layout(&self.pango, &self.font, LABEL_W);
-                    l.set_wrap(pango::WrapMode::WordChar);
-                    l.set_height(-LABEL_LINES);
-                    l.set_ellipsize(pango::EllipsizeMode::End);
-                    l.set_alignment(pango::Alignment::Center);
-                    l.set_single_paragraph_mode(true);
-                    l.set_text(&v.e.label);
-                    l
-                });
+                let l = self.labels.entry(v.e.label.clone()).or_insert_with(|| dirty::new_label(&self.pango, &self.font, &v.e.label));
                 // Centered lines start at the logical x, not at 0.
                 let r = l.extents().1;
                 let (lx, lw, lh) = (units(r.x()), units(r.width()), units(r.height()));
@@ -2678,6 +2756,11 @@ impl Scene {
                 continue;
             }
             self.drawn += 1;
+            // A partial frame draws only the nodes in its region.
+            if self.cull.as_ref().is_some_and(|c| !c.nodes[i]) {
+                self.animated |= kind == NodeKind::Image && self.slots[i].frames.as_ref().is_some_and(|f| f.images.len() > 1);
+                continue;
+            }
             let selected = self.selected_nodes.contains(&nd.id);
             // In a dark theme, a card shows a dark tone of its color.
             let color = match color {
@@ -2973,12 +3056,15 @@ impl Scene {
         self.draw_popover(cr, width, height, view)?;
         self.draw_actions(cr, width, height, view)?;
         self.draw_hud(cr, width, height)?;
-        if self.minimap {
+        if self.minimap && self.cull.as_ref().is_none_or(|c| c.minimap) {
             self.draw_minimap(cr, width, height, view)?;
         }
         self.draw_toolbar(cr, width, height, view)?;
-        for h in &mut self.halos {
-            h.sized.retain(|_, (_, used)| *used == frame);
+        // A partial frame does not use all the halos of the view: keep them.
+        if self.cull.is_none() {
+            for h in &mut self.halos {
+                h.sized.retain(|_, (_, used)| *used == frame);
+            }
         }
         Ok(())
     }

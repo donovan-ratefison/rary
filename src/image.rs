@@ -142,6 +142,11 @@ impl Image {
     pub fn size(&self) -> (f64, f64) {
         (self.w, self.h)
     }
+
+    /// The key of this load: unique in the process.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 /// Raster of IMG of W x H pixels, from the cache.

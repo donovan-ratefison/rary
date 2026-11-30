@@ -304,7 +304,58 @@ fn film_profile() {
     }
 }
 
+/// Partial frames (`render_partial`) on the demo scene at 1913 x 988 and zoom 1, against
+/// full frames of the same changes: a hover lift of one card, a drag of one card, the selection
+/// glow of one card, the fade of one card, and the focus fade of all other cards (a full frame
+/// in the two columns, with the cost of the comparison in the second). CPU times of the thread, median of 60 frames.
+fn partial_profile() {
+    let (w, h) = (1913, 988);
+    let mut px = vec![0u32; (w * h) as usize];
+    let view = View { x: 1300.0, y: 600.0, zoom: 1.0 };
+    let id = "n157";
+    type Change = fn(&mut Scene, usize);
+    let cases: [(&str, Change); 5] = [
+        ("hover lift", |s, i| {
+            let v = (i % 30) as f64 / 29.0;
+            s.set_node_fx("n157", "lift", v).unwrap();
+            s.set_node_fx("n157", "port", v).unwrap();
+        }),
+        ("drag one card", |s, i| {
+            s.move_node("n157", 7 as f64 * 260.0 + 2.0 * i as f64, 6.0 * 150.0 + i as f64);
+        }),
+        ("selection glow", |s, i| s.set_node_fx("n157", "select", (i % 30) as f64 / 29.0).unwrap()),
+        ("fade one card", |s, i| s.set_node_fx("n157", "alpha", 1.0 - (i % 30) as f64 / 40.0).unwrap()),
+        ("focus fade", |s, i| s.set_focus((i % 30) as f64 / 60.0, ["n157".to_string()].into(), Default::default())),
+    ];
+    println!("{w}x{h}, 60 frames per case, CPU ms, median (p95)");
+    for (name, change) in cases {
+        let mut times = [Vec::new(), Vec::new()];
+        for (k, partial) in [false, true].into_iter().enumerate() {
+            let mut scene = demo_scene();
+            scene.set_selection([id.to_string()].into(), Default::default());
+            unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
+            for i in 0..60 {
+                change(&mut scene, i);
+                let t = cpu_ms();
+                match partial {
+                    true => unsafe { scene.render_partial(px.as_mut_ptr(), w, h, view) },
+                    false => unsafe { scene.render(px.as_mut_ptr(), w, h, view) },
+                }
+                .expect("render");
+                times[k].push(cpu_ms() - t);
+            }
+        }
+        let (f, f95) = stats(&mut times[0]);
+        let (p, p95) = stats(&mut times[1]);
+        println!("{name:<16} full {f:>6.2} ({f95:>5.2})   partial {p:>6.2} ({p95:>5.2})");
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "partial") {
+        partial_profile();
+        return;
+    }
     if std::env::args().any(|a| a == "layout-frames") {
         layout_frames();
         return;

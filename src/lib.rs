@@ -425,6 +425,42 @@ fn set_exact_colors(board: i64, flag: Value<'_>) -> Result<()> {
 /// Draw BOARD into CANVAS. Return the draw time in milliseconds.
 #[defun]
 fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>) -> Result<f64> {
+    draw(board, canvas, width, height, view_x, view_y, zoom, false)
+}
+
+/// Draw into CANVAS only the parts of BOARD that changed since the last draw into CANVAS.
+/// Return the draw time in milliseconds.
+#[defun]
+fn render_partial(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>) -> Result<f64> {
+    draw(board, canvas, width, height, view_x, view_y, zoom, true)
+}
+
+/// Paint the dirty region of each frame of BOARD in a translucent color when FLAG is non-nil.
+#[defun]
+fn set_dirty_overlay(board: i64, flag: Value<'_>) -> Result<()> {
+    let on = flag.is_not_nil();
+    with_board(board, |s| {
+        s.show_dirty = on;
+        Ok(())
+    })
+}
+
+/// Return the dirty boxes of the last frame of BOARD as a list of [X Y W H] in pixels,
+/// or nil when it was a full frame (and when the partial frame changed nothing).
+#[defun]
+fn dirty<'e>(env: &'e Env, board: i64) -> Result<Value<'e>> {
+    let boxes = with_board(board, |s| Ok(s.dirty.clone()))?;
+    match boxes {
+        None => env.intern("nil"),
+        Some(b) => {
+            let v: Vec<Value<'e>> = b.iter().map(|r| env.vector((r[0], r[1], r[2], r[3]))).collect::<Result<_>>()?;
+            env.list(&v)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_>, view_y: Value<'_>, zoom: Value<'_>, partial: bool) -> Result<f64> {
     if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
         return Err(Error::msg(format!("Bad canvas size {width}x{height}")));
     }
@@ -442,7 +478,10 @@ fn render(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<
     let start = Instant::now();
     // SAFETY: the buffer has w * h pixels. No Lisp code runs until this call returns,
     // so Emacs does not resize or free the buffer.
-    with_board(board, |s| unsafe { s.render(ptr, w as i32, h as i32, view) }.map_err(Error::from))?;
+    with_board(board, |s| match partial {
+        true => unsafe { s.render_partial(ptr, w as i32, h as i32, view) },
+        false => unsafe { s.render(ptr, w as i32, h as i32, view) },
+    }.map_err(Error::from))?;
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 

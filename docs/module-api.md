@@ -585,6 +585,49 @@ Look (all colors come from the theme, so light and dark themes both work):
   a zoom of sqrt(1.1)^k, the largest step that is not larger than ZOOM (at
   most 4.9 % smaller). The zoom steps of x 1.1 are exact.
 
+### Partial redraw
+
+`(rary-core-render-partial BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
+
+- The arguments and the result of `rary-core-render`. The pixels are the
+  same as the pixels of `rary-core-render`, but the module draws only the
+  parts of the canvas that changed since the last draw into CANVAS, and the
+  other pixels stay.
+- The module finds the changes itself. Each draw keeps a copy of what each
+  node, edge, decor item, HUD text and overlay looked like and of the canvas
+  box that it covered (a node with its shadow, glow, ring, ports, handle and
+  label, an edge as a chain of boxes of at most 96 pixels along its curve
+  with its head and label pill). The old and the new boxes of each changed
+  element are dirty, with 2 pixels of margin. The toolbar, the action bar,
+  the popover, the link preview and the selection frame are dirty at each
+  frame (their ink boxes, from a Cairo recording). The minimap panel is
+  dirty when a node or an edge changed.
+- A full draw happens when the view, the canvas size or the pixel buffer,
+  the theme, the pattern, the backdrop, the pixel scale, the HUD style, the
+  image label look, the text threshold, the dark tones, the flow style or
+  the minimap switch changed, during a theme crossfade, when two nodes or
+  two edges changed their order, when more than 32 edges of the draw groups
+  changed, and when the dirty region covers more than 40 % of the canvas
+  (for example the focus fade of all other elements).
+- How: the frame draws into a copy of the canvas (one more buffer of the
+  canvas size) without a clip, the nodes and edges out of the region
+  skipped, then copies the region to the canvas. The background, the
+  pattern and the cached decor layers paint only in the region (fills of
+  whole pixels). A Cairo clip would change the antialiasing of a path near
+  the sides of the clip; and the scan converter of Cairo works on whole rows
+  of pixels, so the edges of one draw group (one fill for their heads, one
+  stroke for dashed edges) change each other's antialiasing on the same
+  rows. So an edge of a group draws when its rows meet the rows of the
+  region, and a changed edge of a group makes dirty the other edges of its
+  group on its rows.
+- Elisp draws with this function when the view and the canvas size are the
+  same as at the last draw (`rary-full-redraw` turns it off).
+
+| Function | Effect |
+|---|---|
+| `(rary-core-set-dirty-overlay BOARD FLAG)` | A debug look when FLAG is non-nil: a partial frame paints its region in a translucent pink, a full frame paints a pink border of 4 pixels around the canvas. The next frame draws these pixels again. |
+| `(rary-core-dirty BOARD)` | The dirty region of the last draw as a list of `[X Y W H]` in pixels, or nil for a full draw (and for a partial draw that changed nothing). |
+
 ## Geometry questions
 
 | Function | Result |
