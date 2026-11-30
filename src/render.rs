@@ -24,6 +24,9 @@ pub use toolbar::{ActionBar, ButtonState, ToolButton, Toolbar};
 #[path = "dirty.rs"]
 mod dirty;
 
+#[path = "style.rs"]
+pub mod style;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum NodeKind {
     Card,
@@ -377,6 +380,8 @@ struct Slot {
     /// Highlighted body text (a link under the pointer): the characters START..END, in the
     /// index space of `text_index_at`.
     highlight: Option<(usize, usize)>,
+    /// The card style (`set_node_style`), None for none.
+    style: Option<Rc<style::Style>>,
 }
 
 /// The visual effects of a node (see `Scene::set_node_fx`).
@@ -1538,8 +1543,8 @@ impl Scene {
         self.slots = nodes
             .into_iter()
             .map(|node| match old.remove(&node.id) {
-                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, frames: s.frames, fx: s.fx, highlight: s.highlight },
-                None => Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None },
+                Some(s) => Slot { text: s.text.filter(|_| s.node.same_text(&node)), node, alpha: 1.0, image: s.image, frames: s.frames, fx: s.fx, highlight: s.highlight, style: s.style },
+                None => Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None, style: None },
             })
             .collect();
         self.index = index;
@@ -1558,7 +1563,7 @@ impl Scene {
             }
             None => {
                 self.index.insert(node.id.clone(), self.slots.len());
-                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None });
+                self.slots.push(Slot { node, text: None, alpha: 1.0, image: None, frames: None, fx: Fx::default(), highlight: None, style: None });
             }
         }
     }
@@ -2783,12 +2788,15 @@ impl Scene {
             let fx = self.slots[i].fx;
             let nd = &self.slots[i].node;
             let (x, y, w, h, kind, color) = (nd.x, nd.y, nd.w, nd.h, nd.kind, nd.color);
+            // The card style: only a card draws it.
+            let st = if kind == NodeKind::Card { self.slots[i].style.clone() } else { None };
             let d = match &self.focus {
                 Some(f) if !f.nodes.contains(&nd.id) => f.dim,
                 _ => 0.0,
             };
             // An image fades with its opacity: it has no theme colors.
             let alpha = self.slots[i].alpha * fx.alpha * if kind == NodeKind::Image { 1.0 - d } else { 1.0 };
+            let alpha = st.as_ref().map_or(alpha, |s| alpha * s.alpha());
             let y = if fx.lift != 0.0 { y - fx.lift * LIFT_PX * px } else { y };
             // The box of the node and its text: a frame title is above the frame, the label
             // of an image is below it.
@@ -2800,6 +2808,14 @@ impl Scene {
                     [x.min(x + w / 2.0 - half), y, (x + w).max(x + w / 2.0 + half), bottom]
                 }
                 _ => [x, y, x + w, y + h],
+            };
+            // A style can reach out of the box (a halo, a tab, a sticker, a stack).
+            let [bx0, by0, bx1, by1] = match &st {
+                Some(s) => {
+                    let e = s.reach(z, scale);
+                    [bx0 - e, by0 - e, bx1 + e, by1 + e]
+                }
+                None => [bx0, by0, bx1, by1],
             };
             if alpha <= 0.0 || outside(bx0, by0, bx1, by1) {
                 continue;
@@ -2817,6 +2833,9 @@ impl Scene {
                 c => c,
             };
             let fill = color.unwrap_or(t.fill);
+            // The style color, and the fill with its surface.
+            let sc = st.as_ref().map_or(0, |s| s.color(nd.color, &t));
+            let fill = st.as_ref().map_or(fill, |s| s.fill(fill, sc, &t));
             let (title_c, text_c) = match kind {
                 NodeKind::Card => *colors.entry(fill).or_insert_with(|| text_colors(&t, fill)),
                 NodeKind::Caption => (t.title, color.unwrap_or(t.text)),
@@ -2846,6 +2865,7 @@ impl Scene {
                 Some(ft) if d > 0.0 => ft,
                 _ => &t,
             };
+            let sc = if d > 0.0 { mix(sc, t.background, d) } else { sc };
             let (x0, y0) = (snap_x(x), snap_y(y));
             let (x1, y1) = (snap_x(x + w).max(x0 + dev), snap_y(y + h).max(y0 + dev));
             // Corner radius in whole screen pixels. Under 2 pixels or the border width, the corners are square.
@@ -2862,7 +2882,19 @@ impl Scene {
                 cr.push_group();
             }
             // The shadow and the glow draw in pixels. Skip the shadow of a card that is small on screen.
-            let shadow = kind == NodeKind::Card && r >= 4.0 * px;
+            let shadow = kind == NodeKind::Card && r >= 4.0 * px && st.as_ref().is_none_or(|s| s.shadow());
+            let lift = match &st {
+                Some(s) if s.presence == Some(style::Presence::Raised) => 1.0,
+                _ => fx.lift,
+            };
+            let shape = match &st {
+                Some(s) => {
+                    let k = self.style_shape(s, [x0, y0, x1, y1], r, z);
+                    self.style_under(cr, s, &k, view, shadow, (fill, border, sc), d, frame)?;
+                    Some(k)
+                }
+                None => None,
+            };
             // A selected image node has a halo on the ground in place of the glow and the border.
             // A caption has no selection look.
             let tools = selected && !matches!(kind, NodeKind::Image | NodeKind::Caption);
@@ -2876,13 +2908,23 @@ impl Scene {
                 }
                 if shadow {
                     self.halo((r * z).round(), 0)?.draw(cr, b, frame, shade)?;
-                    if fx.lift > 0.0 {
-                        self.halo((r * z).round(), 2)?.draw(cr, b, frame, fx.lift * shade)?;
+                    if lift > 0.0 {
+                        self.halo((r * z).round(), 2)?.draw(cr, b, frame, lift * shade)?;
                     }
                 }
                 cr.set_matrix(world);
             }
-            if kind == NodeKind::Card {
+            if let (Some(s), Some(k)) = (&st, &shape) {
+                // The lined surface follows the body lines: their top and pitch.
+                let lines = match s.surface {
+                    Some(style::Surface::Lined) => {
+                        let tx = self.text(i);
+                        Some((tx.body_top, units(tx.body.size().1) / tx.body.line_count().max(1) as f64))
+                    }
+                    _ => None,
+                };
+                self.style_card(cr, s, k, view, bw, (fill, border, title_c, sc, mix(sc, title_c, 0.28)), lines)?;
+            } else if kind == NodeKind::Card {
                 card(cr, [x0, y0, x1, y1], r, bw, fill, border)?;
             } else if kind == NodeKind::Frame || tools {
                 // The border is on pixel centers.
@@ -3060,6 +3102,16 @@ impl Scene {
                 }
             }
 
+            if let (Some(s), Some(k)) = (&st, &shape) {
+                let title_box = match s.presence {
+                    Some(style::Presence::Struck) if draw_text => {
+                        let tx = self.text(i);
+                        (tx.title_h > 0.0).then(|| [x + PAD, y + PAD, units(tx.title.size().0), tx.title_h])
+                    }
+                    _ => None,
+                };
+                self.style_over(cr, s, k, view, (fill, border, title_c, sc, mix(sc, title_c, 0.28)), title_box, draw_text)?;
+            }
             // The ports of a selected node, or the port hint of a card that is not selected.
             let port = match tools {
                 true => fx.select,
@@ -4179,3 +4231,7 @@ mod fx_tests;
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+
+#[cfg(test)]
+#[path = "style_tests.rs"]
+mod style_tests;

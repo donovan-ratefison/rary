@@ -1084,3 +1084,47 @@ fn set_action_bar_state(board: i64, key: Option<String>, alpha: Value<'_>) -> Re
 fn image_size<'e>(env: &'e Env, file: String) -> Result<Option<Value<'e>>> {
     image::size(std::path::Path::new(&file)).map(|(w, h)| env.vector((w, h))).transpose()
 }
+
+/// Set the card style of node ID: STYLE is nil (no style) or
+/// [SILHOUETTE OUTLINE HALO MARK ICON LABEL SURFACE PRESENCE STACK COLOR]. See
+/// docs/module-api.md. Return nil when the ICON file cannot be read, else t.
+#[defun]
+fn set_node_style(board: i64, id: String, style: Option<Vector<'_>>) -> Result<bool> {
+    use render::style::{pick, Icon, Style, MARKS, OUTLINES, PRESENCES, SILHOUETTES, SURFACES};
+    let mut read = true;
+    let st = match style {
+        None => None,
+        Some(v) => {
+            let v = sized(v, 10, "Style")?;
+            let name = |i: usize| v.get::<Option<String>>(i);
+            let bad = |e: String| Error::msg(e);
+            let icon = match name(4)? {
+                Some(f) => {
+                    let img = image::load(std::path::Path::new(&f));
+                    read = img.is_some();
+                    img.map(Icon)
+                }
+                None => None,
+            };
+            let stack = match v.get::<Option<i64>>(8)? {
+                Some(n) if n >= 2 => n.min(1_000_000) as u32,
+                Some(n) if n >= 0 => 0,
+                Some(n) => return Err(Error::msg(format!("Bad stack: {n}"))),
+                None => 0,
+            };
+            Some(Style {
+                silhouette: pick(name(0)?.as_deref(), &SILHOUETTES, "silhouette").map_err(bad)?,
+                outline: pick(name(1)?.as_deref(), &OUTLINES, "outline").map_err(bad)?,
+                halo: v.get::<Value>(2)?.is_not_nil(),
+                mark: pick(name(3)?.as_deref(), &MARKS, "mark").map_err(bad)?,
+                icon,
+                label: name(5)?.unwrap_or_default(),
+                surface: pick(name(6)?.as_deref(), &SURFACES, "surface").map_err(bad)?,
+                presence: pick(name(7)?.as_deref(), &PRESENCES, "presence").map_err(bad)?,
+                stack,
+                color: v.get::<Option<Value>>(9)?.map(color).transpose()?,
+            })
+        }
+    };
+    with_board(board, |s| if s.set_node_style(&id, st) { Ok(read) } else { Err(unknown("node", &id)) })
+}

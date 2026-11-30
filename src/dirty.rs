@@ -61,6 +61,8 @@ struct Look {
     highlight: Option<(usize, usize)>,
     /// The ID of the image that draws, its tint and its flip.
     image: Option<(u64, Option<u32>, bool)>,
+    /// The card style.
+    style: Option<Rc<style::Style>>,
 }
 
 struct NodeState {
@@ -214,7 +216,7 @@ pub(super) fn new_label(pango: &pango::Context, font: &pango::FontDescription, t
 impl Scene {
     /// The world box of node N with the effects FX, without the text of a caption or the
     /// title of a frame.
-    fn node_world_box(&self, n: &Node, fx: Fx, view: View) -> [f64; 4] {
+    fn node_world_box(&self, n: &Node, fx: Fx, st: Option<&style::Style>, view: View) -> [f64; 4] {
         let px = self.pixel_scale / view.zoom;
         let (x, w_, h_, kind) = (n.x, n.w, n.h, n.kind);
         let y = n.y - fx.lift * LIFT_PX * px;
@@ -228,6 +230,11 @@ impl Scene {
             }
             _ => [x, y, x + w_, y + h_],
         };
+        // A card style can reach out of the box.
+        if let (Some(s), NodeKind::Card) = (st, kind) {
+            let e = s.reach(view.zoom, self.pixel_scale);
+            b = [b[0] - e, b[1] - e, b[2] + e, b[3] + e];
+        }
         // A scale above 1 grows the node around its center.
         if fx.scale > 1.0 {
             let (cx, cy, k) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, fx.scale);
@@ -238,14 +245,14 @@ impl Scene {
 
     /// The canvas box of the state O of a node (see `NodeState::b`).
     fn state_box(&self, o: &NodeState, view: View, w: i32, h: i32) -> Option<Px> {
-        o.b.unwrap_or_else(|| cut(to_px(self.node_world_box(&o.node, o.look.fx, view), view, NODE_MARGIN_PX * self.pixel_scale + PAD_PX), w, h))
+        o.b.unwrap_or_else(|| cut(to_px(self.node_world_box(&o.node, o.look.fx, o.look.style.as_deref(), view), view, NODE_MARGIN_PX * self.pixel_scale + PAD_PX), w, h))
     }
 
     /// The canvas box of node I with all its effects, or None out of the canvas.
     fn node_box(&mut self, i: usize, view: View, w: i32, h: i32) -> Option<Px> {
         let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
         let (x, y, w_, h_, kind) = (n.x, n.y - fx.lift * LIFT_PX * self.pixel_scale / view.zoom, n.w, n.h, n.kind);
-        let mut b = self.node_world_box(n, fx, view);
+        let mut b = self.node_world_box(n, fx, self.slots[i].style.as_deref(), view);
         let margin = NODE_MARGIN_PX * self.pixel_scale + PAD_PX;
         let screen = cut(to_px(b, view, margin), w, h);
         // The text of a caption and the title of a frame can be out of the box.
@@ -279,7 +286,7 @@ impl Scene {
             Some(f) if !f.nodes.contains(&slot.node.id) => f.dim,
             _ => 0.0,
         };
-        Look { alpha: slot.alpha, fx: slot.fx, selected: self.selected_nodes.contains(&slot.node.id), dim, highlight: slot.highlight, image }
+        Look { alpha: slot.alpha, fx: slot.fx, selected: self.selected_nodes.contains(&slot.node.id), dim, highlight: slot.highlight, image, style: slot.style.clone() }
     }
 
     /// The canvas boxes of an edge with the path P, the width effect WIDTH and the label LABEL.
@@ -939,6 +946,33 @@ mod tests {
         assert!(d.iter().all(|d| d.is_some()));
         // A long diagonal edge gets a chain of small boxes, not its large bounding box.
         assert!(area(d[2].as_ref().unwrap()) < (W * H) as i64 / 4);
+    }
+
+    /// A move of a card with a halo, a sticker, a tab or a stack, and a change of its style,
+    /// leave no trace: their look reaches out of the node box.
+    #[test]
+    fn styled_card_moves_leave_no_trace() {
+        use super::style::{Icon, Mark, Silhouette, Style};
+        let icon = crate::image::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/marks/lock.svg")).map(Icon);
+        assert!(icon.is_some());
+        for (zoom, scale) in [(1.0, 1.0), (2.0, 1.0), (0.3, 1.0), (2.0, 2.0)] {
+            let mut s = board();
+            s.pixel_scale = scale;
+            s.set_node_style("n1", Some(Style { halo: true, color: Some(0xf43f5e), ..Style::default() }));
+            s.set_node_style("n2", Some(Style { mark: Some(Mark::Sticker), icon: icon.clone(), ..Style::default() }));
+            s.set_node_style("n5", Some(Style { silhouette: Some(Silhouette::Tab), label: "ref".into(), ..Style::default() }));
+            s.set_node_style("n6", Some(Style { stack: 5, mark: Some(Mark::Badge), label: "5 cards".into(), ..Style::default() }));
+            let v = View { x: 40.0, y: 20.0, zoom };
+            let d = partial_equals_full_at(&mut s, v, vec![
+                step(|s| assert!(s.move_node("n1", 262.0, 205.0))),
+                step(|s| assert!(s.move_node("n2", 474.0, 41.0))),
+                step(|s| assert!(s.move_node("n5", 73.0, 331.0))),
+                step(|s| assert!(s.move_node("n6", 521.0, 303.0))),
+                step(|s| assert!(s.set_node_style("n6", None))),
+                step(|s| assert!(s.set_node_style("n1", Some(Style { silhouette: Some(Silhouette::BubbleLeft), halo: true, ..Style::default() })))),
+            ]);
+            assert!(d.iter().filter(|d| d.is_some()).count() >= 2, "zoom {zoom}, scale {scale}: {d:?}");
+        }
     }
 
     #[test]
