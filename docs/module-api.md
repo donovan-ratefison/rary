@@ -92,6 +92,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-node-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of node ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-edge-fx BOARD ID PROP VALUE)` | Set the visual effect PROP of edge ID to the number VALUE. See "Effects" below. |
 | `(rary-core-set-focus BOARD DIM NODE-IDS EDGE-IDS)` | Fade the nodes and edges that are not in the vectors NODE-IDS and EDGE-IDS toward the background by DIM (0.0 to 1.0). 0.0 turns the focus off. See "Effects" below. |
+| `(rary-core-set-node-style BOARD ID STYLE)` | Set the card style of node ID, or remove it with nil. See "Card styles" below. Return nil when the icon file cannot be read, else t. |
 | `(rary-core-set-node-highlight BOARD ID START END)` | Highlight the body characters START to END (0-based, END not included, the index space of `rary-core-text-index-at`) of node ID: their background gets 14 % of their text color (the selection color when the markup gives no color). For a link under the pointer. START nil removes the highlight. The node text is laid out again. |
 | `(rary-core-set-pattern BOARD PATTERN)` | Set the background pattern: `"dots"` (default), `"grid"` (thin lines on the two axes), `"cross"` (small plus marks), `"lines"` (horizontal lines) or `"none"`. Another PATTERN is an error. See "Look". |
 | `(rary-core-set-edge-color BOARD ID COLOR)` | Set the color of edge ID, or nil for the theme edge color. `put-edge` keeps it, `remove-edge` removes it, `set-edges` sets all edges back to nil. An unknown ID is an error. See "Look". |
@@ -195,6 +196,91 @@ no group and no extra surface.
   1.0 to 0.0. 0.0 frees the copy.
 - The copy is a still picture: a pan during the crossfade moves only the
   new frame.
+
+## Card styles
+
+`(rary-core-set-node-style BOARD ID STYLE)`
+
+STYLE is nil (no style) or a vector
+`[SILHOUETTE OUTLINE HALO MARK ICON LABEL SURFACE PRESENCE STACK COLOR]`.
+Each element is nil for "none". Only a node of kind `"card"` draws its
+style. A node without a style draws exactly as before. Sizes are world
+units (they grow with the zoom), lines are logical pixels (as the card
+border).
+
+- `SILHOUETTE`: `"note"` (corners of radius 2, the bottom right corner cut
+  and folded: a triangle of 18 in the color mixed 22 % into the fill, no
+  shadow), `"bubble-left"` and `"bubble-right"` (corners of radius 14, a
+  corner of radius 4 and a tail of 16 x 12 below the card, 6 from the
+  side), `"letter"` (corners of radius 4, a V flap line from the top
+  corners to 8 below the middle of the top side, a fill of 7 % of the
+  color above it), `"ticket"` (corners of radius 6, two half-circle
+  notches of radius 9 in the middle of the left and right sides, the board
+  shows in them), `"tab"` (a folder tab of 18 above the top left corner,
+  with corners of radius 6, a band of 2 logical pixels in the color at its
+  top and LABEL in it; 40 wide without a label; the top left corner of the
+  card is square).
+- `OUTLINE`: `"rail"` (a bar of 3 logical pixels in the color on the left
+  side), `"dashed"` (dashes of 4 and gaps of 3 logical pixels, the border
+  color mixed 65 % toward the color), `"double"` (two lines of the border
+  width with the fill between them, the border color mixed 60 % toward the
+  color).
+- `HALO`: non-nil: a soft static glow in the color around the card (a ring
+  of 1 logical pixel and a Gaussian glow out to 22 logical pixels).
+- `MARK`: `"stamp"` (a round rubber stamp of 44: two rings and the icon,
+  tilted by 8 degrees, at the top right over the text, the color mixed 22 %
+  toward the title color, the rings with an uneven opacity of about 0.6),
+  `"sticker"` (a disc of 24 over the top right corner, a ring in the
+  background color, the color 12 % darker, a white icon), `"badge"` (a pill
+  of 18 high on the top side at the left, with LABEL, or the icon without a
+  label), `"watermark"` (the icon at 9 % opacity, 12 % in a dark theme, in
+  the bottom right part of the card, under the text, as high as 0.75 of the
+  card).
+- `ICON`: the absolute file name of the icon of the mark, an image file
+  read as in `set-node-image` (same cache). The module paints its alpha in
+  the color of the mark, with thicker lines for the small marks.
+- `LABEL`: a string or nil, the text of a badge and of a tab, in the theme
+  font at 0.8 of its size.
+- `SURFACE`: `"tint"` (the fill mixed 8 % toward the color, 10 % in a dark
+  theme), `"lined"` (a line of 1 logical pixel at 30 % of the color above
+  each line of the body, and one under the title), `"grid"` (lines every
+  12 at 13 % of the color, 9 % in a dark theme), `"hatched"` (lines at 45
+  degrees, 1.5 wide every 8, at 24 % of the color, 13 % in a dark theme),
+  `"striped"` (the fill 2.5 % toward the title color, lines at -45
+  degrees, 1 wide every 6, at 7 % of the title color). The line textures
+  come from a tile of whole pixels: their period is rounded to a pixel.
+- `PRESENCE`: `"faded"` (the colors of the card mix 45 % toward the
+  background, as the focus fade: the look of an opacity of 0.55 on a
+  plain background, without a group; no halo; the mark keeps its
+  colors), `"struck"` (a line of 1.5 logical pixels through the title, the
+  title color mixed 45 % toward the fill), `"raised"` (the shadow of a
+  lifted card at full opacity, see the `"lift"` effect), `"flat"` (no
+  shadow).
+- `STACK`: an integer: 2 or more draws two sheets behind the card, moved by
+  4 and 8 down and to the right, with the fill, the border and the shadow
+  of the card. A smaller number draws no sheet. A negative number is an
+  error.
+- `COLOR`: the color of the style. Nil: a tone of the node color (the tone
+  of an edge color, see "Look"), or the selection color without a node
+  color. The focus fades it as the other colors.
+
+Zoom: under a user zoom of 0.4 (ZOOM over the pixel scale), the halo, the
+lined, grid, hatched and striped textures and the watermark do not draw.
+The silhouette, the outline, the tint and the marks stay. A stamp keeps
+at least 24 logical pixels on the screen, a sticker 22 and the height of
+a badge 16: under these sizes the mark grows on the card. The stamp moves
+up to the middle of the card height on a small card.
+
+Rules:
+
+- An unknown name, a vector of another length or an unknown ID is an
+  error. The style does not change then.
+- `put-node`, `move-node`, `raise-node`, `set-node-box` and `set-nodes`
+  keep the style of an ID that stays. `remove-node` removes it.
+- The hit test, `rary-core-bounds` and the minimap do not use the style.
+- The partial redraw adds the reach of the style out of the node box (the
+  halo, the sheets, the tab, the tail, the sticker and the badge) to the
+  box of the node.
 
 ## Images
 
@@ -642,8 +728,8 @@ Look (all colors come from the theme, so light and dark themes both work):
   other pixels stay.
 - The module finds the changes itself. Each draw keeps a copy of what each
   node, edge, decor item, HUD text and overlay looked like and of the canvas
-  box that it covered (a node with its shadow, glow, ring, ports, handle and
-  label, an edge as a chain of boxes of at most 96 pixels along its curve
+  box that it covered (a node with its shadow, glow, ring, ports, handle,
+  label and card style, an edge as a chain of boxes of at most 96 pixels along its curve
   with its head and label pill). The old and the new boxes of each changed
   element are dirty, with 2 pixels of margin. The toolbar, the action bar,
   the popover, the link preview and the selection frame are dirty at each

@@ -39,6 +39,7 @@ and checks its SHA-256 sum. No Emacs with canvas yet: see
 - [Action bar](#action-bar)
 - [Images](#images)
 - [Images in cards](#images-in-cards)
+- [Node styles](#node-styles)
 - [Groups](#groups)
 - [Linking](#linking)
 - [Edge styles](#edge-styles)
@@ -765,6 +766,69 @@ in the text flow.
 The source of an editor of a node with a source names its images
 relative to the source file. Such an editor refuses an image while the
 board has no file: the source file would name a temporary file.
+
+## Node styles
+
+A style changes how a card looks: its shape, its outline, a glow, a
+mark, a texture, its presence and a stack. A client maps its own
+meaning to a style, for example a tag of a note.
+
+![The 10 presets of the Toko tag styles and 3 combinations on a light board: note, bubble, letter, ticket, tab, stamp, sticker, dashed, rail with a halo, watermark, and a stack of 7 cards](docs/node-styles.png)
+
+Give the node key `:style`, a plist, to `rary-add-node` or
+`rary-update-node`:
+
+```elisp
+(rary-add-node :title "Fix login loop on Safari" :text "Users on Safari 17 loop on /login."
+               :style '(:outline rail :halo t :mark sticker :icon exclamation :color "#f43f5e"))
+(rary-update-node "n3" :style '(:silhouette note :surface lined :color "#f59e0b"))
+(rary-update-node "n3" :style nil)      ; no style
+```
+
+All keys are optional. A nil value is the same as no key.
+
+| Key | Values | Look |
+|---|---|---|
+| `:silhouette` | `note` | Square corners, the bottom right corner folded, no shadow. |
+| | `bubble-left`, `bubble-right` | Round corners and a speech bubble tail below the card, at the left or the right. |
+| | `letter` | A thin V flap line at the top. |
+| | `ticket` | Two half-circle notches on the left and right sides. |
+| | `tab` | A folder tab above the top left corner, with `:label` in it. |
+| `:outline` | `rail` | A 3 pixel bar in the color on the left side. |
+| | `dashed`, `double` | A dashed or a double border, tinted by the color. |
+| `:halo` | non-nil | A soft static glow in the color around the card. |
+| `:mark` | `stamp` | A round rubber stamp with the icon, tilted, at the top right, over the text. |
+| | `sticker` | A filled disc with a white icon over the top right corner. |
+| | `badge` | A small pill on the top side at the left: `:label`, or the icon. |
+| | `watermark` | A large pale icon in the bottom right part, under the text. |
+| `:icon` | `check`, `lock`, `hourglass`, `exclamation`, `question`, `bot`, `lightbulb`, `star`, `flag`, `pin` | The icon of the mark (`icons/marks/`). |
+| `:label` | a short string | The text of a badge (in place of the icon) and of a tab, for example `"7 cards"`. |
+| `:surface` | `tint` | A light wash of the color. |
+| | `lined`, `grid`, `hatched`, `striped` | Fine lines at a low opacity under the text. |
+| `:presence` | `faded` | The card fades to about 55 %, with no halo; the mark stays sharp. |
+| | `struck`, `raised`, `flat` | A line through the title, a stronger shadow, no shadow. |
+| `:stack` | an integer, 2 or more | Two sheets behind the card, 4 and 8 to the bottom right. |
+| `:color` | `#xRRGGBB` or `"#RRGGBB"` | The color of the style. Default: a tone of the node color, else the selection color of the theme. |
+
+- An unknown key or value signals an error, and the node does not
+  change.
+- A style change is a change of the box: the text is not laid out
+  again. Undo restores the old style. The board file saves the style
+  as a JSON object (`"style":{"outline":"rail","halo":true}`).
+- Only a `card` draws its style. The hit test, the bounds and the
+  minimap do not use it.
+- Under 40 % of zoom, the halo, the line textures and the watermark go
+  away. The silhouette, the outline, the tint and the marks stay, and a
+  mark keeps its size on the screen, so it grows on the small card.
+- The colors work in light and dark themes: the outlines mix the style
+  color with the border color of the theme, the marks and the tab text
+  with its title color.
+- `examples/styles.rary` shows the 10 presets of the Toko tag styles and
+  3 combinations. `cargo run --release --example styles` writes the
+  same looks to `out/styles*.png`, and `cargo run --release --example
+  bench -- styles` measures a board where half of the 500 cards have a
+  style.
+- Module: `rary-core-set-node-style` (docs/module-api.md, "Card styles").
 
 ## Groups
 
@@ -1814,6 +1878,12 @@ contract between Emacs Lisp and the module is in
   else it shows "Cannot read the image". rary does not convert a linked
   file when it opens a board: that would run an external program on a
   file that the board names. Insert image converts it to PNG.
+- A node style has one color for all its parts: a client that gives
+  each part its own color (as Toko does for each tag) cannot show it.
+  The halo is static, and its glow has a size in screen pixels. The
+  silhouette does not move the text: the letter flap is only 8 high
+  above the title, and a tab, a tail or a sticker can cover a node that
+  is close. The hit test does not see these parts.
 - `rary-clean-assets` counts only the boards that are open: a board
   file that is not open and names files of the same assets directory
   does not keep them.
