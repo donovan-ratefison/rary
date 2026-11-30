@@ -5,8 +5,8 @@
 ;;; Commentary:
 
 ;; A panel is a dialog on the canvas of a board: a title, sections of
-;; items (a choice list, a segmented control, a switch, a paragraph,
-;; key hints) and buttons.  The module draws it above all, with a scrim
+;; items (a choice list, a segmented control, a switch, a text field, a
+;; paragraph, key hints) and buttons.  The module draws it above all, with a scrim
 ;; when it is centered.  While it shows, the keys and the mouse of the
 ;; board go to the panel.  Entry points: `rary-show-panel',
 ;; `rary-panel-update' and `rary-hide-panel'.
@@ -63,6 +63,11 @@
 (defvar-local rary-panel--bar-timer nil "Timer of the fade out of the scroll bar, or nil.")
 (defvar-local rary-panel--hint-on nil
   "Non-nil when the empty hint shows or fades in, nil when it fades out or is off.")
+(defvar-local rary-panel--edit nil
+  "The edit of a field that runs, a list (TOKEN KEY OLD), or nil.
+TOKEN is the catch tag of the minibuffer read, KEY the key of the
+field and OLD its value before the edit.")
+(defvar-local rary-panel--caret 0 "Char index of the caret in the field in edit.")
 
 ;;; Spec
 
@@ -110,6 +115,16 @@ WHAT names the plist in the message."
        (rary-panel--need (stringp (plist-get item :label)) "toggle :label" item)
        (rary-panel--need (string-or-null-p (plist-get item :detail)) "toggle :detail" item)
        (rary-panel--need (memq (plist-get item :value) '(nil t)) "toggle :value (t or nil)" item))
+      ('field
+       (rary-panel--plist item '(:type :key :label :value :placeholder :detail :history :completions :submit)
+                          "item")
+       (dolist (k '(:value :label :placeholder :detail))
+         (rary-panel--need (string-or-null-p (plist-get item k)) (format "field %s" k) item))
+       (rary-panel--need (symbolp (plist-get item :history)) "field :history (a symbol)" item)
+       (rary-panel--need (and (proper-list-p (plist-get item :completions))
+                              (cl-every #'stringp (plist-get item :completions)))
+                         "field :completions (a list of strings)" item)
+       (rary-panel--need (memq (plist-get item :submit) '(nil t)) "field :submit (t or nil)" item))
       ('text
        (rary-panel--plist item '(:type :text :face) "item")
        (rary-panel--need (stringp (plist-get item :text)) "text :text" item)
@@ -120,8 +135,8 @@ WHAT names the plist in the message."
                               (cl-every (lambda (r) (and (consp r) (stringp (car r)) (stringp (cdr r))))
                                         (plist-get item :rows)))
                          "keys :rows, need ((KEY . DESCRIPTION) ...)" item))
-      (_ (error "Bad panel item :type %S, need choice, chips, toggle, text or keys" type)))
-    (when (memq type '(choice chips toggle))
+      (_ (error "Bad panel item :type %S, need choice, chips, toggle, field, text or keys" type)))
+    (when (memq type '(choice chips toggle field))
       (rary-panel--need (and (plist-get item :key) (symbolp (plist-get item :key))) "item :key" item))))
 
 (defun rary-panel--check (spec)
@@ -181,10 +196,16 @@ The items are those of all sections, in order."
     (and v (cl-position v (rary-panel--choices item)
                         :key (lambda (r) (plist-get r :value)) :test #'equal))))
 
+(defun rary-panel--initial (item)
+  "Return the :value of ITEM, with \"\" for a field without a value."
+  (if (eq (plist-get item :type) 'field)
+      (or (plist-get item :value) "")
+    (plist-get item :value)))
+
 (defun rary-panel--focusable ()
   "Return the keys of the items that take the focus, in order."
   (cl-loop for i in rary-panel--items
-           when (memq (plist-get i :type) '(choice chips toggle)) collect (plist-get i :key)))
+           when (memq (plist-get i :type) '(choice chips toggle field)) collect (plist-get i :key)))
 
 (defun rary-panel--values ()
   "Return the alist (KEY . VALUE) of all items with a value, in order."
@@ -226,6 +247,12 @@ The items are those of all sections, in order."
                 ('toggle (vector "toggle" (plist-get item :label)
                                  (funcall s (plist-get item :detail))
                                  (alist-get (plist-get item :key) rary-panel--values)))
+                ('field (let ((key (plist-get item :key)))
+                          (vector "field" (funcall s (plist-get item :label))
+                                  (alist-get key rary-panel--values)
+                                  (funcall s (plist-get item :placeholder))
+                                  (funcall s (plist-get item :detail))
+                                  (and (eq key (nth 1 rary-panel--edit)) rary-panel--caret))))
                 ('text (vector "text" (plist-get item :text)
                                (symbol-name (or (plist-get item :face) 'normal))))
                 ('keys (vector "keys" (vconcat (mapcar (lambda (r) (vector (car r) (cdr r)))
@@ -329,6 +356,7 @@ turn off `rary-panel--mode'."
   "Forget the panel and fade it out.
 The keys and the mouse stay with the panel until the end of the fade.
 The body keeps its scroll during the fade."
+  (rary-panel--drop-edit)
   (setq rary-panel--spec nil rary-panel--callback nil rary-panel--items nil
         rary-panel--values nil rary-panel--scroll nil rary-panel--focus nil)
   (rary-panel--reset-scroll)
@@ -449,6 +477,15 @@ SPEC is a plist:
   (:type chips :key K :options OPTIONS :value V): a segmented control.
     An option is a plist (:value V :label S :disabled BOOL).
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
+  (:type field :key K :label S :value STRING :placeholder S :detail S
+    :history SYMBOL :completions LIST :submit BOOL): a one-line text
+    box.  :label shows above it, :detail dim below it, :placeholder
+    dim in it while the text is empty.  :value nil is \"\".  The
+    minibuffer edits the text (see below) with :label as prompt and
+    :history as history variable; with :completions, a list of
+    strings, it is `completing-read' with no required match.  With
+    :submit t, the \`RET' that ends an edit also presses the primary
+    button.
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
@@ -462,7 +499,8 @@ SPEC is a plist:
 CALLBACK is called with ACTION and VALUES.  ACTION is the key of a
 pressed button, `cancel' (`<escape>', \\`C-g', a click out of the
 panel), or `change' after each change of a value.  VALUES is the
-alist (KEY . VALUE) of the choice, chips and toggle items.  A button
+alist (KEY . VALUE) of the choice, chips, toggle and field items (the
+value of a field is a string).  A button
 or a cancel closes the panel before the call.  A value such as
 `custom' is a normal value: the client decides what to do with it.
 
@@ -473,6 +511,16 @@ turns a switch, `RET' presses the primary button, a digit 1 to 9
 selects that row of the focused choice list.  A double click on a row
 presses the primary button.  The keys of Emacs that the board does not
 bind still work.
+
+A field is edited in the minibuffer, and the panel shows its text and
+its caret at each command: all the editing keys of Emacs work.  A
+click on the field, `RET' on the focused field or a printing character
+on it (the first input, after the value) starts an edit.  The callback
+gets `change' at each change of the text.  `RET' ends the edit, `TAB'
+and `S-TAB' (without :completions) end it and move the focus, `C-g'
+and `<escape>' cancel it: the value before the edit comes back.  A
+click on the panel or the board ends the edit, then acts.  A panel
+that closes ends the edit.
 
 A panel is never taller than the canvas less a margin.  When its
 sections do not fit, the header and the buttons stay in place and the
@@ -485,13 +533,14 @@ an icon file cannot be read, else t."
   (rary--check)
   (cl-check-type callback function)
   (let ((items (rary-panel--check spec)))
+    (rary-panel--drop-edit)
     (setq rary-panel--spec spec
           rary-panel--callback callback
           rary-panel--items items
           rary-panel--scroll nil
           rary-panel--values (cl-loop for i in items
                                       when (plist-get i :key)
-                                      collect (cons (plist-get i :key) (plist-get i :value)))
+                                      collect (cons (plist-get i :key) (rary-panel--initial i)))
           rary-panel--focus (or (plist-get spec :focus) (car (rary-panel--focusable))))
     (dolist (i items)
       (when (and (eq (plist-get i :type) 'choice) (rary-panel--index i))
@@ -517,8 +566,9 @@ an icon file cannot be read, else t."
 SPEC is as in `rary-show-panel'.  An item with a :value key takes that
 value; an item without it keeps its value when it is still good.  The
 focus stays on its item when that item still exists, and the sections
-keep their scroll.  A bad SPEC
-signals an error and changes nothing.  Signal an error when no panel
+keep their scroll.  A field in edit stays in edit and keeps the text
+typed, whatever its :value; the edit ends when the field goes.  A bad
+SPEC signals an error and changes nothing.  Signal an error when no panel
 shows.  Return nil when an icon file cannot be read, else t."
   (rary--check)
   (unless rary-panel--spec
@@ -528,22 +578,28 @@ shows.  Return nil when an icon file cannot be read, else t."
     (setq rary-panel--values
           (cl-loop for i in items
                    for k = (plist-get i :key)
+                   for same = (eq (plist-get (rary-panel--item k) :type) (plist-get i :type))
                    when k
-                   collect (cons k (cond ((plist-member i :value) (plist-get i :value))
-                                         ((and (assq k rary-panel--values)
-                                               (eq (plist-get (rary-panel--item k) :type) (plist-get i :type))
-                                               (or (eq (plist-get i :type) 'toggle)
+                   collect (cons k (cond ((and same (eq k (nth 1 rary-panel--edit)))
+                                          ;; The field in edit keeps the text typed.
+                                          (alist-get k rary-panel--values))
+                                         ((plist-member i :value) (rary-panel--initial i))
+                                         ((and (assq k rary-panel--values) same
+                                               (or (memq (plist-get i :type) '(toggle field))
                                                    (cl-member (alist-get k rary-panel--values)
                                                               (rary-panel--choices i)
                                                               :key (lambda (r) (plist-get r :value))
                                                               :test #'equal)))
-                                          (alist-get k rary-panel--values)))))
+                                          (alist-get k rary-panel--values))
+                                         (t (rary-panel--initial i)))))
           rary-panel--spec spec
           rary-panel--items items
           rary-panel--scroll (cl-remove-if-not (lambda (c) (memq (car c) keys)) rary-panel--scroll)
           rary-panel--focus (if (memq rary-panel--focus (rary-panel--focusable))
                                 rary-panel--focus
                               (or (plist-get spec :focus) (car (rary-panel--focusable)))))
+    (unless (eq (plist-get (rary-panel--item (nth 1 rary-panel--edit)) :type) 'field)
+      (rary-panel--drop-edit))
     (dolist (i items)
       (when (and (eq (plist-get i :type) 'choice) (rary-panel--index i))
         (rary-panel--scroll-to i (rary-panel--index i))))
@@ -589,6 +645,7 @@ See `rary-hit'."
           ((equal part "button")
            (list 'panel 'button (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))
           ((equal part "toggle") (list 'panel 'toggle (plist-get item :key)))
+          ((equal part "field") (list 'panel 'field (plist-get item :key)))
           (t (list 'panel (plist-get item :type) (plist-get item :key)
                    (plist-get (nth i (rary-panel--choices item)) :value))))))
 
@@ -596,7 +653,7 @@ See `rary-hit'."
   "Show the hover look of the panel part or of the board title at PX, PY.
 HIT is the element of `rary-hit'.  This is in `rary-hover-functions'."
   (let* ((spot (and rary-panel--spec px (rary-panel--spot px py)))
-         (v (and spot (member (car spot) '("row" "chip" "toggle" "button")) (vconcat spot))))
+         (v (and spot (member (car spot) '("row" "chip" "toggle" "field" "button")) (vconcat spot))))
     (unless (equal v rary-panel--hover)
       (setq rary-panel--hover v)
       (rary-core-set-panel-hover rary--board v)
@@ -630,23 +687,35 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
      (let ((key (plist-get (nth n rary-panel--items) :key)))
        (setq rary-panel--focus key)
        (rary-panel--set key (not (alist-get key rary-panel--values)))))
+    (`("field" ,n ,_)
+     (setq rary-panel--focus (plist-get (nth n rary-panel--items) :key))
+     (rary-panel--send)
+     (rary-panel--reveal)
+     (rary-panel--edit-field rary-panel--focus))
     (`("button" ,n ,_)
      (rary-panel--press (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))))
 
 (defun rary-panel-click (event)
   "Act on the panel part under the mouse press EVENT, after its release.
-A click out of the panel cancels it."
+A click out of the panel cancels it.  During the edit of a field, end
+the edit first."
   (interactive "e")
-  (let* ((xy (rary--event-xy event))
-         (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy)))))
-    ;; The release of the press.  It must not reach the board.
-    (while (let ((ev (read-event)))
-             (and ev (or (mouse-movement-p ev)
-                         (memq 'down (event-modifiers ev))))))
-    (rary-panel--act spot (memq 'double (event-modifiers event)))
-    ;; An item at the edge of the body scrolls into view.
-    (when (member (car spot) '("row" "chip" "toggle"))
-      (rary-panel--reveal))))
+  ;; During an edit, the minibuffer is the current buffer.
+  (with-current-buffer (if (minibufferp) (window-buffer (posn-window (event-start event))) (current-buffer))
+    (if rary-panel--edit
+        ;; The minibuffer is active: the click comes again after the edit.
+        (progn (push event unread-command-events)
+               (throw (car rary-panel--edit) '(click)))
+      (let* ((xy (rary--event-xy event))
+             (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy)))))
+        ;; The release of the press.  It must not reach the board.
+        (while (let ((ev (read-event)))
+                 (and ev (or (mouse-movement-p ev)
+                             (memq 'down (event-modifiers ev))))))
+        (rary-panel--act spot (memq 'double (event-modifiers event)))
+        ;; An item at the edge of the body scrolls into view.
+        (when (member (car spot) '("row" "chip" "toggle"))
+          (rary-panel--reveal))))))
 
 (defun rary-panel--scroll-list (item up)
   "Scroll the choice ITEM by one row, back with UP.
@@ -761,10 +830,25 @@ With LEFT, select the previous option."
       (rary-panel--reveal))))
 
 (defun rary-panel-accept ()
-  "Press the primary button of the panel."
+  "Press the primary button of the panel, or edit the focused field."
   (interactive)
-  (when-let* ((key (and rary-panel--spec (rary-panel--primary))))
-    (rary-panel--press key)))
+  (if (eq (plist-get (rary-panel--focused) :type) 'field)
+      (rary-panel--edit-field rary-panel--focus)
+    (when-let* ((key (and rary-panel--spec (rary-panel--primary))))
+      (rary-panel--press key))))
+
+(defvar-local rary-panel--keys nil
+  "The keys of the panel before `rary-panel-char' takes the printing characters.")
+
+(defun rary-panel-char ()
+  "Edit the focused field with the typed character as first input.
+Without a focused field, run the panel command of that character."
+  (interactive)
+  (if (eq (plist-get (rary-panel--focused) :type) 'field)
+      (rary-panel--edit-field rary-panel--focus (string last-command-event))
+    (let ((command (lookup-key rary-panel--keys (vector last-command-event))))
+      (when (commandp command)
+        (call-interactively command)))))
 
 (defun rary-panel-cancel ()
   "Close the panel and call its callback with `cancel'."
@@ -843,7 +927,102 @@ board are bound to `ignore'; the other keys of Emacs still work."
             (define-key map h #'rary-panel-hint-key))))
       (when (current-local-map)
         (rary-panel--shadow map (current-local-map)))
+      ;; A printing character on a focused field starts its edit.
+      (when (cl-find 'field rary-panel--items :key (lambda (i) (plist-get i :type)))
+        (setq-local rary-panel--keys (copy-keymap map))
+        (dotimes (i 95)
+          (define-key map (vector (+ 32 i)) #'rary-panel-char)))
       (push (cons 'rary-panel--mode map) minor-mode-overriding-map-alist))))
+
+;;; Field edit
+
+(defun rary-panel--edit-map (token completions)
+  "Return the minibuffer keys of the edit TOKEN of a field.
+Without COMPLETIONS, `TAB' and `S-TAB' end the edit and move the focus."
+  (let ((map (make-sparse-keymap))
+        (cancel (lambda () (interactive) (throw token '(cancel)))))
+    (define-key map (kbd "C-g") cancel)
+    (define-key map (kbd "<escape>") cancel)
+    (unless completions
+      (define-key map (kbd "TAB")
+                  (lambda () (interactive) (throw token (list 'next (minibuffer-contents-no-properties)))))
+      (define-key map (kbd "<backtab>")
+                  (lambda () (interactive) (throw token (list 'back (minibuffer-contents-no-properties))))))
+    map))
+
+(defun rary-panel--mirror (board token)
+  "Show the minibuffer text and caret in the field of the edit TOKEN of BOARD.
+This is in the `post-command-hook' of the minibuffer.  When the edit
+was dropped (the panel closed or lost the field), end the read."
+  (let ((text (minibuffer-contents-no-properties))
+        (caret (max 0 (- (point) (minibuffer-prompt-end))))
+        (live (lambda () (and (buffer-live-p board)
+                              (eq (car (buffer-local-value 'rary-panel--edit board)) token)))))
+    (unless (funcall live)
+      (throw token '(closed)))
+    (with-current-buffer board
+      (setq rary-panel--caret caret)
+      ;; The callback can update the panel, or close it.
+      (unless (rary-panel--set (nth 1 rary-panel--edit) text)
+        (rary-panel--send)))
+    (unless (funcall live)
+      (throw token '(closed)))))
+
+(defun rary-panel--drop-edit ()
+  "End the edit of a field with no commit: the panel closed or lost the field.
+The read of the minibuffer ends at the next command or timer."
+  (when-let* ((token (car rary-panel--edit)))
+    (setq rary-panel--edit nil)
+    (run-at-time 0 nil (lambda ()
+                         (when (eq (car token) 'edit)
+                           (throw token '(closed)))))))
+
+(defun rary-panel--edit-field (key &optional first)
+  "Edit the field KEY in the minibuffer; the panel shows the text.
+FIRST is a string after the value at the start, or nil.  Return when
+the edit ends."
+  (let* ((board (current-buffer))
+         (item (rary-panel--item key))
+         (old (alist-get key rary-panel--values))
+         (completions (plist-get item :completions))
+         (token (list 'edit))
+         (map (rary-panel--edit-map token completions))
+         (prompt (format "%s: " (or (plist-get item :label) key)))
+         (init (concat old first))
+         (hist (plist-get item :history))
+         (result nil))
+    (setq rary-panel--edit (list token key old)
+          rary-panel--focus key)
+    (unwind-protect
+        (setq result
+              (catch token
+                (condition-case nil
+                    (minibuffer-with-setup-hook
+                        (lambda ()
+                          (use-local-map (make-composed-keymap map (current-local-map)))
+                          ;; The command loop of the minibuffer runs it at its start too.
+                          (add-hook 'post-command-hook
+                                    (lambda () (rary-panel--mirror board token)) nil t))
+                      (list 'commit
+                            (if completions
+                                (completing-read prompt completions nil nil init hist)
+                              (read-from-minibuffer prompt init nil nil hist))))
+                  (quit '(cancel)))))
+      (setcar token 'done))
+    (when (buffer-live-p board)
+      (with-current-buffer board
+        (when (eq (car rary-panel--edit) token)
+          (setq rary-panel--edit nil)
+          (pcase result
+            ('(cancel) (unless (rary-panel--set key old) (rary-panel--send)))
+            (`(,how ,text)
+             (unless (rary-panel--set key text) (rary-panel--send))
+             (pcase how
+               ('next (rary-panel-next-item))
+               ('back (rary-panel-previous-item))
+               ('commit (when (and (plist-get item :submit) rary-panel--spec (rary-panel--primary))
+                          (rary-panel--press (rary-panel--primary))))))
+            (_ (rary-panel--send))))))))
 
 ;;; Board title
 

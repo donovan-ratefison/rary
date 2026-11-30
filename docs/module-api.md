@@ -623,6 +623,7 @@ Rules:
   | `["choice" ROWS SELECTED SCROLL RADIO]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED]` (DETAIL and BADGE strings, `""` for none). SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. RADIO (optional, default t): nil for the rows of a menu, with no radio mark and no fill for the selected row; the focus ring stays. |
   | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED]`. SELECTED: an index or nil. |
   | `["toggle" LABEL DETAIL ON]` | A switch: ON non-nil is on. |
+  | `["field" LABEL VALUE PLACEHOLDER DETAIL CARET]` | A one-line text box, 34 logical pixels high, with LABEL above it and DETAIL (small, dim) below it; `""` for none. VALUE shows in the box, with an ellipsis when it is too long; PLACEHOLDER shows dim while VALUE is `""`. CARET: nil, or the character index (0 or more, clamped to the end) of a thin caret in the title color: during an edit. The text then has no ellipsis and moves left so that the caret shows; the box clips it. The focus ring is on the box edge. |
   | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |
   | `["keys" ROWS]` | ROWS: a vector of `[KEY DESCRIPTION]`. |
 
@@ -667,8 +668,8 @@ Rules:
 
 `(rary-core-set-panel-hover BOARD HOVER)`
 
-- HOVER `[PART N I]` with PART `"row"`, `"chip"`, `"toggle"` or `"button"`
-  gives that part a hover look. nil: none.
+- HOVER `[PART N I]` with PART `"row"`, `"chip"`, `"toggle"`, `"field"`
+  (a darker border) or `"button"` gives that part a hover look. nil: none.
 
 `(rary-core-set-panel-fade BOARD ALPHA RISE)`
 
@@ -894,7 +895,7 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
-| `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"button"` (button N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
+| `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"field"` (the box of the field item N), `"button"` (button N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
 | `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 

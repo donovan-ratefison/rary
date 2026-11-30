@@ -13,8 +13,9 @@
 ;; send dialog, `a' shows it next to the selected card, `m' shows a
 ;; menu of actions next to it, `?' (or a click on the title) shows the
 ;; help panel, `E' empties the board to show the empty hint, `n' adds a
-;; card.  The dialog changes its preview
-;; when the context changes.
+;; card.  The dialog changes its preview when the context changes.  It
+;; has two text fields: a model name with completions, and extra
+;; arguments that send with RET.
 
 ;;; Code:
 
@@ -51,7 +52,10 @@
         :items ((:type chips :key model :value default
                  :options ((:value default :label "Default") (:value opus :label "opus")
                            (:value sonnet :label "sonnet") (:value haiku :label "haiku")
-                           (:value custom :label "Custom...")))))
+                           (:value custom :label "Custom...")))
+                (:type field :key model-name :label "Custom model" :value ""
+                 :placeholder "Type a model name"
+                 :completions ("claude-opus-4" "claude-sonnet-4" "claude-haiku-4"))))
        (:label "Context"
         :items ((:type chips :key context :value ,context
                  :options ((:value card :label "This card") (:value last :label "Last exchange")
@@ -65,6 +69,9 @@
        (:label "Options"
         :items ((:type toggle :key notify :label "Notify me at the end"
                  :detail "A desktop notification when the agent stops." :value t)
+                (:type field :key args :label "Extra arguments" :value ""
+                 :placeholder "--verbose" :submit t
+                 :detail "RET in this field sends the card.")
                 (:type toggle :key tests :label "Run the tests after"
                  :detail "The agent runs make test before it stops.")
                 (:type toggle :key thread :label "Open the thread"
@@ -87,8 +94,9 @@
                  (dolist (item (plist-get sec :items))
                    (cl-remf item :value)))
                (rary-panel-update spec)))
-    ('send (message "Send to %s, model %s, context %s, %s"
+    ('send (message "Send to %s, model %s %s, args %S, context %s, %s"
                     (alist-get 'agent values) (alist-get 'model values)
+                    (alist-get 'model-name values) (alist-get 'args values)
                     (alist-get 'context values) (alist-get 'when values)))
     (_ (message "Canceled"))))
 

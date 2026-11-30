@@ -331,6 +331,14 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
                 .collect::<Result<Vec<_>>>()?;
             panel::Item::Keys { rows }
         }
+        "field" => {
+            let v = sized(v, 6, "Field item")?;
+            let caret = v.get::<Option<i64>>(5)?;
+            if caret.is_some_and(|c| c < 0) {
+                return Err(Error::msg(format!("Bad field caret {caret:?}")));
+            }
+            panel::Item::Field { label: v.get(1)?, value: v.get(2)?, placeholder: v.get(3)?, detail: v.get(4)?, caret: caret.map(|c| c as usize) }
+        }
         k => return Err(Error::msg(format!("Bad panel item kind {k}"))),
     };
     Ok((item, ok))

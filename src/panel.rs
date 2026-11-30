@@ -41,6 +41,9 @@ pub enum Item {
     Text { text: String, face: Face },
     /// Key hints: (KEY, DESCRIPTION).
     Keys { rows: Vec<(String, String)> },
+    /// A one-line text box with a LABEL above and a DETAIL below (empty: none). PLACEHOLDER
+    /// shows dim while VALUE is empty. CARET: the char index of the caret during an edit.
+    Field { label: String, value: String, placeholder: String, detail: String, caret: Option<usize> },
 }
 
 pub struct Section {
@@ -83,6 +86,8 @@ pub enum Part {
     Chip,
     /// The toggle item N.
     Toggle,
+    /// The box of the field item N.
+    Field,
     /// Button N.
     Button,
 }
@@ -94,6 +99,7 @@ impl Part {
             Part::Row => "row",
             Part::Chip => "chip",
             Part::Toggle => "toggle",
+            Part::Field => "field",
             Part::Button => "button",
         }
     }
@@ -104,6 +110,7 @@ impl Part {
             "row" => Part::Row,
             "chip" => Part::Chip,
             "toggle" => Part::Toggle,
+            "field" => Part::Field,
             "button" => Part::Button,
             _ => return None,
         })
@@ -204,6 +211,9 @@ const CODE_LINES: usize = 6;
 const KEY_ROW_H: f64 = 28.0;
 const KEY_H: f64 = 22.0;
 const KEY_PAD: f64 = 7.0;
+const FIELD_H: f64 = 34.0;
+const FIELD_PAD: f64 = 10.0;
+const CARET_W: f64 = 1.5;
 const BOTTOM_GAP: f64 = 20.0;
 const FOOT_H: f64 = 60.0;
 const BUTTON_H: f64 = 32.0;
@@ -257,6 +267,8 @@ enum Op {
     /// A soft shadow below a rounded box.
     Shade([f64; 4], f64),
     Text(f64, f64, pango::Layout, u32),
+    /// A text at X, Y, clipped to the box [X Y W H].
+    Clip([f64; 4], f64, f64, pango::Layout, u32),
     Icon([f64; 4], Rc<Image>, u32),
     Disc(f64, f64, f64, u32),
 }
@@ -592,6 +604,54 @@ impl Scene {
                             let (l, _, lh) = self.line(&f.normal, text, cw, true);
                             ops.push(Op::Text(PAD, y, l, if *face == Face::Dim { t.text } else { t.title }));
                             y = (y + lh).round();
+                        }
+                    }
+                    Item::Field { label, value, placeholder, detail, caret } => {
+                        if !label.is_empty() {
+                            let (l, _, lh) = self.line(&f.normal, label, cw, false);
+                            ops.push(Op::Text(PAD, y, l, t.title));
+                            y = (y + lh + 6.0).round();
+                        }
+                        let b = [PAD, y, cw, FIELD_H];
+                        let hov = on(Part::Field, 0);
+                        ops.push(Op::Fill(b, ROW_RADIUS, if dark { soft(0.04) } else { t.fill }, 1.0));
+                        ops.push(Op::Stroke(b, ROW_RADIUS, if hov { mix(t.border, t.text, 0.45) } else { t.border }, 1.0));
+                        let (ix, iw) = (PAD + FIELD_PAD, cw - 2.0 * FIELD_PAD);
+                        let clip = [ix - 2.0, y + 1.0, iw + 4.0, FIELD_H - 2.0];
+                        match caret {
+                            // During an edit: the whole line, moved left so that the caret shows.
+                            Some(c) => {
+                                let l = new_layout(&self.pango, &f.normal, 1.0);
+                                l.set_width(-1);
+                                l.set_single_paragraph_mode(true);
+                                l.set_text(value);
+                                let byte = value.char_indices().nth(*c).map_or(value.len(), |(b, _)| b);
+                                let cx = units(l.index_to_pos(byte as i32).x());
+                                let lh = units(l.size().1);
+                                let dx = (cx + CARET_W - iw).max(0.0).round();
+                                let ty = (y + (FIELD_H - lh) / 2.0).round();
+                                if value.is_empty() && !placeholder.is_empty() {
+                                    let (p, _, _) = self.line(&f.normal, placeholder, iw, false);
+                                    ops.push(Op::Text(ix, ty, p, dim_ink));
+                                }
+                                ops.push(Op::Clip(clip, ix - dx, ty, l, t.title));
+                                ops.push(Op::Fill([ix + cx - dx, ty, CARET_W, lh], 0.0, t.title, 1.0));
+                            }
+                            None => {
+                                let (text, ink) = if value.is_empty() { (placeholder, dim_ink) } else { (value, t.title) };
+                                let (l, _, lh) = self.line(&f.normal, text, iw, false);
+                                ops.push(Op::Text(ix, (y + (FIELD_H - lh) / 2.0).round(), l, ink));
+                            }
+                        }
+                        hits.push(((Part::Field, n, 0), b));
+                        if focus {
+                            ring = Some((b, ROW_RADIUS, 0.0));
+                        }
+                        y += FIELD_H;
+                        if !detail.is_empty() {
+                            let (d, _, dh) = self.line(&f.small, detail, cw, true);
+                            ops.push(Op::Text(PAD, y + 4.0, d, t.text));
+                            y = (y + 4.0 + dh).round();
                         }
                     }
                     Item::Keys { rows } => {
@@ -1094,6 +1154,15 @@ fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<
                 rgb(cr, *c);
                 pangocairo::functions::show_layout(cr, l);
                 cr.identity_matrix();
+            }
+            Op::Clip([bx, by, bw, bh], tx, ty, l, c) => {
+                cr.save()?;
+                cr.rectangle(at(*bx, x), at(*by, y), bw * s, bh * s);
+                cr.clip();
+                text_origin(cr, s, at(*tx, x), at(*ty, y));
+                rgb(cr, *c);
+                pangocairo::functions::show_layout(cr, l);
+                cr.restore()?;
             }
             Op::Icon([bx, by, bw, bh], image, c) => {
                 image::draw(cr, &NodeImage { image: image.clone(), tint: Some(*c), flip: false }, [at(*bx, x), at(*by, y), bw * s, bh * s])?;
@@ -1599,6 +1668,83 @@ mod tests {
         let ink = (b[1] as usize..b[3] as usize).filter(|&y| px[y * 700 + col] != 0xff000000 | s.theme.fill).count();
         assert!(ink > 30, "{ink}");
         assert_ne!(px, plain);
+    }
+
+    /// A panel with one field item and no buttons.
+    fn field_panel(value: &str, placeholder: &str, caret: Option<usize>) -> Panel {
+        let mut p = send_panel(None);
+        p.buttons.clear();
+        p.footer.clear();
+        p.sections = vec![Section {
+            label: String::new(),
+            items: vec![Item::Field { label: "Model".into(), value: value.into(), placeholder: placeholder.into(), detail: "Any model name".into(), caret }],
+        }];
+        p
+    }
+
+    /// The pixels of the box B [X0 Y0 X1 Y1] in PX, a canvas 900 pixels wide.
+    fn area(px: &[u32], b: [f64; 4]) -> Vec<u32> {
+        (b[1] as usize..b[3] as usize).flat_map(|y| (b[0] as usize..b[2] as usize).map(move |x| px[y * 900 + x])).collect()
+    }
+
+    #[test]
+    fn field_draws_its_box_placeholder_caret_and_scroll() {
+        let mut s = Scene::default();
+        let t = s.theme.clone();
+        s.chrome.set_panel(Some(field_panel("", "Type a model", None)));
+        let empty = render(&mut s, 900, 600);
+        let b = s.chrome.panel_map.as_ref().unwrap().1.iter().find(|h| h.0 == (Part::Field, 0, 0)).unwrap().1;
+        assert_eq!(b[2] - b[0], 480.0 - 2.0 * PAD);
+        assert_eq!(b[3] - b[1], FIELD_H);
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        assert_eq!(s.panel_hit(cx, cy), Some(Some((Part::Field, 0, 0))));
+        // The focus ring on the left edge of the box.
+        assert!(near(empty[cy as usize * 900 + b[0] as usize], t.selection, 40), "{:x}", empty[cy as usize * 900 + b[0] as usize]);
+        // The placeholder is dim: some ink, none as dark as the title color.
+        let inner = [b[0] + 8.0, b[1] + 4.0, b[2] - 8.0, b[3] - 4.0];
+        let ink = |px: &[u32]| area(px, inner).iter().map(|p| 255 - (p & 0xff) as i32).max().unwrap();
+        let dim = ink(&empty);
+        assert!(dim > 40 && dim < 200, "{dim}");
+        s.chrome.set_panel(Some(field_panel("sonnet", "Type a model", None)));
+        let value = render(&mut s, 900, 600);
+        assert!(ink(&value) > dim + 30, "{} {dim}", ink(&value));
+        // A caret at the end of the value: a thin column of the title color after the text.
+        let caret = |px: &[u32]| (inner[0] as usize..inner[2] as usize).filter(|&x| (b[1] as usize + 10..b[3] as usize - 10).all(|y| near(px[y * 900 + x], t.title, 60))).collect::<Vec<_>>();
+        assert!(caret(&value).is_empty());
+        s.chrome.set_panel(Some(field_panel("sonnet", "Type a model", Some(6))));
+        let edit = render(&mut s, 900, 600);
+        let c = caret(&edit);
+        assert!(!c.is_empty() && c.len() <= 3 && (c[0] as f64) < cx, "{c:?}");
+        // A long value: an ellipsis keeps the text in the box. During an edit with the caret at
+        // the end, the text moves left: the caret is at the right end of the box, and the
+        // start of the text does not show.
+        let long = "a-very-long-model-name-".repeat(6);
+        s.chrome.set_panel(Some(field_panel(&long, "", None)));
+        let cut = render(&mut s, 900, 600);
+        s.chrome.set_panel(Some(field_panel(&long, "", Some(long.chars().count()))));
+        let moved = render(&mut s, 900, 600);
+        let c = caret(&moved);
+        assert!(!c.is_empty() && c[0] as f64 > b[2] - FIELD_PAD - 6.0, "{c:?}");
+        let head = [b[0] + FIELD_PAD, b[1] + 4.0, b[0] + FIELD_PAD + 40.0, b[3] - 4.0];
+        assert_ne!(area(&cut, head), area(&moved, head));
+        // No ink out of the box: the panel fill at the right of the box.
+        assert!((b[1] as usize..b[3] as usize).all(|y| near(moved[y * 900 + b[2] as usize + 4], t.fill, 1)));
+        // A caret at the start of the long value: no move, the start shows as without edit.
+        s.chrome.set_panel(Some(field_panel(&long, "", Some(0))));
+        let start = render(&mut s, 900, 600);
+        let head = [b[0] + FIELD_PAD + 4.0, b[1] + 4.0, b[0] + FIELD_PAD + 40.0, b[3] - 4.0];
+        assert_eq!(area(&cut, head), area(&start, head));
+        // A hover darkens the border.
+        s.chrome.set_panel(Some(field_panel("x", "", None)));
+        s.chrome.hover = Some((Part::Field, 0, 0));
+        let mut p = field_panel("x", "", None);
+        p.focus = None;
+        s.chrome.set_panel(Some(p));
+        let hov = render(&mut s, 900, 600);
+        s.chrome.hover = None;
+        let plain = render(&mut s, 900, 600);
+        let edge = (cy as usize) * 900 + b[0] as usize;
+        assert!((hov[edge] & 0xff) < (plain[edge] & 0xff), "{:x} {:x}", hov[edge], plain[edge]);
     }
 
     #[test]

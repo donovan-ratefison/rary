@@ -13,6 +13,7 @@
 (require 'ert)
 (require 'rary)
 (require 'rary-panel)
+(require 'ert-x)
 
 (declare-function rary-test--drag "rary-test" (events))
 
@@ -513,6 +514,171 @@ PART is a string as `rary-panel--spot' gives it."
         (should (= rary-panel--hint-alpha 1.0))
         (rary-set-empty-hint nil nil nil)
         (should-not (car sent))))))
+
+;;; Field
+
+(defun rary-panel-test--field-spec (&rest plist)
+  "Return a panel with a name field, a model field and a send button.
+The keys of PLIST go in the name field."
+  (list :title "Agent"
+        :sections (list (list :items (list (append plist
+                                                   (list :type 'field :key 'name :label "Name"
+                                                         :value "ab" :placeholder "A name"))
+                                           (list :type 'toggle :key 'clear :label "Clear")
+                                           (list :type 'field :key 'model :label "Model"
+                                                 :completions '("opus" "sonnet") :submit t))))
+        :buttons (list (list :key 'send :label "Send" :primary t))))
+
+(defmacro rary-panel-test--keys (keys &rest body)
+  "Run BODY with KEYS (a `kbd' string) as the next input events."
+  (declare (indent 1))
+  `(ert-simulate-keys (kbd ,keys) ,@body))
+
+(ert-deftest rary-panel-test-field-spec ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (should (rary-show-panel (rary-panel-test--field-spec) #'cb))
+      (should (equal (rary-panel-values) '((name . "ab") (clear) (model . ""))))
+      (dolist (bad '((:value 3) (:label x) (:placeholder 1) (:detail 2) (:history "h")
+                     (:completions ("a" 1)) (:completions "a") (:submit 1) (:color 1)
+                     (:value "a" . "b")))
+        (should-error (rary-show-panel (apply #'rary-panel-test--field-spec bad) #'cb))
+        (should-error (rary-panel-update (apply #'rary-panel-test--field-spec bad))))
+      (should-error (rary-show-panel '(:title "A" :sections ((:items ((:type field :value "a"))))) #'cb))
+      (should-error (rary-show-panel '(:title "A" :sections ((:items ((:type field :key a :value "a")
+                                                                    (:type field :key a :value "b")))))
+                                     #'cb))
+      ;; The module vector of a field: no caret out of an edit.
+      (let ((sent nil)
+            (real (symbol-function 'rary-core-set-panel)))
+        (cl-letf (((symbol-function 'rary-core-set-panel)
+                   (lambda (b v) (push v sent) (funcall real b v))))
+          (rary-show-panel (rary-panel-test--field-spec :detail "Shown below") #'cb))
+        (should (equal (aref (aref (aref (aref (car sent) 5) 0) 1) 0)
+                       ["field" "Name" "ab" "A name" "Shown below" nil])))
+      ;; An update keeps a field value without :value, and takes a new :value.
+      (rary-panel-update '(:title "A" :sections ((:items ((:type field :key name))))))
+      (should (equal (rary-panel-values) '((name . "ab"))))
+      (rary-panel-update '(:title "A" :sections ((:items ((:type field :key name :value nil))))))
+      (should (equal (rary-panel-values) '((name . ""))))
+      (should-not calls))))
+
+(ert-deftest rary-panel-test-field-edit ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (rary-panel-test--field-spec) #'cb)
+      (should (eq rary-panel--focus 'name))
+      ;; RET starts the edit; each key changes the value; RET commits.
+      (let ((carets nil)
+            (real (symbol-function 'rary-core-set-panel)))
+        (cl-letf (((symbol-function 'rary-core-set-panel)
+                   (lambda (b v) (push (aref (aref (aref (aref v 5) 0) 1) 0) carets) (funcall real b v))))
+          (rary-panel-test--keys "c d C-b RET"
+            (rary-panel-test--key "RET")))
+        ;; The panel showed the text and the caret at each command, and no caret after.
+        (should (equal (mapcar (lambda (v) (list (aref v 2) (aref v 5))) (reverse carets))
+                       '(("ab" 2) ("abc" 3) ("abcd" 4) ("abcd" 3) ("abcd" nil)))))
+      (should (equal (mapcar #'car calls) '(change change)))
+      (should (equal (cadr (car calls)) '((name . "abcd") (clear) (model . ""))))
+      (should (equal (rary-panel-values) '((name . "abcd") (clear) (model . ""))))
+      (should (rary-panel))
+      (should-not rary-panel--edit)
+      ;; A printing character starts the edit with it after the value.
+      (setq calls nil)
+      (rary-panel-test--keys "RET" (rary-panel-test--key "x"))
+      (should (equal (alist-get 'name (rary-panel-values)) "abcdx"))
+      (should (equal (mapcar #'car calls) '(change)))
+      ;; C-g and escape cancel: the old value comes back with a `change' call.
+      (dolist (k '("C-g" "<escape>"))
+        (setq calls nil)
+        (rary-panel-test--keys (concat "y z " k) (rary-panel-test--key "RET"))
+        (should (equal (alist-get 'name (rary-panel-values)) "abcdx"))
+        (should (equal (mapcar (lambda (c) (alist-get 'name (cadr c))) calls) '("abcdx" "abcdxyz" "abcdxy")))
+        (should (rary-panel)))
+      ;; TAB commits and moves the focus; S-TAB moves it back.
+      (rary-panel-test--keys "1 TAB" (rary-panel-test--key "RET"))
+      (should (equal (alist-get 'name (rary-panel-values)) "abcdx1"))
+      (should (eq rary-panel--focus 'clear))
+      (rary-panel-test--key "<backtab>")
+      (rary-panel-test--keys "2 <backtab>" (rary-panel-test--key "RET"))
+      (should (equal (alist-get 'name (rary-panel-values)) "abcdx12"))
+      (should (eq rary-panel--focus 'model))
+      ;; With completions, TAB completes in the minibuffer.  :submit: RET
+      ;; in the minibuffer also presses the primary button.
+      (setq calls nil)
+      (rary-panel-test--keys "s o TAB RET" (rary-panel-test--key "RET"))
+      (should (equal (car calls) '(send ((name . "abcdx12") (clear) (model . "sonnet")))))
+      (should-not (rary-panel)))))
+
+(ert-deftest rary-panel-test-field-update-and-close ()
+  (rary-panel-test--with-board
+    ;; The callback filters a list as the user types: an update during
+    ;; the edit keeps the edit and the text typed.
+    (let* ((spec (rary-panel-test--field-spec))
+           (calls nil)
+           (cb (lambda (action values)
+                 (push (list action values) calls)
+                 (when (eq action 'change)
+                   (rary-panel-update
+                    (rary-panel-test--field-spec
+                     :detail (format "%d matches" (length (alist-get 'name values)))))))))
+      (rary-show-panel spec cb)
+      (rary-panel-test--keys "1 2 RET" (rary-panel-test--key "RET"))
+      (should (equal (alist-get 'name (rary-panel-values)) "ab12"))
+      (should (equal (plist-get (car (plist-get (car (plist-get (rary-panel) :sections)) :items)) :detail)
+                     "4 matches"))
+      ;; An update that removes the field ends the edit: the next key ends the read.
+      (setq cb (lambda (action _)
+                 (push action calls)
+                 (when (eq action 'change)
+                   (rary-panel-update (list :title "No field" :sections nil)))))
+      (rary-show-panel spec cb)
+      (setq calls nil)
+      (rary-panel-test--keys "z RET" (rary-panel-test--key "RET")
+        (should-not rary-panel--edit)
+        (should-not (active-minibuffer-window))
+        ;; The read ended after the first key: RET stays for the board.
+        (should (equal (car unread-command-events) ?\r)))
+      (should (equal calls '(change)))
+      ;; A panel that closes during an edit ends it.
+      (setq cb (lambda (action _)
+                 (push action calls)
+                 (when (eq action 'change)
+                   (rary-hide-panel))))
+      (rary-show-panel spec cb)
+      (setq calls nil)
+      (rary-panel-test--keys "z RET" (rary-panel-test--key "RET"))
+      (should (equal calls '(change)))
+      (should-not (rary-panel))
+      (should-not rary-panel--edit))))
+
+(ert-deftest rary-panel-test-field-click ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (switch-to-buffer (current-buffer))
+      (rary-show-panel (rary-panel-test--field-spec) #'cb)
+      (let* ((name (rary-panel-test--find "field" 0 0))
+             (toggle (rary-panel-test--find "toggle" 1 0))
+             (press (list 'down-mouse-1 (rary-panel-test--posn toggle)))
+             (seen nil))
+        (should (equal (rary-hit (car name) (cdr name)) '(panel field name)))
+        ;; A click on the field starts its edit; a click on the panel
+        ;; during the edit commits it and comes again after it.
+        (define-key minibuffer-local-map (kbd "<f9>")
+                    (lambda () (interactive) (rary-panel-click press)))
+        (unwind-protect
+            (rary-panel-test--keys "q <f9>"
+              (rary-panel-test--click name)
+              (setq seen (car unread-command-events)))
+          (define-key minibuffer-local-map (kbd "<f9>") nil))
+        (should (equal seen press))
+        (should (equal (alist-get 'name (rary-panel-values)) "abq"))
+        (should (eq rary-panel--focus 'name))
+        (should-not rary-panel--edit)
+        ;; The click acts after the edit: it turns the switch.
+        (rary-panel-test--click toggle)
+        (should (equal (car calls) '(change ((name . "abq") (clear . t) (model . "")))))))))
 
 (provide 'rary-panel-test)
 ;;; rary-panel-test.el ends here

@@ -38,6 +38,7 @@ and checks its SHA-256 sum. No Emacs with canvas yet: see
 - [Context menu and clipboard](#context-menu-and-clipboard)
 - [Action bar](#action-bar)
 - [Panels](#panels)
+- [Text fields](#text-fields)
 - [Board title](#board-title)
 - [Empty hint](#empty-hint)
 - [Images](#images)
@@ -696,6 +697,7 @@ The items:
 | `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark and no fill for the selected row, only the hover fill and the focus ring. |
 | `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :disabled BOOL)`. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
+| `(:type field :key K :label S :value STRING :placeholder S :detail S :history SYMBOL :completions LIST :submit BOOL)` | A one-line text box. See [Text fields](#text-fields). |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
 | `(:type keys :rows ((KEY . DESCRIPTION) ...))` | Key hints: the key in a key cap, the description at its right. |
 
@@ -703,7 +705,7 @@ CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
 `cancel` (`<escape>`, `C-g`, a click out of the panel) or `change`
 (after each change of a value: the client can update the panel, for
 example a preview). VALUES is the alist `(KEY . VALUE)` of the choice,
-chips and toggle items. A button and a cancel close the panel before
+chips, toggle and field items. A button and a cancel close the panel before
 the call. `rary-hide-panel` calls nothing. A row or an option with a
 value such as `custom` is a normal value: the client decides what to do
 (rary does not prompt). A bad SPEC (a type, a key or a value) is an
@@ -759,10 +761,60 @@ stay in place and the sections scroll between them:
 
 `rary-hit` gives `(panel nil)` on the panel, `(panel choice KEY VALUE)`
 or `(panel chips KEY VALUE)` on a row or a segment, `(panel toggle KEY)`
-on a switch, `(panel button KEY)` on a button, and nil out of the panel.
-`(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
+on a switch, `(panel field KEY)` on a text field, `(panel button KEY)`
+on a button, and nil out of the panel. `(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
 values. `examples/panel-demo.el` (`make panel-demo`) has a send dialog,
 a menu of actions (`:radio nil`) and a help panel.
+
+## Text fields
+
+A field is a one-line text box in a panel, for free text such as a
+model name or extra arguments. Emacs edits, the panel shows: the edit is
+a real minibuffer, so all the editing keys work (`C-y`, `M-DEL`, the
+history, input methods, evil), and the panel shows the text and the
+caret at each command.
+
+```elisp
+(rary-show-panel
+ '(:title "New agent"
+   :sections ((:items ((:type field :key name :label "Name" :value ""
+                        :placeholder "agent-1" :history my-agent-names)
+                       (:type field :key model :label "Model" :value "opus"
+                        :completions ("opus" "sonnet" "haiku") :submit t
+                        :detail "Any model name of the agent"))))
+   :buttons ((:key add :label "Add" :primary t)))
+ (lambda (action values)
+   (when (eq action 'add)
+     (message "Add %s with %s" (alist-get 'name values) (alist-get 'model values)))))
+```
+
+| Key | Value |
+|---|---|
+| `:key` | A symbol, the key of the value. |
+| `:value` | A string, or nil for `""`. The value in VALUES is a string. |
+| `:label` | A string above the box, and the prompt of the minibuffer. |
+| `:placeholder` | A dim text in the box while the value is empty. |
+| `:detail` | A dim text below the box. |
+| `:history` | The history variable of the minibuffer. |
+| `:completions` | A list of strings: the edit is a `completing-read` with no required match, so `TAB` completes. |
+| `:submit` | `t`: the `RET` that ends an edit also presses the primary button. |
+
+| Key or mouse | Action |
+|---|---|
+| Click the box, `RET` on the focused field | Start an edit. |
+| A printing character on the focused field | Start an edit with the character after the value. |
+| `TAB` onto a field | Move the focus only: `TAB` still moves between the items. |
+| `RET` in the minibuffer | End the edit, and press the primary button with `:submit t`. |
+| `TAB`, `S-TAB` in the minibuffer | End the edit and move the focus (not with `:completions`). |
+| `C-g`, `<escape>` in the minibuffer | Cancel the edit: the value before it comes back. |
+| A click on the panel or the board | End the edit, then act. |
+
+During an edit, the callback gets `change` at each change of the text,
+so that a client can filter a list as the user types and call
+`rary-panel-update`: the update keeps the edit and the text typed. A
+cancel calls `change` again with the old value. A panel that closes
+ends the edit. A text wider than the box moves left so that the caret
+shows; out of an edit, it ends with an ellipsis.
 
 ## Board title
 
