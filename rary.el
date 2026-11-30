@@ -334,6 +334,15 @@ A node or an edge that goes then has no ghost of `rary-fx'.")
 (defvar rary-selection-changed-hook nil
   "Normal hook run after the selection changes.")
 
+(defvar rary-view-changed-hook nil
+  "Normal hook run before a redraw when the view moved or zoomed.
+A pan, a glide, a zoom and `rary-set-view' all run it, once per
+frame.  `rary-view' gives the new view.  A change that the hook makes,
+for example `rary-set-hud', draws in the same frame.")
+
+(defvar-local rary--hooked-view nil
+  "The view (X Y ZOOM) of the last run of `rary-view-changed-hook'.")
+
 (defvar rary-node-activate-functions nil
   "Functions called with a node ID by the command `rary-activate'.")
 
@@ -2120,6 +2129,10 @@ Return the module draw time in milliseconds, or nil when no graphic
 window shows the board.  When no window shows the board, the board
 stays dirty: `rary--shown' draws it when a window shows it again."
   (rary--check)
+  (let ((view (list rary--view-x rary--view-y rary--zoom)))
+    (unless (equal view rary--hooked-view)
+      (setq rary--hooked-view view)
+      (run-hooks 'rary-view-changed-hook)))
   (when rary--timer
     (cancel-timer rary--timer)
     (setq rary--timer nil))

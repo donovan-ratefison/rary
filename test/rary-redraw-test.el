@@ -88,6 +88,22 @@ Each draw pushes `full' or `partial' to `rary-redraw-test--calls'."
       (rary-redraw)
       (should (eq (rary-redraw-test--last) 'full)))))
 
+(ert-deftest rary-redraw-test-view-hook-runs-once-for-each-view ()
+  ;; The hook runs before the draw of a new view, once.  A HUD that it
+  ;; sets draws in the same frame: no redraw timer stays.
+  (rary-redraw-test--with-board
+    (let ((views nil))
+      (add-hook 'rary-view-changed-hook
+                (lambda () (push (rary-view) views) (rary-set-hud nil)) nil t)
+      (rary-redraw)
+      (rary-redraw)
+      (should (= (length views) 1))
+      (rary--pan 30.0 0)
+      (rary-redraw)
+      (should (equal (car views) '(30.0 0.0 1.0)))
+      (should (= (length views) 2))
+      (should-not rary--timer))))
+
 (ert-deftest rary-redraw-test-dirty-overlay-goes-to-the-module ()
   ;; The option goes to the module once for each change.
   (rary-redraw-test--with-board

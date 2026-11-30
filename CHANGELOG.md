@@ -7,6 +7,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rary-view-changed-hook`: a normal hook that runs before a redraw when the view moved or zoomed.
 - Images in the text of a card: Org image links (`[[file:x.png]]`, `[[./x.svg][caption]]`, with `#+CAPTION` and `#+ATTR_ORG: :width`) and Markdown images (`![alt](x.png "title")`) show the image in the text flow, scaled to the card width, centered, with the caption below; relative names follow the board file or the source file.
 - A missing or unreadable image in a card shows a box with its file name; a remote image (`http`, `https`) is never fetched and shows a box with its host name.
 - The node editor inserts images: the Image button of the header line and `C-c C-x i` copy an image file to the assets and insert a link; `C-y` with an image of another program on the clipboard saves it and inserts a link.
