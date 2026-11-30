@@ -17,6 +17,7 @@ test: build
 bench-render:
 	$(CARGO) run --release --example bench
 	$(CARGO) run --release --example bench -- film
+	$(CARGO) run --release --example bench -- partial
 	$(CARGO) run --release --example gallery
 
 demo: build

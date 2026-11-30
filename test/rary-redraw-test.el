@@ -113,7 +113,11 @@ Each draw pushes `full' or `partial' to `rary-redraw-test--calls'."
           (rary-add-node :id "a" :x 20 :y 20 :w 100 :h 60)
           (rary-add-node :id "b" :x 200 :y 120 :w 100 :h 60)
           (let ((canvas (list 'image :type 'canvas :id 'rary-redraw-test :data-width 400 :data-height 300)))
+            ;; The first frame of a view keeps only the view, the second one
+            ;; makes the copy of the elements.
             (rary-core-render rary--board canvas 400 300 0 0 1)
+            (should-not (rary-core-dirty rary--board))
+            (rary-core-render-partial rary--board canvas 400 300 0 0 1)
             (should-not (rary-core-dirty rary--board))
             (rary-move-node "a" 30 25)
             (rary-core-render-partial rary--board canvas 400 300 0 0 1)

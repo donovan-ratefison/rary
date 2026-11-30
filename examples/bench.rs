@@ -333,6 +333,8 @@ fn partial_profile() {
         for (k, partial) in [false, true].into_iter().enumerate() {
             let mut scene = demo_scene();
             scene.set_selection([id.to_string()].into(), Default::default());
+            // The first frame of a view keeps only the view, the second one makes the copy.
+            unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
             unsafe { scene.render(px.as_mut_ptr(), w, h, view) }.expect("render");
             for i in 0..60 {
                 change(&mut scene, i);

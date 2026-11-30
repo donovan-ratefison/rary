@@ -65,8 +65,10 @@ struct Look {
 struct NodeState {
     node: Node,
     look: Look,
-    /// The canvas box of the node and of all its effects, None out of the canvas.
-    b: Option<Px>,
+    /// The canvas box of the node and of all its effects (None out of the canvas), or None
+    /// when no frame needed it yet: a frame that changes many nodes does not make the boxes.
+    /// A caption and a frame have their box at once (it depends on their text).
+    b: Option<Option<Px>>,
 }
 
 struct EdgeState {
@@ -77,19 +79,23 @@ struct EdgeState {
     key: u64,
     /// The group of the edge in the draw, None for an edge that draws alone (see `rows`).
     group: Option<u64>,
-    boxes: Vec<Px>,
+    /// The path, the width effect and the label, None for an edge that does not draw.
+    shape: Option<(Route, f64, String)>,
+    /// The canvas boxes, None when no frame needed them yet (as `NodeState::b`).
+    boxes: Option<Vec<Px>>,
 }
 
-impl EdgeState {
-    /// The rows Y0..Y1 of the boxes of the edge, or None without a box.
-    fn rows(&self) -> Option<(i32, i32)> {
-        let y0 = self.boxes.iter().map(|b| b[1]).min()?;
-        Some((y0, self.boxes.iter().map(|b| b[3]).max()?))
-    }
+/// The rows Y0..Y1 of BOXES, or None without a box.
+fn rows(boxes: &[Px]) -> Option<(i32, i32)> {
+    let y0 = boxes.iter().map(|b| b[1]).min()?;
+    Some((y0, boxes.iter().map(|b| b[3]).max()?))
 }
 
 /// Most changed edges of a group for a partial frame (see `rows`): more go to a full frame.
 const MAX_GROUP_CHANGES: usize = 32;
+/// Most changed nodes or edges for a partial frame. A frame with more changes is full, and
+/// it does not make the boxes (a layout moves all nodes at each frame).
+const MAX_CHANGES: usize = 96;
 
 /// The copy of the last frame.
 pub(super) struct Last {
@@ -104,6 +110,23 @@ pub(super) struct Last {
     minimap: Option<Px>,
     /// The boxes that the debug look painted: the next frame draws them again.
     tinted: Vec<Px>,
+    /// False: the copy has only GLOBAL, so the next frame is full (see `plan_frame`).
+    boxed: bool,
+}
+
+impl Last {
+    /// A copy with only GLOBAL, after a full frame: the next frame is full and makes the copy.
+    fn only(global: Global, show_dirty: bool) -> Last {
+        let (_, w, h) = global.target;
+        let tinted = if show_dirty { border(w, h) } else { Vec::new() };
+        Last { global, nodes: Vec::new(), edges: Vec::new(), decor: Vec::new(), hud: Vec::new(), overlays: Vec::new(), minimap: None, tinted, boxed: false }
+    }
+}
+
+/// The debug border of a full frame on a canvas of W x H pixels.
+fn border(w: i32, h: i32) -> Vec<Px> {
+    let b = TINT_BORDER_PX;
+    vec![[0, 0, w, b], [0, h - b, w, h], [0, 0, b, h], [w - b, 0, w, h]]
 }
 
 /// The nodes (by index in `slots`), the edges (by index in `edges`) and the minimap that a
@@ -188,12 +211,11 @@ pub(super) fn new_label(pango: &pango::Context, font: &pango::FontDescription, t
 }
 
 impl Scene {
-    /// The canvas box of node I with all its effects, or None out of the canvas.
-    fn node_box(&mut self, i: usize, view: View, w: i32, h: i32) -> Option<Px> {
+    /// The world box of node N with the effects FX, without the text of a caption or the
+    /// title of a frame.
+    fn node_world_box(&self, n: &Node, fx: Fx, view: View) -> [f64; 4] {
         let px = self.pixel_scale / view.zoom;
         let label_px = self.image_label_px();
-        let slot = &self.slots[i];
-        let (fx, n) = (slot.fx, &slot.node);
         let (x, w_, h_, kind) = (n.x, n.w, n.h, n.kind);
         let y = n.y - fx.lift * LIFT_PX * px;
         // As the box of the draw, with the halo of a selected image on the ground.
@@ -211,6 +233,19 @@ impl Scene {
             let (cx, cy, k) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, fx.scale);
             b = [cx + (b[0] - cx) * k, cy + (b[1] - cy) * k, cx + (b[2] - cx) * k, cy + (b[3] - cy) * k];
         }
+        b
+    }
+
+    /// The canvas box of the state O of a node (see `NodeState::b`).
+    fn state_box(&self, o: &NodeState, view: View, w: i32, h: i32) -> Option<Px> {
+        o.b.unwrap_or_else(|| cut(to_px(self.node_world_box(&o.node, o.look.fx, view), view, NODE_MARGIN_PX * self.pixel_scale + PAD_PX), w, h))
+    }
+
+    /// The canvas box of node I with all its effects, or None out of the canvas.
+    fn node_box(&mut self, i: usize, view: View, w: i32, h: i32) -> Option<Px> {
+        let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
+        let (x, y, kind) = (n.x, n.y - fx.lift * LIFT_PX * self.pixel_scale / view.zoom, n.kind);
+        let mut b = self.node_world_box(n, fx, view);
         let margin = NODE_MARGIN_PX * self.pixel_scale + PAD_PX;
         let screen = cut(to_px(b, view, margin), w, h);
         // The text of a caption and the title of a frame can be out of the box.
@@ -243,6 +278,37 @@ impl Scene {
             _ => 0.0,
         };
         Look { alpha: slot.alpha, fx: slot.fx, selected: self.selected_nodes.contains(&slot.node.id), dim, highlight: slot.highlight, image }
+    }
+
+    /// The canvas boxes of an edge with the path P, the width effect WIDTH and the label LABEL.
+    fn edge_boxes(&mut self, (p, width, label): &(Route, f64, String), view: View, w: i32, h: i32) -> Vec<Px> {
+        let (z, s) = (view.zoom, self.pixel_scale);
+        let px = s / z;
+        let world = Matrix::new(z, 0.0, 0.0, z, -view.x * z, -view.y * z);
+        let mut boxes = Vec::new();
+        let wf = width.max(1.0);
+        let pad = (HEAD_PX * 1.15 * wf.sqrt() + EDGE_SEL_PX * wf + 4.0) * s + PAD_PX;
+        for c in p.segs() {
+            curve_boxes(c, &world, pad, 0, &mut boxes);
+        }
+        if !label.is_empty() && self.font_px() / px >= self.text_min_px {
+            let l = self.labels.entry(label.clone()).or_insert_with(|| new_label(&self.pango, &self.font, label));
+            let r = l.extents().1;
+            let (lw, lh) = (units(r.width()), units(r.height()));
+            let (mx, my) = p.middle();
+            let pill = [mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, mx + lw / 2.0 + 6.0, my + lh / 2.0 + 2.0];
+            boxes.push(to_px(pill, view, wf * s + PAD_PX));
+        }
+        boxes.retain_mut(|b| cut(*b, w, h).map(|c| *b = c).is_some());
+        boxes
+    }
+
+    /// The boxes of the edge state E, made now when no frame needed them yet.
+    fn state_boxes<'a>(&mut self, e: &'a mut EdgeState, view: View, w: i32, h: i32) -> &'a [Px] {
+        if e.boxes.is_none() {
+            e.boxes = Some(e.shape.as_ref().map_or_else(Vec::new, |sh| self.edge_boxes(sh, view, w, h)));
+        }
+        e.boxes.as_deref().unwrap()
     }
 
     /// The HUD item ITEM on a canvas of W x H pixels: its canvas box with its outline.
@@ -361,8 +427,15 @@ impl Scene {
             crossfade: self.crossfade.is_some(),
         };
         let old = self.last.take();
+        // A new view (a pan, a zoom) or look: a full frame, and most likely another one next.
+        // The copy of the elements waits for a frame with the same view and look, so that the
+        // frames of a pan or a zoom do not pay for it.
+        if !old.as_ref().is_some_and(|o| o.global == global) {
+            self.last = Some(Last::only(global, self.show_dirty));
+            return Ok(None);
+        }
         // KEEP: the old boxes are good for this frame. CAN: this frame can be partial.
-        let keep = old.as_ref().is_some_and(|o| o.global == global);
+        let keep = old.as_ref().is_some_and(|o| o.boxed);
         let mut can = partial && keep;
         let mut dirty: Vec<Px> = Vec::new();
         let (old_nodes, old_edges, old_decor, old_hud, old_overlays, old_minimap, old_tinted) = match old {
@@ -370,7 +443,10 @@ impl Scene {
             None => Default::default(),
         };
 
-        // Nodes, matched by ID: by index first, by a map when the order changed.
+        // Nodes, matched by ID: by index first, by a map when the order changed. CHANGES
+        // counts the changed nodes and edges; above MAX_CHANGES the frame is full and makes
+        // no more boxes.
+        let mut changes = 0;
         let mut old_nodes: Vec<Option<NodeState>> = old_nodes.into_iter().map(Some).collect();
         let mut map: Option<HashMap<String, usize>> = None;
         let mut last_j: Option<usize> = None;
@@ -385,7 +461,7 @@ impl Scene {
                     .get(id)
                     .copied(),
             };
-            let o = j.and_then(|j| old_nodes[j].take());
+            let mut o = j.and_then(|j| old_nodes[j].take());
             if let (Some(j), true) = (j, o.is_some()) {
                 // A node that went below or above another one: the full frame.
                 if last_j.is_some_and(|l| j < l) {
@@ -393,32 +469,44 @@ impl Scene {
                 }
                 last_j = Some(j);
             }
-            match o {
-                Some(o) if keep && o.node == self.slots[i].node && o.look == look => nodes.push(o),
-                // The same box in other colors: the lift and the scale move the box.
-                Some(o) if keep && o.node == self.slots[i].node && (o.look.fx.lift, o.look.fx.scale) == (look.fx.lift, look.fx.scale) => {
-                    dirty.extend(o.b);
-                    nodes.push(NodeState { look, ..o });
+            if let Some(o) = o.take_if(|o| keep && o.node == self.slots[i].node && o.look == look) {
+                nodes.push(o);
+                continue;
+            }
+            changes += 1;
+            let boxes = keep && changes <= MAX_CHANGES;
+            // The same node with the same lift and scale in other colors: the same box.
+            let same_box = o.as_ref().is_some_and(|o| o.node == self.slots[i].node && (o.look.fx.lift, o.look.fx.scale) == (look.fx.lift, look.fx.scale));
+            let kind = self.slots[i].node.kind;
+            let b = match (&o, same_box && keep) {
+                (Some(o), true) => o.b,
+                _ if boxes || matches!(kind, NodeKind::Caption | NodeKind::Frame) => Some(self.node_box(i, view, w, h)),
+                _ => None,
+            };
+            if boxes {
+                if let Some(o) = &o {
+                    dirty.extend(self.state_box(o, view, w, h));
                 }
-                o => {
-                    let b = self.node_box(i, view, w, h);
-                    dirty.extend(o.and_then(|o| o.b));
-                    dirty.extend(b);
-                    nodes.push(NodeState { node: self.slots[i].node.clone(), look, b });
-                }
+                dirty.extend(b.flatten());
+            }
+            nodes.push(NodeState { node: self.slots[i].node.clone(), look, b });
+        }
+        if keep {
+            for o in old_nodes.into_iter().flatten() {
+                changes += 1;
+                dirty.extend(self.state_box(&o, view, w, h));
             }
         }
-        dirty.extend(old_nodes.into_iter().flatten().filter_map(|o| o.b));
 
         // Edges, the same way, with a hash of their look.
         let mut old_edges: Vec<Option<EdgeState>> = old_edges.into_iter().map(Some).collect();
         let mut emap: Option<HashMap<String, usize>> = None;
         let mut last_j: Option<usize> = None;
-        let mut edges = Vec::with_capacity(self.edges.len());
+        let mut edges: Vec<EdgeState> = Vec::with_capacity(self.edges.len());
         // The group and the rows of each edge that changed, before and after.
         let mut coupled: Vec<(u64, (i32, i32))> = Vec::new();
-        let world = Matrix::new(z, 0.0, 0.0, z, -view.x * z, -view.y * z);
-        for e in &self.edges {
+        for k in 0..self.edges.len() {
+            let e = &self.edges[k];
             let (mut gs, mut hs) = (DefaultHasher::new(), DefaultHasher::new());
             let ends = (self.index.get(&e.from), self.index.get(&e.to));
             let mut path = None;
@@ -460,82 +548,83 @@ impl Scene {
                         (dim > 0.0, sel, dash_style(e.kind), self.edge_colors.get(&e.id)).hash(&mut g);
                         group = Some(g.finish());
                     }
-                    path = Some((p, fx));
+                    path = Some((p, fx.width));
                 }
             }
             let geo = gs.finish();
             geo.hash(&mut hs);
             let key = hs.finish();
-            let j = match old_edges.get(edges.len()) {
-                Some(Some(o)) if o.id == e.id => Some(edges.len()),
+            let j = match old_edges.get(k) {
+                Some(Some(o)) if o.id == e.id => Some(k),
                 _ => emap
                     .get_or_insert_with(|| old_edges.iter().enumerate().filter_map(|(j, o)| o.as_ref().map(|o| (o.id.clone(), j))).collect())
                     .get(&e.id)
                     .copied(),
             };
-            let o = j.and_then(|j| old_edges[j].take());
+            let mut o = j.and_then(|j| old_edges[j].take());
             if let (Some(j), true) = (j, o.is_some()) {
                 if last_j.is_some_and(|l| j < l) {
                     can = false;
                 }
                 last_j = Some(j);
             }
-            match o {
-                Some(o) if keep && o.key == key => edges.push(o),
-                // The same shape in other colors: the same boxes.
-                Some(o) if keep && o.geo == geo => {
-                    dirty.extend(o.boxes.iter().copied());
-                    coupled.extend(o.group.zip(o.rows()));
-                    let n = EdgeState { key, group, ..o };
-                    coupled.extend(n.group.zip(n.rows()));
-                    edges.push(n);
+            if let Some(o) = o.take_if(|o| keep && o.key == key) {
+                edges.push(o);
+                continue;
+            }
+            changes += 1;
+            let boxes = keep && changes <= MAX_CHANGES;
+            let shape = path.map(|(p, wf)| (p, wf, e.label.clone()));
+            let mut n = EdgeState { id: e.id.clone(), geo, key, group, shape, boxes: None };
+            // The same shape in other colors: the same boxes.
+            if let Some(o) = o.as_mut().filter(|o| keep && o.geo == geo) {
+                n.boxes = o.boxes.take();
+            }
+            if boxes {
+                if let Some(o) = o.as_mut() {
+                    let g = o.group;
+                    let b = self.state_boxes(o, view, w, h);
+                    dirty.extend(b.iter().copied());
+                    coupled.extend(g.zip(rows(b)));
                 }
-                o => {
-                    let mut boxes = Vec::new();
-                    if let Some((p, fx)) = path {
-                        let wf = fx.width.max(1.0);
-                        let pad = (HEAD_PX * 1.15 * wf.sqrt() + EDGE_SEL_PX * wf + 4.0) * s + PAD_PX;
-                        for c in p.segs() {
-                            curve_boxes(c, &world, pad, 0, &mut boxes);
-                        }
-                        if !e.label.is_empty() && self.font_px() / px >= self.text_min_px {
-                            let l = self.labels.entry(e.label.clone()).or_insert_with(|| new_label(&self.pango, &self.font, &e.label));
-                            let r = l.extents().1;
-                            let (lw, lh) = (units(r.width()), units(r.height()));
-                            let (mx, my) = p.middle();
-                            let pill = [mx - lw / 2.0 - 6.0, my - lh / 2.0 - 2.0, mx + lw / 2.0 + 6.0, my + lh / 2.0 + 2.0];
-                            boxes.push(to_px(pill, view, wf * s + PAD_PX));
-                        }
-                        boxes.retain_mut(|b| cut(*b, w, h).map(|c| *b = c).is_some());
-                    }
-                    if let Some(o) = o {
-                        coupled.extend(o.group.zip(o.rows()));
-                        dirty.extend(o.boxes);
-                    }
-                    dirty.extend(boxes.iter().copied());
-                    let n = EdgeState { id: e.id.clone(), geo, key, group, boxes };
-                    coupled.extend(n.group.zip(n.rows()));
-                    edges.push(n);
+                let g = n.group;
+                let b = self.state_boxes(&mut n, view, w, h);
+                dirty.extend(b.iter().copied());
+                coupled.extend(g.zip(rows(b)));
+            }
+            edges.push(n);
+        }
+        if keep {
+            for mut o in old_edges.into_iter().flatten() {
+                changes += 1;
+                if changes <= MAX_CHANGES {
+                    let g = o.group;
+                    let b = self.state_boxes(&mut o, view, w, h);
+                    dirty.extend(b.iter().copied());
+                    coupled.extend(g.zip(rows(b)));
                 }
             }
-        }
-        for o in old_edges.into_iter().flatten() {
-            coupled.extend(o.group.zip(o.rows()));
-            dirty.extend(o.boxes);
         }
         // The Cairo scan converter works on whole rows of pixels: the paths of one call on the
         // same rows change each other's antialiasing a little. So a changed edge of a group
         // makes dirty the parts of the other edges of its group on its rows.
         // Two entries (before and after) for each changed edge.
-        if coupled.len() > 2 * MAX_GROUP_CHANGES {
+        if changes > MAX_CHANGES || coupled.len() > 2 * MAX_GROUP_CHANGES {
             can = false;
-        } else {
-            for e in edges.iter().filter(|e| e.group.is_some()) {
-                for &(g, (y0, y1)) in &coupled {
-                    if e.group == Some(g) {
-                        dirty.extend(e.boxes.iter().filter(|b| b[1] < y1 && b[3] > y0).map(|b| [b[0], b[1].max(y0), b[2], b[3].min(y1)]));
+        } else if !coupled.is_empty() {
+            for k in 0..edges.len() {
+                if edges[k].group.is_none() || !coupled.iter().any(|c| Some(c.0) == edges[k].group) {
+                    continue;
+                }
+                let g = edges[k].group;
+                let mut e = std::mem::replace(&mut edges[k], EdgeState { id: String::new(), geo: 0, key: 0, group: None, shape: None, boxes: None });
+                let b = self.state_boxes(&mut e, view, w, h);
+                for &(cg, (y0, y1)) in &coupled {
+                    if Some(cg) == g {
+                        dirty.extend(b.iter().filter(|b| b[1] < y1 && b[3] > y0).map(|b| [b[0], b[1].max(y0), b[2], b[3].min(y1)]));
                     }
                 }
+                edges[k] = e;
             }
         }
         let scene_changed = !dirty.is_empty();
@@ -566,24 +655,31 @@ impl Scene {
         let tinted = match (self.show_dirty, can) {
             (false, _) => Vec::new(),
             (true, true) => (0..region.num_rectangles()).map(|k| region.rectangle(k)).map(|r| [r.x(), r.y(), r.x() + r.width(), r.y() + r.height()]).collect(),
-            (true, false) => {
-                let b = TINT_BORDER_PX;
-                vec![[0, 0, w, b], [0, h - b, w, h], [0, 0, b, h], [w - b, 0, w, h]]
-            }
+            (true, false) => border(w, h),
         };
-        self.cull = can.then(|| {
+        self.cull = None;
+        if can {
             let on = |b: &Px| region.contains_rectangle(&rect(*b)) != RegionOverlap::Out;
             // An edge of a group on the rows of the region draws: see `coupled`.
             let bands: Vec<(i32, i32)> = (0..region.num_rectangles()).map(|k| region.rectangle(k)).map(|r| (r.y(), r.y() + r.height())).collect();
-            let in_rows = |e: &EdgeState| e.group.is_some() && e.rows().is_some_and(|(y0, y1)| bands.iter().any(|&(a, b)| y0 < b && y1 > a));
-            Cull {
-                nodes: nodes.iter().map(|n| n.b.as_ref().is_some_and(on)).collect(),
-                edges: edges.iter().map(|e| e.boxes.iter().any(on) || in_rows(e)).collect(),
-                minimap: minimap.as_ref().is_some_and(on),
-                region: region.clone(),
+            let in_rows = |g: Option<u64>, b: &[Px]| g.is_some() && rows(b).is_some_and(|(y0, y1)| bands.iter().any(|&(a, b)| y0 < b && y1 > a));
+            // The first partial frame after a frame with many changes makes the missing boxes.
+            let mut cull_nodes = Vec::with_capacity(nodes.len());
+            for n in nodes.iter_mut() {
+                if n.b.is_none() {
+                    n.b = Some(self.state_box(n, view, w, h));
+                }
+                cull_nodes.push(n.b.flatten().as_ref().is_some_and(on));
             }
-        });
-        self.last = Some(Last { global, nodes, edges, decor: self.decor.clone(), hud: self.hud.clone(), overlays, minimap, tinted });
+            let mut cull_edges = Vec::with_capacity(edges.len());
+            for e in edges.iter_mut() {
+                let g = e.group;
+                let b = self.state_boxes(e, view, w, h);
+                cull_edges.push(b.iter().any(on) || in_rows(g, b));
+            }
+            self.cull = Some(Cull { nodes: cull_nodes, edges: cull_edges, minimap: minimap.as_ref().is_some_and(on), region: region.clone() });
+        }
+        self.last = Some(Last { global, nodes, edges, decor: self.decor.clone(), hud: self.hud.clone(), overlays, minimap, tinted, boxed: true });
         Ok(can.then_some(region))
     }
 
@@ -674,6 +770,8 @@ mod tests {
 
     fn partial_equals_full_at(s: &mut Scene, v: View, changes: Vec<Box<dyn Fn(&mut Scene)>>) -> Vec<Option<Vec<[i32; 4]>>> {
         let mut px = vec![0u32; (W * H) as usize];
+        // The first frame of a view keeps only the view, the second one makes the copy.
+        unsafe { s.render(px.as_mut_ptr(), W, H, v) }.unwrap();
         unsafe { s.render(px.as_mut_ptr(), W, H, v) }.unwrap();
         let mut out = Vec::new();
         for (n, change) in changes.iter().enumerate() {
@@ -689,8 +787,9 @@ mod tests {
                 eprintln!("dirty {:?}", out.last());
             }
             assert!(bad.is_empty(), "step {n}: {} pixels differ, the first at ({}, {})", bad.len(), bad[0] as i32 % W, bad[0] as i32 / W);
-            // The next partial frame follows the full frame of the reference: draw the
-            // partial pixels in full again so that LAST is for PX.
+            // The next partial frame follows the full frame of the reference: draw PX in
+            // full again, twice, so that LAST is for PX with its copy of the elements.
+            unsafe { s.render(px.as_mut_ptr(), W, H, v) }.unwrap();
             unsafe { s.render(px.as_mut_ptr(), W, H, v) }.unwrap();
         }
         out
@@ -901,6 +1000,8 @@ mod tests {
         draw(&mut s, view());
         assert!(s.dirty.is_none(), "the first frame is full");
         draw(&mut s, view());
+        assert!(s.dirty.is_none(), "the second frame makes the copy");
+        draw(&mut s, view());
         assert!(s.dirty.is_some(), "the same frame is partial");
         draw(&mut s, View { x: 0.0, ..view() });
         assert!(s.dirty.is_none(), "a pan");
@@ -909,6 +1010,10 @@ mod tests {
         s.set_theme(Theme { background: 0x1e1e2e, ..Theme::default() });
         draw(&mut s, View { x: 0.0, zoom: 1.1, ..view() });
         assert!(s.dirty.is_none(), "a theme");
+        draw(&mut s, View { x: 0.0, zoom: 1.1, ..view() });
+        assert!(s.dirty.is_none(), "the first frame after a new view or look makes the copy");
+        draw(&mut s, View { x: 0.0, zoom: 1.1, ..view() });
+        assert!(s.dirty.is_some(), "then partial frames");
         assert!(s.raise_node("n0"));
         draw(&mut s, View { x: 0.0, zoom: 1.1, ..view() });
         assert!(s.dirty.is_none(), "a new z-order");
@@ -930,6 +1035,7 @@ mod tests {
         let mut s = board();
         let mut px = vec![0u32; (W * H) as usize];
         s.set_edge_fx("e8", "width", 1.5).unwrap();
+        unsafe { s.render(px.as_mut_ptr(), W, H, view()) }.unwrap();
         unsafe { s.render(px.as_mut_ptr(), W, H, view()) }.unwrap();
         s.set_node_fx("n0", "lift", 1.0).unwrap();
         let region = s.plan_frame((px.as_mut_ptr() as usize, W, H), view(), true).unwrap().expect("partial");
@@ -960,6 +1066,8 @@ mod tests {
         // A full frame: a border in the tint color.
         let red = |p: u32| ((p >> 16) & 0xff) > ((p >> 8) & 0xff) + 60;
         assert!(red(px[(H / 2 * W + 1) as usize]));
+        unsafe { s.render_partial(px.as_mut_ptr(), W, H, view()) }.unwrap();
+        assert!(red(px[(H / 2 * W + 1) as usize]), "the second frame is full too: it makes the copy");
         s.set_node_fx("n5", "lift", 1.0).unwrap();
         unsafe { s.render_partial(px.as_mut_ptr(), W, H, view()) }.unwrap();
         assert!(s.dirty.is_some());
