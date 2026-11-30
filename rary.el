@@ -49,6 +49,7 @@
 (declare-function rary-core-set-exact-colors "rary-core" (board flag))
 (declare-function rary-core-set-edges "rary-core" (board edges))
 (declare-function rary-core-put-node "rary-core" (board node))
+(declare-function rary-core-set-node-style "rary-core" (board id style))
 (declare-function rary-core-remove-node "rary-core" (board id))
 (declare-function rary-core-move-node "rary-core" (board id x y))
 (declare-function rary-core-raise-node "rary-core" (board id))
@@ -284,8 +285,9 @@ FPS images per second (more than 0, at most 30, nil for 8), with the
 clock offset PHASE in seconds (nil for 0), see `rary-ambient-fps'.
 Without IMAGE, the first frame is the still image.  TINT and FLIP
 apply to the frames.  DATA is a free plist for client applications;
-the framework does not read it."
-  id x y w h title text format kind color image tint flip data frames fps phase)
+the framework does not read it.  STYLE is nil or a plist that changes
+the look of a `card' (see `rary--style-p' for the keys)."
+  id x y w h title text format kind color image tint flip data frames fps phase style)
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
@@ -728,12 +730,74 @@ Bind it around many mutations, then call `rary--sync'.")
   "Return non-nil when V is nil or a finite number."
   (or (null v) (and (numberp v) (= v v) (< (abs v) 1.0e+INF))))
 
+(defconst rary--style-values
+  '((:silhouette note bubble-left bubble-right letter ticket tab)
+    (:outline rail dashed double)
+    (:mark stamp sticker badge watermark)
+    (:icon check lock hourglass exclamation question bot lightbulb star flag pin)
+    (:surface tint lined grid hatched striped)
+    (:presence faded struck raised flat))
+  "Keys of a node style with a symbol value, and their values.")
+
+(defun rary--style-color-p (v)
+  "Return non-nil when V is nil, an integer #xRRGGBB or a string \"#RRGGBB\"."
+  (or (rary--color-p v)
+      (and (stringp v) (string-match-p "\\`#[[:xdigit:]]\\{6\\}\\'" v))))
+
+(defun rary--style-p (v)
+  "Return non-nil when V is nil or a node style.
+A style is a plist with these keys, all optional:
+- :silhouette `note', `bubble-left', `bubble-right', `letter', `ticket'
+  or `tab';
+- :outline `rail', `dashed' or `double';
+- :halo, non-nil for a soft glow around the card;
+- :mark `stamp', `sticker', `badge' or `watermark', with :icon `check',
+  `lock', `hourglass', `exclamation', `question', `bot', `lightbulb',
+  `star', `flag' or `pin';
+- :label, a short string: the text of a badge in place of the icon, and
+  the text of a tab;
+- :surface `tint', `lined', `grid', `hatched' or `striped';
+- :presence `faded', `struck', `raised' or `flat';
+- :stack, an integer 2 or more: two sheets behind the card;
+- :color, an integer #xRRGGBB or a string \"#RRGGBB\" (default: the
+  node color, else the selection color of the theme).
+A nil value is the same as no key."
+  (or (null v)
+      (and (proper-list-p v) (cl-evenp (length v))
+           (cl-loop for (key val) on v by #'cddr
+                    always (pcase key
+                             (:halo t)
+                             (:label (or (null val) (stringp val)))
+                             (:stack (or (null val) (and (integerp val) (>= val 2))))
+                             (:color (rary--style-color-p val))
+                             (_ (let ((vals (alist-get key rary--style-values)))
+                                  (and vals (or (null val) (memq val vals))))))))))
+
+(defun rary--style-vector (style)
+  "Return the module vector of the node STYLE, or nil for no style."
+  (and style
+       (let ((name (lambda (key) (let ((v (plist-get style key))) (and v (symbol-name v)))))
+             (icon (plist-get style :icon))
+             (color (plist-get style :color)))
+         (vector (funcall name :silhouette) (funcall name :outline) (and (plist-get style :halo) t)
+                 (funcall name :mark)
+                 (and icon (expand-file-name (format "icons/marks/%s.svg" icon) rary--directory))
+                 (plist-get style :label) (funcall name :surface) (funcall name :presence)
+                 (plist-get style :stack)
+                 (if (stringp color) (string-to-number (substring color 1) 16) color)))))
+
+(defun rary--send-style (node)
+  "Send the style of NODE to the module.
+Do nothing when `rary--bulk' is non-nil."
+  (rary--send #'rary-core-set-node-style (rary-node-id node) (rary--style-vector (rary-node-style node))))
+
 (defconst rary--node-keys
   '((:x . numberp) (:y . numberp) (:w . numberp) (:h . numberp)
     (:title . string-or-null-p) (:text . string-or-null-p)
     (:format . symbolp) (:kind . symbolp) (:color . rary--color-p)
     (:image . string-or-null-p) (:tint . rary--color-p) (:flip . booleanp) (:data . listp)
-    (:frames . rary--files-p) (:fps . rary--fps-p) (:phase . rary--phase-p))
+    (:frames . rary--files-p) (:fps . rary--fps-p) (:phase . rary--phase-p)
+    (:style . rary--style-p))
   "Keys of `rary-update-node' with their predicates.")
 
 (defconst rary--edge-keys
@@ -855,7 +919,9 @@ when `rary--bulk' is non-nil."
   (let ((rary--bulk nil))
     (dolist (n (rary-nodes))
       (when (rary--image-p n)
-        (rary--send-image n t))))
+        (rary--send-image n t))
+      ;; The module keeps the style of an ID that stays: send nil too.
+      (rary--send-style n)))
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
   (let ((rary--bulk nil))
     (dolist (e (rary-edges))
@@ -1233,7 +1299,8 @@ This function does not display the buffer."
 (defun rary-add-node (&rest plist)
   "Add a node from PLIST and return its ID.
 Keys: :id :x :y :w :h :title :text :format :kind :color :image :tint
-:flip :data :frames :fps :phase.  See `rary-node' for the slots.
+:flip :data :frames :fps :phase :style.  See `rary-node' for the slots,
+and `rary--style-p' for the keys of :style.
 Defaults: x 0, y 0, w 220, h 110, format `plain', kind `card'.
 Without :id, make a new ID.  A duplicate ID signals an error."
   (rary--check)
@@ -1248,11 +1315,13 @@ Without :id, make a new ID.  A duplicate ID signals an error."
     (rary--send #'rary-core-put-node (rary--node-vector node))
     (when (rary--image-p node)
       (rary--send-image node))
+    (when (rary-node-style node)
+      (rary--send-style node))
     (rary--record (list #'rary-delete-node id))
     (rary--changed 'add 'node id)
     id))
 
-(defconst rary--box-keys '(:x :y :w :h :image :tint :flip :data :frames :fps :phase)
+(defconst rary--box-keys '(:x :y :w :h :image :tint :flip :data :frames :fps :phase :style)
   "Keys of `rary-update-node' that do not change the node text.")
 
 (defconst rary--box-formats '(plain org markdown)
@@ -1276,6 +1345,8 @@ Without :id, make a new ID.  A duplicate ID signals an error."
                (cl-loop for key in plist by #'cddr
                         thereis (memq key '(:image :tint :flip :frames :fps :phase))))
       (rary--send-image node had-frames))
+    (when (plist-member plist :style)
+      (rary--send-style node))
     ;; Without UNDO, `rary--record' only empties the stacks in bulk mode.
     (rary--record (and undo (cl-list* #'rary-update-node id old)))
     (rary--changed 'update 'node id)))
@@ -1371,7 +1442,9 @@ the list of IDs.  Use it to add many nodes fast."
     (rary--send #'rary-core-put-nodes (vconcat (mapcar #'rary--node-vector nodes)))
     (dolist (node nodes)
       (when (rary--image-p node)
-        (rary--send-image node)))
+        (rary--send-image node))
+      (when (rary-node-style node)
+        (rary--send-style node)))
     (rary--record (list #'rary-delete-nodes ids))
     (rary--changed 'add-many 'node ids)
     ids))

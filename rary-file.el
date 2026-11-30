@@ -91,6 +91,26 @@ PLIST is the value of KEY in the data of ID."
            unless (keywordp k) do (user-error "Cannot save %s, key %s: %S is not a keyword" id key k)
            when v nconc (list k (rary-file--value v id k))))
 
+(defun rary-file--style-json (style)
+  "Return the node STYLE as a plist for JSON: names as strings, no nil value."
+  (cl-loop for (key val) on style by #'cddr
+           when val nconc (list key (if (and (symbolp val) (not (eq val t))) (symbol-name val) val))))
+
+(defun rary-file--style (obj file what)
+  "Return the node style of the parsed JSON object OBJ, or nil.
+Signal a `user-error' that names FILE and WHAT when OBJ is not a valid
+style (see `rary--style-p')."
+  (let ((style (cl-loop for (key val) on obj by #'cddr
+                        for vals = (alist-get key rary--style-values)
+                        nconc (list key (if (and vals (stringp val))
+                                            (or (cl-find val vals :key #'symbol-name :test #'equal)
+                                                (user-error "%s: %s: bad style value for %s: %S"
+                                                            file what (substring (symbol-name key) 1) val))
+                                          val)))))
+    (unless (rary--style-p style)
+      (user-error "%s: %s: bad style: %S" file what obj))
+    style))
+
 (defun rary-file--node-json (n)
   "Return node N as a JSON string.  Omit the keys with default values."
   (let ((data (rary-file--plist (rary-node-data n) (format "node %s" (rary-node-id n)) :data)))
@@ -111,6 +131,7 @@ PLIST is the value of KEY in the data of ID."
                   (list :frames (vconcat (mapcar #'rary-file--image-out (rary-node-frames n)))))
              (and (rary-node-fps n) (list :fps (rary-node-fps n)))
              (and (rary-node-phase n) (list :phase (rary-node-phase n)))
+             (and (rary-node-style n) (list :style (rary-file--style-json (rary-node-style n))))
              (and data (list :data data))))))
 
 (defun rary-file--edge-json (e)
@@ -179,7 +200,8 @@ name relative to that directory."
   '((:id rary--id-p t) (:x numberp t) (:y numberp t) (:w numberp t) (:h numberp t)
     (:title stringp) (:text stringp) (:format stringp) (:kind stringp)
     (:color rary--color-p) (:image stringp) (:tint rary--color-p) (:flip booleanp)
-    (:data rary-file--object-p) (:frames rary--files-p) (:fps rary--fps-p) (:phase rary--phase-p))
+    (:data rary-file--object-p) (:frames rary--files-p) (:fps rary--fps-p) (:phase rary--phase-p)
+    (:style rary-file--object-p))
   "Keys of a node object: (KEY PREDICATE REQUIRED).")
 
 (defconst rary-file--edge-spec
@@ -277,6 +299,7 @@ warning.  Signal a `user-error' when FILE is not a valid board file."
                                                (plist-get n :frames))
                                :fps (plist-get n :fps) :phase (plist-get n :phase)
                                :tint (plist-get n :tint) :flip (plist-get n :flip)
+                               :style (rary-file--style (plist-get n :style) file (format "node %d" i))
                                :data (plist-get n :data))
                          nodes)))
         (cl-loop for e in (rary-file--list json :edges file) for i from 1 do
