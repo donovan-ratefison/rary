@@ -30,8 +30,9 @@ pub struct Chip {
 }
 
 pub enum Item {
-    /// Selectable rows (radio). SCROLL is the first row that shows.
-    Choice { rows: Vec<Row>, selected: Option<usize>, scroll: usize },
+    /// Selectable rows. SCROLL is the first row that shows. RADIO false: the rows of a menu,
+    /// with no radio mark and no fill for the selected row.
+    Choice { rows: Vec<Row>, selected: Option<usize>, scroll: usize, radio: bool },
     /// A segmented control.
     Chips { options: Vec<Chip>, selected: Option<usize> },
     /// A switch with a label.
@@ -431,14 +432,15 @@ impl Scene {
                 // The focused item shows with the label of its section when it is the first.
                 let item_y = if ii == 0 { sec_y } else { y };
                 match item {
-                    Item::Choice { rows, selected, scroll } => {
+                    Item::Choice { rows, selected, scroll, radio } => {
                         let rh = if rows.iter().any(|r| !r.detail.is_empty()) { ROW_DETAIL_H } else { ROW_H };
                         let vis = rows.len().min(MAX_ROWS);
                         let first = (*scroll).min(rows.len() - vis);
                         let top = y;
                         for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
                             let b = [PAD, y, cw, rh];
-                            let sel = *selected == Some(i);
+                            // In a menu, the selected row has the look of the others.
+                            let sel = *selected == Some(i) && *radio;
                             let hov = on(Part::Row, i) && !r.disabled;
                             let bg = match (sel, hov) {
                                 (true, false) => Some(mix(t.fill, t.selection, if dark { 0.2 } else { 0.09 })),
@@ -454,11 +456,11 @@ impl Scene {
                             if sel {
                                 ops.push(Op::Disc(rx, cy, RADIO / 2.0, t.selection));
                                 ops.push(Op::Disc(rx, cy, 3.0, on_color(t.selection)));
-                            } else {
+                            } else if *radio {
                                 let ink = if r.disabled { mix(t.fill, t.border, 0.6) } else { mix(t.fill, t.text, 0.45) };
                                 ops.push(Op::Stroke([rx - RADIO / 2.0, cy - RADIO / 2.0, RADIO, RADIO], RADIO / 2.0, ink, 1.5));
                             }
-                            let mut x = PAD + ROW_PAD + RADIO + 10.0;
+                            let mut x = PAD + ROW_PAD + if *radio { RADIO + 10.0 } else { 0.0 };
                             if let Some(icon) = &r.icon {
                                 ops.push(Op::Icon([x, (cy - ROW_ICON / 2.0).round(), ROW_ICON, ROW_ICON], icon.clone(), if r.disabled { dim_ink } else { t.text }));
                                 x += ROW_ICON + 8.0;
@@ -485,7 +487,7 @@ impl Scene {
                             if !r.disabled {
                                 hits.push(((Part::Row, n, i), [PAD, y, cw, rh + ROW_GAP]));
                             }
-                            if focus && (sel || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
+                            if focus && (*selected == Some(i) || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
                                 ring = Some((b, ROW_RADIUS, 0.0));
                                 focus_span = Some((if i == first { item_y } else { y }, y + rh));
                             }
@@ -1145,6 +1147,7 @@ mod tests {
                         rows: vec![row("claude", "Continues conversation c3039ab9", "idle"), row("pi", "New conversation", ""), row("Custom...", "", "")],
                         selected: Some(0),
                         scroll: 0,
+                        radio: true,
                     }],
                 },
                 Section { label: "Model".into(), items: vec![chips(&["Default", "opus", "sonnet", "haiku", "Custom..."], 1)] },
@@ -1309,7 +1312,7 @@ mod tests {
         let mut p = send_panel(anchor);
         p.sections = vec![Section {
             label: "Many".into(),
-            items: (0..n).map(|i| Item::Choice { rows: vec![row(&format!("Item {i}"), "", "")], selected: Some(0), scroll: 0 }).collect(),
+            items: (0..n).map(|i| Item::Choice { rows: vec![row(&format!("Item {i}"), "", "")], selected: Some(0), scroll: 0, radio: true }).collect(),
         }];
         p
     }
@@ -1477,6 +1480,47 @@ mod tests {
     }
 
     #[test]
+    fn menu_rows_have_no_radio_and_no_selected_tint() {
+        let mut s = Scene::default();
+        let accent = |px: &[u32], b: [f64; 4]| {
+            (b[1] as usize..b[3] as usize).flat_map(|y| (b[0] as usize..b[2] as usize).map(move |x| (x, y))).filter(|&(x, y)| tint(px[y * 900 + x]) > 100).count()
+        };
+        let mut seen = Vec::new();
+        for radio in [true, false] {
+            let mut p = send_panel(None);
+            p.sections.truncate(1);
+            p.focus = None;
+            if let Item::Choice { radio: r, .. } = &mut p.sections[0].items[0] {
+                *r = radio;
+            }
+            s.chrome.set_panel(Some(p));
+            let px = render(&mut s, 900, 700);
+            let row = s.chrome.panel_map.as_ref().unwrap().1.iter().find(|h| h.0 == (Part::Row, 0, 0)).unwrap().1;
+            // The accent of the radio disc, and the tint of the selected row at its right.
+            seen.push((accent(&px, row), tint(px[((row[1] + row[3]) / 2.0) as usize * 900 + row[2] as usize - 80])));
+            // A menu row still has the hover fill, and the selected row the focus ring.
+            if !radio {
+                s.chrome.hover = Some((Part::Row, 0, 1));
+                let hov = render(&mut s, 900, 700);
+                let (_, ry) = center(&s, (Part::Row, 0, 1));
+                assert!(near(hov[(ry - 15.0) as usize * 900 + row[2] as usize - 80], mix(s.theme.fill, s.theme.title, 0.05), 2));
+                s.chrome.hover = None;
+                let mut p = send_panel(None);
+                p.sections.truncate(1);
+                if let Item::Choice { radio: r, .. } = &mut p.sections[0].items[0] {
+                    *r = false;
+                }
+                s.chrome.set_panel(Some(p));
+                let ring = render(&mut s, 900, 700);
+                assert!(near(ring[((row[1] + row[3]) / 2.0) as usize * 900 + row[0] as usize + 1], s.theme.selection, 40));
+            }
+        }
+        assert!(seen[0].0 > 20 && seen[0].1 >= 14, "{seen:?}");
+        assert_eq!(seen[1].0, 0, "{seen:?}");
+        assert!(seen[1].1 <= 1, "{seen:?}");
+    }
+
+    #[test]
     fn anchored_panel_has_no_scrim_and_fades() {
         let mut s = Scene::default();
         s.put_node(Node { id: "a".into(), x: 300.0, y: 500.0, w: 200.0, h: 100.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
@@ -1519,7 +1563,7 @@ mod tests {
         s.set_theme(Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() });
         let rows = (0..30).map(|i| row(&format!("Row {i}"), "", "")).collect();
         let mut p = send_panel(None);
-        p.sections = vec![Section { label: String::new(), items: vec![Item::Choice { rows, selected: Some(20), scroll: 15 }] }];
+        p.sections = vec![Section { label: String::new(), items: vec![Item::Choice { rows, selected: Some(20), scroll: 15, radio: true }] }];
         s.chrome.set_panel(Some(p));
         render(&mut s, 900, 900);
         let (_, hits) = s.chrome.panel_map.clone().unwrap();

@@ -272,7 +272,8 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
     let mut ok = true;
     let item = match kind.as_str() {
         "choice" => {
-            let v = sized(v, 4, "Choice item")?;
+            // RADIO, the fifth element, is optional: t by default.
+            let v = if v.len() == 5 { v } else { sized(v, 4, "Choice item")? };
             let r: Vector = v.get(1)?;
             let rows = (0..r.len())
                 .map(|i| {
@@ -287,7 +288,8 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             }
             let selected = index(v.get(2)?, rows.len(), "choice row")?;
             let scroll = v.get::<i64>(3)?.max(0) as usize;
-            panel::Item::Choice { rows, selected, scroll }
+            let radio = v.len() < 5 || v.get::<Value>(4)?.is_not_nil();
+            panel::Item::Choice { rows, selected, scroll, radio }
         }
         "chips" => {
             let v = sized(v, 3, "Chips item")?;

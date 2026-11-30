@@ -620,7 +620,7 @@ Rules:
 
   | Item | Elements |
   |---|---|
-  | `["choice" ROWS SELECTED SCROLL]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED]` (DETAIL and BADGE strings, `""` for none). SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. |
+  | `["choice" ROWS SELECTED SCROLL RADIO]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED]` (DETAIL and BADGE strings, `""` for none). SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. RADIO (optional, default t): nil for the rows of a menu, with no radio mark and no fill for the selected row; the focus ring stays. |
   | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED]`. SELECTED: an index or nil. |
   | `["toggle" LABEL DETAIL ON]` | A switch: ON non-nil is on. |
   | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |

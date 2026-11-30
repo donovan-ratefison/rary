@@ -10,9 +10,10 @@
 ;;
 ;; A board with some cards, a title pill at the top left and a send
 ;; dialog in the look of the Toko client.  On the board: `s' shows the
-;; send dialog, `a' shows it next to the selected card, `?' (or a click
-;; on the title) shows the help panel, `E' empties the board to show
-;; the empty hint, `n' adds a card.  The dialog changes its preview
+;; send dialog, `a' shows it next to the selected card, `m' shows a
+;; menu of actions next to it, `?' (or a click on the title) shows the
+;; help panel, `E' empties the board to show the empty hint, `n' adds a
+;; card.  The dialog changes its preview
 ;; when the context changes.
 
 ;;; Code:
@@ -104,6 +105,30 @@
     (rary-select (list (rary-node-id (car (rary-nodes))))))
   (rary-panel-demo-send t))
 
+(defun rary-panel-demo-more ()
+  "Show a menu of actions next to the selected card (or the first card).
+The choice list has :radio nil: the rows of a menu, with no radio mark."
+  (interactive)
+  (unless (rary-selected-nodes)
+    (rary-select (list (rary-node-id (car (rary-nodes))))))
+  (let ((icon (lambda (name) (expand-file-name name rary-panel-demo--icons))))
+    (rary-show-panel
+     (list :title "Refactor the parser"
+           :anchor (car (rary-selected-nodes))
+           :width 320
+           :sections
+           `((:items ((:type choice :key action :radio nil
+                       :rows ((:value edit :title "Edit" :icon ,(funcall icon "edit.svg") :badge "e")
+                              (:value duplicate :title "Duplicate" :icon ,(funcall icon "duplicate.svg"))
+                              (:value copy :title "Copy as text" :icon ,(funcall icon "copy.svg"))
+                              (:value focus :title "Focus" :icon ,(funcall icon "focus.svg") :badge "f")
+                              (:value color :title "Color" :icon ,(funcall icon "color.svg"))
+                              (:value delete :title "Delete" :icon ,(funcall icon "delete.svg") :badge "DEL"))))))
+           :buttons '((:key run :label "Run" :hint "RET" :primary t)))
+     (lambda (action values)
+       (when (eq action 'run)
+         (message "Run %s" (alist-get 'action values)))))))
+
 (defun rary-panel-demo-help (&rest _)
   "Show the help panel with the keys of the demo."
   (interactive)
@@ -114,6 +139,7 @@
          :sections '((:label "Panels"
                       :items ((:type keys :rows (("s" . "Send dialog, centered")
                                                  ("a" . "Send dialog next to the selected card")
+                                                 ("m" . "Menu of actions next to the selected card")
                                                  ("?" . "This help")
                                                  ("E" . "Empty the board")))))
                      (:label "In a panel"
@@ -141,6 +167,7 @@
   :doc "Keys of the panel demo."
   "s" #'rary-panel-demo-send
   "a" #'rary-panel-demo-send-here
+  "m" #'rary-panel-demo-more
   "?" #'rary-panel-demo-help
   "E" #'rary-panel-demo-empty)
 

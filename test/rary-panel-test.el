@@ -137,11 +137,30 @@ PART is a string as `rary-panel--spot' gives it."
                                 ((:type toggle :key c :label "T") (:type toggle :key c :label "U"))
                                 ((:type text :text "x" :face bold))
                                 ((:type keys :rows (("a" . 1))))
-                                ((:type text :text "x" :size 3))))))
+                                ((:type text :text "x" :size 3))
+                                ((:type choice :key c :radio 1 :rows ((:value a :title "A"))))
+                                ((:type chips :key c :radio nil :options ((:value a :label "A"))))))))
           (should-error (rary-show-panel bad #'cb))
           (should-error (rary-panel-update bad))
           (should (eq (rary-panel) spec)))
         (should-error (rary-show-panel spec 'not-a-function))
+        ;; A choice item with :radio nil is a menu: the module gets nil, else t.
+        (let ((menu (rary-panel-test--spec
+                     :sections '((:items ((:type choice :key act :radio nil
+                                           :rows ((:value a :title "Archive"))))))))
+              (sent nil)
+              (real (symbol-function 'rary-core-set-panel)))
+          (cl-letf (((symbol-function 'rary-core-set-panel)
+                     (lambda (b v) (push v sent) (funcall real b v))))
+            (should (rary-show-panel menu #'cb))
+            (should (rary-show-panel (rary-panel-test--spec) #'cb)))
+          (should (equal (mapcar (lambda (v) (aref (aref (aref (aref v 5) 0) 1) 0)) (nreverse sent))
+                         '(["choice" [["Archive" "" nil "" nil]] nil 0 nil]
+                           ["choice" [["claude" "Continues conversation c3039ab9" nil "idle" nil]
+                                      ["pi" "New conversation" nil "" nil]
+                                      ["Off" "" nil "" t]
+                                      ["Custom..." "" nil "" nil]]
+                            0 0 t]))))
         ;; An anchored panel needs a node of the board.
         (should (rary-show-panel (rary-panel-test--spec :anchor "a") #'cb))
         ;; An icon file that cannot be read gives nil, and the panel shows.

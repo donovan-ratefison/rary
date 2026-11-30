@@ -693,7 +693,7 @@ The items:
 
 | Item | Look |
 |---|---|
-| `(:type choice :key K :rows ROWS :value V)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). 12 rows show, then the list scrolls (wheel, keys). |
+| `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark and no fill for the selected row, only the hover fill and the focus ring. |
 | `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :disabled BOOL)`. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
@@ -761,8 +761,8 @@ stay in place and the sections scroll between them:
 or `(panel chips KEY VALUE)` on a row or a segment, `(panel toggle KEY)`
 on a switch, `(panel button KEY)` on a button, and nil out of the panel.
 `(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
-values. `examples/panel-demo.el` (`make panel-demo`) has a send dialog
-and a help panel.
+values. `examples/panel-demo.el` (`make panel-demo`) has a send dialog,
+a menu of actions (`:radio nil`) and a help panel.
 
 ## Board title
 

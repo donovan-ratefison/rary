@@ -88,7 +88,9 @@ WHAT names the plist in the message."
        (let* ((choice (eq type 'choice))
               (list-key (if choice :rows :options))
               (list (plist-get item list-key)))
-         (rary-panel--plist item (list :type :key list-key :value) "item")
+         (rary-panel--plist item (if choice '(:type :key :rows :value :radio) '(:type :key :options :value))
+                            "item")
+         (rary-panel--need (memq (plist-get item :radio) '(nil t)) "choice :radio (t or nil)" item)
          (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
          (dolist (r list)
            (rary-panel--plist r (if choice '(:value :title :detail :icon :badge :disabled)
@@ -213,7 +215,8 @@ The items are those of all sections, in order."
                                                             (and (plist-get r :disabled) t)))
                                                   (plist-get item :rows)))
                                  (rary-panel--index item)
-                                 (alist-get (plist-get item :key) rary-panel--scroll 0)))
+                                 (alist-get (plist-get item :key) rary-panel--scroll 0)
+                                 (or (not (plist-member item :radio)) (plist-get item :radio))))
                 ('chips (vector "chips"
                                 (vconcat (mapcar (lambda (o)
                                                    (vector (plist-get o :label)
@@ -438,9 +441,11 @@ SPEC is a plist:
   scrim).
 - :sections: a list of plists (:label STRING-OR-NIL :items ITEMS).
   An item is one of:
-  (:type choice :key K :rows ROWS :value V): selectable rows.  A row
+  (:type choice :key K :rows ROWS :value V :radio B): selectable rows.  A row
     is a plist (:value V :title S :detail S :icon FILE :badge S
-    :disabled BOOL).  A list of more than 12 rows scrolls.
+    :disabled BOOL).  A list of more than 12 rows scrolls.  With
+    :radio nil, the rows are the rows of a menu: no radio mark and no
+    fill for the selected row, only the hover and the focus look.
   (:type chips :key K :options OPTIONS :value V): a segmented control.
     An option is a plist (:value V :label S :disabled BOOL).
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
