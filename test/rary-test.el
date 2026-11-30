@@ -225,7 +225,9 @@
     (should-not rary--timer)
     (rary-add-node :id "b")
     ;; The timer runs and does not fail without a graphic window.
-    (accept-process-output nil 0.05)
+    (let ((end (+ (float-time) 10)))
+      (while (and rary--timer (< (float-time) end))
+        (accept-process-output nil 0.05)))
     (should-not rary--timer)
     ;; No window shows the board: it stays dirty until a window shows it.
     (should rary--dirty)

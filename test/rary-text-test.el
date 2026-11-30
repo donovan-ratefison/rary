@@ -208,6 +208,13 @@ An image element is one U+FFFC character, as in the module."
             (kill-buffer)))
       (delete-directory dir t))))
 
+;; The sync runs on a timer: a slow machine needs more than a fixed delay.
+(defun rary-text-test--wait-for (pred)
+  "Run timers until PRED returns non-nil, at most 10 seconds."
+  (let ((end (+ (float-time) 10)))
+    (while (and (not (funcall pred)) (< (float-time) end))
+      (accept-process-output nil 0.05))))
+
 (defun rary-text-test--org-file (dir)
   "Write a test Org file in DIR and return its name."
   (let ((file (expand-file-name "notes.org" dir)))
@@ -324,7 +331,8 @@ Other text.
           (with-current-buffer src
             (goto-char (point-max))
             (insert " two"))
-          (accept-process-output nil 0.8)
+          (rary-text-test--wait-for
+           (lambda () (equal (rary-node-text (rary-node "f")) "one two")))
           (should (equal (rary-node-text (rary-node "f")) "one two"))
           ;; No board references the buffer: the hooks go.
           (rary-delete-node "f")
@@ -971,7 +979,8 @@ Other text.
               ;; The sync still runs from the editor.
               (goto-char (point-max))
               (insert "Synced line.\n"))
-            (accept-process-output nil 0.8)
+            (rary-text-test--wait-for
+             (lambda () (string-search "Synced line." (rary-node-text (rary-node "h")))))
             (should (string-search "Synced line." (rary-node-text (rary-node "h"))))
             (with-current-buffer ed
               (rary-text-edit-finish))
