@@ -1994,6 +1994,12 @@ impl Scene {
                     let tw = units(t.title.size().0);
                     t.title_h > 0.0 && inside(x, y, nx, ny - t.title_h - GAP, tw, t.title_h + GAP)
                 }
+            } else if n.kind == NodeKind::Image && !n.title.is_empty() {
+                // The label below an image node is part of the node: a press on it takes the node.
+                // ponytail: the box is the label reach with about one and a half lines of text,
+                // not the exact text box; measure the text if two labels get too near.
+                let (half, below) = self.label_reach(w, px);
+                inside(x, y, nx, ny, w, h) || inside(x, y, nx + w / 2.0 - half, ny + h, 2.0 * half, below * 0.55)
             } else {
                 inside(x, y, nx, ny, w, h)
             };
@@ -3908,6 +3914,20 @@ mod tests {
     /// Count of the pixels near the color C in the rows Y0..Y1 of a canvas of width W.
     fn count(px: &[u32], w: usize, y0: usize, y1: usize, c: u32, tol: i32) -> usize {
         px[y0 * w..y1 * w].iter().filter(|&&p| near(p, c, tol)).count()
+    }
+
+    #[test]
+    fn image_label_is_part_of_the_hit() {
+        let mut s = Scene::default();
+        s.put_node(Node { kind: NodeKind::Image, title: "Rado".into(), w: 60.0, h: 40.0, ..node("i", 100.0, 20.0) });
+        s.put_node(Node { kind: NodeKind::Image, title: String::new(), w: 60.0, h: 40.0, ..node("j", 300.0, 20.0) });
+        // The body, then just below it on the label.
+        assert_eq!(s.hit(130.0, 40.0, 0.0), Some(("node", "i".into(), "body")));
+        assert_eq!(s.hit(130.0, 68.0, 0.0), Some(("node", "i".into(), "body")));
+        // Far below the label: nothing.
+        assert_eq!(s.hit(130.0, 120.0, 0.0), None);
+        // A node without a label has no label area.
+        assert_eq!(s.hit(330.0, 68.0, 0.0), None);
     }
 
     #[test]

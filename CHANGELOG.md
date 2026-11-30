@@ -45,6 +45,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A press on the label of an image node takes the node: the label below the node is part of its hit area.
+
 - The animation clock waits at least 2 ms before its next frame. A frame longer than 1/60 s made a timer that was due at once: Emacs did not paint or read keys until the animation ended (a frozen screen of about 1 s at the start of a long animation).
 
 - `rary-fx` makes no ghost for a node that `rary-fade-node` faded to 0 or for its edges (the node came back at full opacity, then faded out), and no ghost under `rary-inhibit-change-hooks`.
