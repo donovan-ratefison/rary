@@ -39,6 +39,7 @@ and checks its SHA-256 sum. No Emacs with canvas yet: see
 - [Action bar](#action-bar)
 - [Panels](#panels)
 - [Text fields](#text-fields)
+- [Toasts](#toasts)
 - [Board title](#board-title)
 - [Empty hint](#empty-hint)
 - [Images](#images)
@@ -815,6 +816,37 @@ so that a client can filter a list as the user types and call
 cancel calls `change` again with the old value. A panel that closes
 ends the edit. A text wider than the box moves left so that the caret
 shows; out of an edit, it ends with an ellipsis.
+
+## Toasts
+
+A toast is a short message at the bottom center of the canvas, with
+one optional text button, for example to undo an action:
+
+```elisp
+(rary-show-toast "3 cards archived" :action "Undo" :hint "C-/"
+                 :callback #'my-undo-archive)
+```
+
+`(rary-show-toast TEXT &rest PROPS)` shows it and returns t;
+`(rary-hide-toast)` hides it. PROPS:
+
+| Key | Value |
+|---|---|
+| `:action` | The label of a text button at the right, in the accent color. A click on it hides the toast and calls `:callback` with no argument in the board buffer. |
+| `:hint` | A dim text after the action label. It shows only: it is not a key. |
+| `:callback` | A function or nil. |
+| `:timeout` | The seconds before the toast hides, default 6. Nil: it stays until `rary-hide-toast` or a new toast. The pointer on the toast stops the timer; when it leaves, the toast stays 2 s more at least. |
+| `:icon` | An absolute SVG or PNG file name before the text. |
+
+The toast is one line, 480 logical pixels wide at most (the text ends
+with an ellipsis), 24 pixels above the bottom of the canvas, on top of
+the board and of the panels. It has an inverse surface (dark in a light
+appearance, light in a dark one), a soft shadow and rounded corners. It
+fades in and rises 8 pixels in 0.18 s, and fades out in 0.15 s. A new
+toast replaces the toast that shows, with no call of its callback. A
+toast belongs to its board: a board that is killed stops its timer.
+`rary-hit` gives `(toast action)` on the button and `(toast nil)` on the
+rest. A toast frame draws only the box of the toast.
 
 ## Board title
 

@@ -83,6 +83,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-panel-scroll BOARD SCROLL BAR)` | Set the scroll of the panel body in logical pixels and the opacity BAR (0.0 to 1.0) of its scroll bar. See "Panel" below. |
 | `(rary-core-panel-body BOARD)` | Return `[VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM]` of the panel body, or nil. See "Panel" below. |
 | `(rary-core-set-panel-fade BOARD ALPHA RISE)` | Set the opacity ALPHA (0.0 to 1.0) of the panel and its scrim, and its RISE in logical pixels (-100 to 100). See "Panel" below. |
+| `(rary-core-set-toast BOARD TOAST)` | Set or remove the toast. See "Toast" below. Return nil when the icon file cannot be read, else t. |
+| `(rary-core-set-toast-look BOARD HOVER ALPHA RISE)` | Set the hover look of the toast action, the opacity of the toast and its rise. See "Toast" below. |
 | `(rary-core-set-board-title BOARD TITLE)` | Set or remove the board title pill. See "Board title and empty hint" below. Return nil when the icon file cannot be read, else t. |
 | `(rary-core-set-empty-hint BOARD HINT)` | Set or remove the empty hint. See "Board title and empty hint" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
@@ -678,6 +680,30 @@ Rules:
   0.45 in a dark theme). At 0.0 there is no panel and no hit. A new board
   has 1.0 and 0.0.
 
+## Toast
+
+`(rary-core-set-toast BOARD TOAST)`
+
+- TOAST: nil (remove the toast) or `[TEXT ICON ACTION HINT]`: a string, an
+  icon file or nil (16 logical pixels, in the ink color), and two strings
+  or nil (`""` is none): the label of a text button at the right and a dim
+  text after it.
+- A one-line box of 40 logical pixels, 480 wide at most (the text gets an
+  ellipsis), centered in x, 24 logical pixels above the bottom of the canvas.
+  It draws above all, the panel included. The surface is the title color of
+  the theme and the ink the fill color (an inverse surface), with the panel
+  shadow and a radius of 10. The action is semibold in the selection color,
+  mixed toward the ink until its contrast with the surface is 4.5 or more.
+- A partial frame draws the toast only when it, its hover, its opacity or
+  its rise changed, or when a change of the board under it is in the frame:
+  a toast frame does not draw the panel or the board again.
+
+`(rary-core-set-toast-look BOARD HOVER ALPHA RISE)`
+
+- HOVER non-nil: the action gets a fill. ALPHA: the opacity of the toast,
+  0.0 to 1.0 (at 0.0 no draw and no hit). RISE: the toast draws RISE logical
+  pixels lower (-100 to 100). A new board has nil, 1.0 and 0.0.
+
 ## Board title and empty hint
 
 `(rary-core-set-board-title BOARD TITLE)`
@@ -884,8 +910,9 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
 Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
-`["toolbar" KEY]` on the toolbar, `["title"]` on the board title, and
-`["panel" PART N I]` while the last render drew a panel.
+`["toolbar" KEY]` on the toolbar, `["title"]` on the board title,
+`["panel" PART N I]` while the last render drew a panel, and `["toast" PART]`
+on the toast of the last render.
 
 | TYPE | PART | Meaning |
 |---|---|---|
@@ -895,11 +922,12 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
+| `"toast"` | (none) | `["toast" PART]`: PART `"action"` on the text button, `""` on the rest of the toast. |
 | `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"field"` (the box of the field item N), `"button"` (button N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
 | `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The panel wins over all other elements, then the toolbar, the board title, the action bar and the popover. A port and a resize handle exist
+The toast wins over all other elements, then the panel, the toolbar, the board title, the action bar and the popover. A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in

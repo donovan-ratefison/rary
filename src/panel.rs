@@ -136,6 +136,20 @@ pub struct EmptyHint {
     pub alpha: f64,
 }
 
+/// A short message at the bottom center of the canvas, with one text button.
+pub struct Toast {
+    pub text: String,
+    pub icon: Option<Rc<Image>>,
+    /// The label of the text button at the right. Empty: no button.
+    pub action: String,
+    /// A dim text after the action label. Empty: none.
+    pub hint: String,
+}
+
+/// The toast in a `ToastKey`: the text, the icon, the action, the hint, the hover, and the
+/// opacity and rise bits.
+pub(super) type ToastKey = (String, Option<u64>, String, String, bool, u64, u64);
+
 /// The panel box and its parts in world units, each part with its box [X0 Y0 X1 Y1].
 type PanelMap = ([f64; 4], Vec<(Spot, [f64; 4])>);
 
@@ -164,11 +178,18 @@ pub struct Chrome {
     pub bar: f64,
     /// The canvas size of the last frame, for `panel_body`.
     canvas: (f64, f64),
+    pub toast: Option<Toast>,
+    /// The pointer is on the toast action; the opacity (0 to 1) and the rise in logical pixels.
+    pub toast_hover: bool,
+    pub toast_alpha: f64,
+    pub toast_rise: f64,
+    /// The toast of the last frame in world units: its box and the box of its action.
+    toast_map: Option<([f64; 4], Option<[f64; 4]>)>,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Chrome { panel: None, hover: None, alpha: 1.0, rise: 0.0, title: None, hint: None, generation: 0, list: None, panel_map: None, title_map: None, scroll: 0.0, bar: 0.0, canvas: (0.0, 0.0) }
+        Chrome { panel: None, hover: None, alpha: 1.0, rise: 0.0, title: None, hint: None, generation: 0, list: None, panel_map: None, title_map: None, scroll: 0.0, bar: 0.0, canvas: (0.0, 0.0), toast: None, toast_hover: false, toast_alpha: 1.0, toast_rise: 0.0, toast_map: None }
     }
 }
 
@@ -254,6 +275,16 @@ const PILL_ICON: f64 = 18.0;
 const PILL_GAP: f64 = 8.0;
 const PILL_TITLE_W: f64 = 360.0;
 const PILL_MARGIN: f64 = 8.0;
+/// Toast: height, largest width, padding, icon, space to the canvas bottom, corner radius,
+/// and the padding and height of the action button.
+const TOAST_H: f64 = 40.0;
+const TOAST_W: f64 = 480.0;
+const TOAST_PAD: f64 = 16.0;
+const TOAST_ICON: f64 = 16.0;
+const TOAST_BOTTOM: f64 = 24.0;
+const TOAST_RADIUS: f64 = 10.0;
+const ACTION_PAD: f64 = 8.0;
+const ACTION_H: f64 = 28.0;
 /// Empty hint: title size in points, text width, gaps.
 const HINT_TITLE_PT: f64 = 20.0;
 const HINT_TEXT_W: f64 = 420.0;
@@ -1124,6 +1155,109 @@ impl Scene {
     }
 }
 
+/// A toast placed on the canvas: its box [X Y W H] in pixels, its steps from its top left
+/// corner and the box of its action in logical pixels.
+type ToastPlace = ([f64; 4], Vec<Op>, Option<[f64; 4]>);
+
+impl Scene {
+    /// The toast on a canvas of WIDTH x HEIGHT pixels. None without a toast or at opacity 0.
+    fn toast_place(&self, width: f64, height: f64) -> Option<ToastPlace> {
+        let toast = self.chrome.toast.as_ref().filter(|_| self.chrome.toast_alpha > 0.0)?;
+        let (s, t) = (self.pixel_scale, &self.theme);
+        let f = self.chrome_fonts();
+        // An inverse surface: the title color, with the panel fill as ink.
+        let (bg, ink) = (t.title, t.fill);
+        let mut accent = t.selection;
+        let mut k = 0.0;
+        while contrast(accent, bg) < 4.5 && k < 1.0 {
+            k += 0.1;
+            accent = mix(t.selection, ink, k);
+        }
+        let mut ops = Vec::new();
+        let lead = if toast.icon.is_some() { TOAST_PAD + TOAST_ICON + 10.0 } else { TOAST_PAD };
+        let action = (!toast.action.is_empty()).then(|| {
+            let (al, aw, ah) = self.line(&f.bold, &toast.action, 160.0, false);
+            let hint = (!toast.hint.is_empty()).then(|| self.line(&f.small, &toast.hint, 80.0, false));
+            let w = aw + hint.as_ref().map_or(0.0, |h| 6.0 + h.1) + 2.0 * ACTION_PAD;
+            (al, aw, ah, hint, w.round())
+        });
+        // With an action, the right padding is the padding of its button.
+        let tail = action.as_ref().map_or(TOAST_PAD, |a| 16.0 + a.4 + ACTION_PAD);
+        let (tl, tw, th) = self.line(&f.normal, &toast.text, (TOAST_W - lead - tail).max(1.0), false);
+        let w = (lead + tw + tail).round();
+        if let Some(icon) = &toast.icon {
+            ops.push(Op::Icon([TOAST_PAD, ((TOAST_H - TOAST_ICON) / 2.0).round(), TOAST_ICON, TOAST_ICON], icon.clone(), ink));
+        }
+        ops.push(Op::Text(lead, ((TOAST_H - th) / 2.0).round(), tl, ink));
+        let mut action_box = None;
+        if let Some((al, aw, ah, hint, bw)) = action {
+            let b = [w - ACTION_PAD - bw, ((TOAST_H - ACTION_H) / 2.0).round(), bw, ACTION_H];
+            if self.chrome.toast_hover {
+                ops.push(Op::Fill(b, 6.0, mix(bg, ink, 0.14), 1.0));
+            }
+            ops.push(Op::Text(b[0] + ACTION_PAD, ((TOAST_H - ah) / 2.0).round(), al, accent));
+            if let Some((hl, _, hh)) = hint {
+                ops.push(Op::Text(b[0] + ACTION_PAD + aw + 6.0, ((TOAST_H - hh) / 2.0).round(), hl, mix(bg, ink, 0.6)));
+            }
+            action_box = Some(b);
+        }
+        let (pw, ph) = ((w * s).round(), (TOAST_H * s).round());
+        let x = ((width - pw) / 2.0).round();
+        let y = (height - (TOAST_BOTTOM + TOAST_H - self.chrome.toast_rise) * s).round();
+        Some(([x, y, pw, ph], ops, action_box))
+    }
+
+    /// Draws the toast in pixels, and keeps its map. CR has the identity matrix.
+    pub(super) fn draw_toast(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        self.chrome.toast_map = None;
+        let Some(([x, y, w, h], ops, action)) = self.toast_place(width, height) else { return Ok(()) };
+        let (s, z) = (self.pixel_scale, view.zoom);
+        let world = |[bx, by, bw, bh]: [f64; 4]| [bx / z + view.x, by / z + view.y, (bx + bw) / z + view.x, (by + bh) / z + view.y];
+        self.chrome.toast_map = Some((world([x, y, w, h]), action.map(|[ax, ay, aw, ah]| world([x + ax * s, y + ay * s, aw * s, ah * s]))));
+        let m = SHADOW_PX * s;
+        if !self.in_region([x - m, y - m, x + w + m, y + h + m]) {
+            return Ok(());
+        }
+        let alpha = self.chrome.toast_alpha.min(1.0);
+        if alpha < 1.0 {
+            cr.push_group();
+        }
+        let r = (TOAST_RADIUS * s).round();
+        let frame = self.frame;
+        self.halo(r, 3)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
+        rounded(cr, x, y, w, h, r);
+        rgb(cr, self.theme.title);
+        cr.fill()?;
+        draw_ops(cr, &ops, x, y, s, 1.0)?;
+        if alpha < 1.0 {
+            cr.pop_group_to_source()?;
+            cr.paint_with_alpha(alpha)?;
+        }
+        Ok(())
+    }
+
+    /// The toast of the last frame at the world point X, Y: Some(true) on its action,
+    /// Some(false) on the rest of it, None out of it.
+    pub fn toast_hit(&self, x: f64, y: f64) -> Option<bool> {
+        let on = |[x0, y0, x1, y1]: [f64; 4]| x0 <= x && x < x1 && y0 <= y && y < y1;
+        let (b, action) = self.chrome.toast_map?;
+        on(b).then(|| action.is_some_and(on))
+    }
+
+    /// The state of the toast that its look depends on.
+    pub(super) fn toast_key(&self) -> Option<ToastKey> {
+        let c = &self.chrome;
+        c.toast.as_ref().map(|t| (t.text.clone(), t.icon.as_ref().map(|i| i.id()), t.action.clone(), t.hint.clone(), c.toast_hover, c.toast_alpha.to_bits(), c.toast_rise.to_bits()))
+    }
+
+    /// The canvas box [X0 Y0 X1 Y1] of the toast with its shadow, for the partial redraw.
+    pub(super) fn toast_box(&self, width: f64, height: f64) -> Option<[f64; 4]> {
+        let ([x, y, w, h], ..) = self.toast_place(width, height)?;
+        let m = SHADOW_PX * self.pixel_scale;
+        Some([x - m, y - m, x + w + m, y + h + m])
+    }
+}
+
 /// Draws the panel steps OPS with their origin at the pixel point X, Y, S pixels per logical
 /// pixel. K is the strength of the shades.
 fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<(), cairo::Error> {
@@ -1745,6 +1879,105 @@ mod tests {
         let plain = render(&mut s, 900, 600);
         let edge = (cy as usize) * 900 + b[0] as usize;
         assert!((hov[edge] & 0xff) < (plain[edge] & 0xff), "{:x} {:x}", hov[edge], plain[edge]);
+    }
+
+    fn toast(action: &str) -> Toast {
+        Toast { text: "3 cards archived".into(), icon: None, action: action.into(), hint: "C-/".into() }
+    }
+
+    #[test]
+    fn toast_draws_at_the_bottom_center_and_hits() {
+        let mut s = Scene::default();
+        let plain = render(&mut s, 900, 700);
+        s.chrome.toast = Some(toast("Undo"));
+        let px = render(&mut s, 900, 700);
+        let t = s.theme.clone();
+        let (b, action) = s.chrome.toast_map.unwrap();
+        let a = action.unwrap();
+        // Centered, 24 logical pixels above the bottom, at most 480 wide.
+        assert!(((b[0] + b[2]) / 2.0 - 450.0).abs() <= 1.0, "{b:?}");
+        assert_eq!((b[3], b[3] - b[1]), (700.0 - TOAST_BOTTOM, TOAST_H));
+        assert!(b[2] - b[0] <= TOAST_W && b[2] - b[0] > 150.0, "{b:?}");
+        // The inverse surface: the title color at the left inside, and the accent in the action.
+        assert!(near(px[(b[1] + 4.0) as usize * 900 + b[0] as usize + 12], t.title, 1));
+        assert!(area(&px, a).iter().any(|&p| tint(p) > 60), "no accent");
+        // The hits: the action, the rest of the toast, out of it.
+        assert_eq!(s.toast_hit((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0), Some(true));
+        assert_eq!(s.toast_hit(b[0] + 6.0, b[1] + 6.0), Some(false));
+        assert_eq!(s.toast_hit(5.0, 5.0), None);
+        // The hover gives the action a fill.
+        s.chrome.toast_hover = true;
+        let hov = render(&mut s, 900, 700);
+        assert_ne!(area(&hov, a), area(&px, a));
+        // A long text has an ellipsis: the toast stays 480 wide.
+        s.chrome.toast.as_mut().unwrap().text = "A long message ".repeat(20);
+        render(&mut s, 900, 700);
+        let (b, _) = s.chrome.toast_map.unwrap();
+        assert_eq!(b[2] - b[0], TOAST_W);
+        // No action: no action box. Half opacity, a rise. Opacity 0: nothing.
+        s.chrome.toast = Some(toast(""));
+        render(&mut s, 900, 700);
+        assert!(s.chrome.toast_map.unwrap().1.is_none());
+        s.chrome.toast_alpha = 0.5;
+        s.chrome.toast_rise = 8.0;
+        render(&mut s, 900, 700);
+        assert_eq!(s.chrome.toast_map.unwrap().0[3], 700.0 - TOAST_BOTTOM + 8.0);
+        s.chrome.toast_alpha = 0.0;
+        assert_eq!(render(&mut s, 900, 700), plain);
+        assert_eq!(s.toast_hit(450.0, 660.0), None);
+        // A dark theme: a light surface, the accent still readable on it.
+        s.set_theme(Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() });
+        s.chrome.toast_alpha = 1.0;
+        s.chrome.toast_rise = 0.0;
+        s.chrome.toast_hover = false;
+        s.chrome.toast = Some(toast("Undo"));
+        let dark = render(&mut s, 900, 700);
+        let (b, a) = s.chrome.toast_map.unwrap();
+        assert!(near(dark[(b[1] + 4.0) as usize * 900 + b[0] as usize + 12], 0xececef, 1));
+        let a = a.unwrap();
+        assert!(area(&dark, a).iter().any(|&p| contrast(p & 0xffffff, 0xececef) >= 2.5), "accent too light");
+    }
+
+    #[test]
+    fn toast_frames_are_partial_and_small() {
+        let mut s = Scene::default();
+        for k in 0..12 {
+            let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+        }
+        type Step = Box<dyn Fn(&mut Scene)>;
+        let changes: Vec<Step> = vec![
+            // A centered panel first: then a toast frame must not draw the panel again.
+            Box::new(|s| s.chrome.set_panel(Some(send_panel(None)))),
+            Box::new(|s| {
+                s.chrome.toast = Some(toast("Undo"));
+                s.chrome.toast_alpha = 0.2;
+                s.chrome.toast_rise = 6.0;
+            }),
+            Box::new(|s| {
+                s.chrome.toast_alpha = 0.7;
+                s.chrome.toast_rise = 2.0;
+            }),
+            Box::new(|s| {
+                s.chrome.toast_alpha = 1.0;
+                s.chrome.toast_rise = 0.0;
+            }),
+            Box::new(|s| s.chrome.toast_hover = true),
+            Box::new(|s| s.chrome.toast.as_mut().unwrap().text = "A new toast".into()),
+            Box::new(|s| s.chrome.toast_alpha = 0.4),
+            Box::new(|s| s.chrome.toast = None),
+            Box::new(|s| s.chrome.set_panel(None)),
+            // Without a panel.
+            Box::new(|s| s.chrome.toast = Some(toast("Undo"))),
+            Box::new(|s| s.chrome.toast_alpha = 0.5),
+        ];
+        let d = partial_equals_full(&mut s, changes);
+        for k in [1, 2, 3, 4, 5, 6, 7, 9, 10] {
+            let boxes = d[k].as_ref().unwrap_or_else(|| panic!("step {k}"));
+            let area: i32 = boxes.iter().map(|b| b[2] * b[3]).sum();
+            // The toast and its shadow, on the grid of the dirty boxes: far less than the panel.
+            assert!(area > 0 && area <= (480 + 2 * 48 + 16) * (40 + 2 * 48 + 16 + 8) * 2, "step {k}: {boxes:?}");
+        }
     }
 
     #[test]

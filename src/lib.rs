@@ -632,12 +632,16 @@ fn draw(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The panel is on top
+/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The toast is on top
+/// (["toast" PART], PART "action" on its button, else ""), then the panel
 /// (["panel" PART N I], PART "outside" out of it), then the toolbar (["toolbar" KEY]), the
 /// board title (["title"]), the action bar (["actions" NODE-ID KEY]) and the popover.
 #[defun]
 fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
     let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
+    if let Some(action) = with_board(board, |s| Ok(s.toast_hit(x, y)))? {
+        return env.vector(("toast", if action { "action" } else { "" })).map(Some);
+    }
     if let Some(spot) = with_board(board, |s| Ok(s.panel_hit(x, y)))? {
         let (part, n, i) = spot.map_or(("outside", 0, 0), |(p, n, i)| (p.name(), n, i));
         return env.vector(("panel", part, n as i64, i as i64)).map(Some);
@@ -880,6 +884,41 @@ fn panel_body(env: &Env, board: i64) -> Result<Option<Value<'_>>> {
     let Some((view, content, focus)) = with_board(board, |s| Ok(s.panel_body()))? else { return Ok(None) };
     let (a, b) = focus.unzip();
     env.vector((view, content, a, b)).map(Some)
+}
+
+/// Set the toast [TEXT ICON ACTION HINT], or remove it with nil. ICON is a file name or nil,
+/// ACTION and HINT are strings or nil. Return nil when the icon file cannot be read, else t.
+#[defun]
+fn set_toast(board: i64, toast: Option<Vector<'_>>) -> Result<bool> {
+    let t = toast
+        .map(|v| {
+            let v = sized(v, 4, "Toast")?;
+            let (icon, ok) = icon(v.get(1)?)?;
+            let t = render::panel::Toast { text: v.get(0)?, icon, action: v.get::<Option<String>>(2)?.unwrap_or_default(), hint: v.get::<Option<String>>(3)?.unwrap_or_default() };
+            Ok::<_, Error>((t, ok))
+        })
+        .transpose()?;
+    let ok = t.as_ref().is_none_or(|t| t.1);
+    with_board(board, |s| {
+        s.chrome.toast = t.map(|t| t.0);
+        Ok(ok)
+    })
+}
+
+/// Set the look of the toast: HOVER non-nil when the pointer is on its action, its opacity
+/// ALPHA (0 to 1) and its RISE in logical pixels (it draws RISE pixels below its place).
+#[defun]
+fn set_toast_look(board: i64, hover: Value<'_>, alpha: Value<'_>, rise: Value<'_>) -> Result<()> {
+    let (a, r) = (num(alpha)?, num(rise)?);
+    if !((0.0..=1.0).contains(&a) && r.is_finite() && r.abs() <= 100.0) {
+        return Err(Error::msg(format!("Bad toast look {a} {r}")));
+    }
+    with_board(board, |s| {
+        s.chrome.toast_hover = hover.is_not_nil();
+        s.chrome.toast_alpha = a;
+        s.chrome.toast_rise = r;
+        Ok(())
+    })
 }
 
 /// Set the board title pill [TITLE SUBTITLE ICON HOVER], or remove it with nil. Return nil

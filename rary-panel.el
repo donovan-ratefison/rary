@@ -14,6 +14,9 @@
 ;; The board title is a pill at the top left of the canvas
 ;; (`rary-set-board-title'), and the empty hint a centered text that
 ;; shows while the board has no node (`rary-set-empty-hint').
+;;
+;; A toast is a short message at the bottom center of the canvas, with
+;; one text button (`rary-show-toast', `rary-hide-toast').
 
 ;;; Code:
 
@@ -29,6 +32,8 @@
 (declare-function rary-core-set-toolbar-hover "rary-core" (board key))
 (declare-function rary-core-set-panel-scroll "rary-core" (board scroll bar))
 (declare-function rary-core-panel-body "rary-core" (board))
+(declare-function rary-core-set-toast "rary-core" (board toast))
+(declare-function rary-core-set-toast-look "rary-core" (board hover alpha rise))
 
 (defconst rary-panel--open-time 0.16 "Seconds of the open motion of a panel.")
 (defconst rary-panel--close-time 0.12 "Seconds of the close motion of a panel.")
@@ -697,8 +702,8 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
 
 (defun rary-panel-click (event)
   "Act on the panel part under the mouse press EVENT, after its release.
-A click out of the panel cancels it.  During the edit of a field, end
-the edit first."
+A click out of the panel cancels it.  A click on the action of the
+toast presses it.  During the edit of a field, end the edit first."
   (interactive "e")
   ;; During an edit, the minibuffer is the current buffer.
   (with-current-buffer (if (minibufferp) (window-buffer (posn-window (event-start event))) (current-buffer))
@@ -707,15 +712,19 @@ the edit first."
         (progn (push event unread-command-events)
                (throw (car rary-panel--edit) '(click)))
       (let* ((xy (rary--event-xy event))
+             (toast (rary-hit (car xy) (cdr xy)))
              (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy)))))
         ;; The release of the press.  It must not reach the board.
         (while (let ((ev (read-event)))
                  (and ev (or (mouse-movement-p ev)
                              (memq 'down (event-modifiers ev))))))
-        (rary-panel--act spot (memq 'double (event-modifiers event)))
-        ;; An item at the edge of the body scrolls into view.
-        (when (member (car spot) '("row" "chip" "toggle"))
-          (rary-panel--reveal))))))
+        (if (eq (car toast) 'toast)
+            (when (cadr toast)
+              (rary-toast--press))
+          (rary-panel--act spot (memq 'double (event-modifiers event)))
+          ;; An item at the edge of the body scrolls into view.
+          (when (member (car spot) '("row" "chip" "toggle"))
+            (rary-panel--reveal)))))))
 
 (defun rary-panel--scroll-list (item up)
   "Scroll the choice ITEM by one row, back with UP.
@@ -1104,6 +1113,157 @@ removes the hint."
     (add-hook 'rary--before-redraw-hook #'rary-panel--hint-sync nil t))
   (rary-panel--send-hint)
   (rary-panel--hint-sync))
+
+;;; Toast
+
+(defconst rary-toast--in 0.18 "Seconds of the fade in of a toast.")
+(defconst rary-toast--out 0.15 "Seconds of the fade out of a toast.")
+(defconst rary-toast--rise 8.0 "Logical pixels of the rise of a toast that comes.")
+(defconst rary-toast--linger 2.0
+  "Seconds that a toast stays at least after the pointer leaves it.")
+
+(defvar-local rary-toast--props nil
+  "PROPS of the toast that shows, with its TEXT as :text, or nil.")
+(defvar-local rary-toast--timer nil "Timer that hides the toast, or nil.")
+(defvar-local rary-toast--left nil
+  "Seconds that the toast still shows while the pointer is on it, or nil.")
+(defvar-local rary-toast--hover nil
+  "Where the pointer is on the toast: nil, `toast' or `action'.")
+(defvar-local rary-toast--alpha 0.0 "Opacity of the toast in the module.")
+
+(defun rary-toast--look (rise)
+  "Send the hover look, the opacity and RISE of the toast, and redraw."
+  (rary-core-set-toast-look rary--board (eq rary-toast--hover 'action) rary-toast--alpha rise)
+  (rary--schedule))
+
+(defun rary-toast--motion (in)
+  "Fade the toast in (IN non-nil, with a rise) or out on the animation clock.
+At the end of the fade out, remove the toast from the module."
+  (let ((buffer (current-buffer))
+        (start (float-time))
+        (from rary-toast--alpha)
+        (time (if in rary-toast--in rary-toast--out)))
+    (rary--animate
+     'rary-toast
+     (lambda (now)
+       (when now
+         (let* ((u (if (= now 1.0e+INF) 1.0 (min 1.0 (/ (- now start) time))))
+                (p (rary--ease-out u)))
+           (with-current-buffer buffer
+             (if in
+                 (progn (setq rary-toast--alpha (+ from (* (- 1.0 from) p)))
+                        (rary-toast--look (* rary-toast--rise (- 1.0 p))))
+               (setq rary-toast--alpha (* from (- 1.0 p)))
+               (rary-toast--look 0.0)
+               (when (>= u 1.0)
+                 (rary-core-set-toast rary--board nil))))
+           (< u 1.0)))))))
+
+(defun rary-toast--cancel-timer ()
+  "Cancel the timer of the toast."
+  (when rary-toast--timer
+    (cancel-timer rary-toast--timer)
+    (setq rary-toast--timer nil)))
+
+(defun rary-toast--arm (seconds)
+  "Hide the toast that shows in SECONDS."
+  (rary-toast--cancel-timer)
+  (setq rary-toast--left nil
+        rary-toast--timer (run-with-timer seconds nil #'rary-toast--expire
+                                          (current-buffer) rary-toast--props)))
+
+(defun rary-toast--expire (buffer props)
+  "Hide the toast of BUFFER when it is still the toast PROPS."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq rary-toast--timer nil)
+      (when (eq rary-toast--props props)
+        (rary-hide-toast)))))
+
+(defun rary-toast--hover-fn (hit _px _py)
+  "Show the hover look of the toast action, and stop the timer on the toast.
+HIT is the element of `rary-hit'.  When the pointer leaves the toast,
+the toast stays `rary-toast--linger' seconds more at least.  This is in
+`rary-hover-functions'."
+  (let ((at (and rary-toast--props (eq (car hit) 'toast) (if (cadr hit) 'action 'toast))))
+    (unless (eq at rary-toast--hover)
+      (let ((was rary-toast--hover))
+        (setq rary-toast--hover at)
+        (when rary-toast--props
+          (rary-toast--look 0.0))
+        (cond ((and at (not was) rary-toast--timer)
+               (setq rary-toast--left (max 0.0 (- (timer-until rary-toast--timer (current-time)))))
+               (rary-toast--cancel-timer))
+              ((and was (not at) rary-toast--left)
+               (rary-toast--arm (max rary-toast--left rary-toast--linger))))))))
+
+(add-hook 'rary-hover-functions #'rary-toast--hover-fn)
+
+(defun rary-toast--press ()
+  "Hide the toast and call its :callback in the board buffer."
+  (when-let* ((props rary-toast--props))
+    (rary-hide-toast)
+    (when-let* ((f (plist-get props :callback)))
+      (funcall f))))
+
+(defun rary-show-toast (text &rest props)
+  "Show a toast with TEXT at the bottom center of the current board.
+A toast is a one-line message, 480 logical pixels wide at most, with
+an ellipsis, on an inverse surface above the board and the panels.
+PROPS is a plist:
+
+- :action, the label of a text button at the right, or nil.  A click
+  on it hides the toast and calls :callback with no argument in the
+  board buffer.
+- :hint, a dim text after the action label, for example \"C-/\".  It
+  is shown only, it is not a key.
+- :callback, a function or nil.
+- :timeout, the seconds before the toast hides (default 6), or nil:
+  then the toast stays until `rary-hide-toast' or a new toast.  The
+  pointer on the toast stops the timer; when it leaves, the toast stays
+  2 seconds more at least.
+- :icon, an absolute SVG or PNG file name drawn before the text, or nil.
+
+The toast fades in with a rise of 8 pixels.  A new toast replaces the
+toast that shows, with no call of its callback.  A bad argument
+signals an error and changes nothing.  Return t."
+  (rary--check)
+  (rary-panel--plist props '(:action :hint :callback :timeout :icon) "toast")
+  (rary-panel--need (stringp text) "toast text" text)
+  (dolist (k '(:action :hint :icon))
+    (rary-panel--need (string-or-null-p (plist-get props k)) (format "toast %s" k) props))
+  (let ((f (plist-get props :callback)))
+    (rary-panel--need (or (null f) (functionp f)) "toast :callback" f))
+  (let ((timeout (if (plist-member props :timeout) (plist-get props :timeout) 6)))
+    (rary-panel--need (or (null timeout) (and (numberp timeout) (> timeout 0)))
+                      "toast :timeout (seconds or nil)" timeout)
+    (let ((shown (and rary-toast--props (> rary-toast--alpha 0))))
+      (rary-toast--cancel-timer)
+      (setq rary-toast--props (cons :text (cons text props)))
+      (rary-core-set-toast rary--board (vector text (plist-get props :icon)
+                                               (plist-get props :action) (plist-get props :hint)))
+      (add-hook 'kill-buffer-hook #'rary-toast--cancel-timer nil t)
+      (if shown
+          (progn (rary--stop 'rary-toast)
+                 (setq rary-toast--alpha 1.0)
+                 (rary-toast--look 0.0))
+        (setq rary-toast--alpha 0.0)
+        (rary-toast--look rary-toast--rise)
+        (rary-toast--motion t))
+      (when timeout
+        (if rary-toast--hover
+            (setq rary-toast--left timeout)
+          (rary-toast--arm timeout)))))
+  t)
+
+(defun rary-hide-toast ()
+  "Hide the toast of the current board with its fade out.
+Do not call its callback.  Do nothing when no toast shows."
+  (rary--check)
+  (when rary-toast--props
+    (rary-toast--cancel-timer)
+    (setq rary-toast--props nil rary-toast--left nil)
+    (rary-toast--motion nil)))
 
 (provide 'rary-panel)
 ;;; rary-panel.el ends here

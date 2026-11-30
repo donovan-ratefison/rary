@@ -14,8 +14,9 @@
 ;; menu of actions next to it, `?' (or a click on the title) shows the
 ;; help panel, `E' empties the board to show the empty hint, `n' adds a
 ;; card.  The dialog changes its preview when the context changes.  It
-;; has two text fields: a model name with completions, and extra
-;; arguments that send with RET.
+;; has two text fields (a model name with completions, extra arguments
+;; that send with RET) and an Archive button that shows a toast with an
+;; Undo action.
 
 ;;; Code:
 
@@ -81,6 +82,7 @@
        (:label "Prompt"
         :items ((:type text :face code :text ,(rary-panel-demo--preview context)))))
      :buttons '((:key cancel-button :label "Cancel" :hint "Esc")
+                (:key archive :label "Archive")
                 (:key send :label "Send" :hint "RET" :primary t))
      :footer "Tab moves between the fields")))
 
@@ -98,6 +100,10 @@
                     (alist-get 'agent values) (alist-get 'model values)
                     (alist-get 'model-name values) (alist-get 'args values)
                     (alist-get 'context values) (alist-get 'when values)))
+    ('archive (rary-show-toast "Card archived: Refactor the parser"
+                               :action "Undo" :hint "C-/"
+                               :icon (expand-file-name "marks/check.svg" rary-panel-demo--icons)
+                               :callback (lambda () (message "Archive undone"))))
     (_ (message "Canceled"))))
 
 (defun rary-panel-demo-send (&optional anchored)

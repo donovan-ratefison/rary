@@ -98,6 +98,7 @@
 (declare-function rary-core-set-edge-color "rary-core" (board id color))
 (declare-function rary-fx-crossfade "rary-fx" ())
 (declare-function rary-panel--element "rary-panel" (part n i))
+(declare-function rary-toast--press "rary-panel" ())
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -2185,9 +2186,10 @@ outside the buttons, or (title) on the board title.  While a panel
 shows (see `rary-show-panel'), the result is (panel nil) on the
 panel, (panel choice KEY VALUE) or (panel chips KEY VALUE) on a row or
 an option, (panel toggle KEY) on a switch, (panel field KEY) on a text
-field, (panel button KEY) on a button, and nil out of the panel.  The
-panel is on top of all, then the toolbar, the board title, the action
-bar and the popover.
+field, (panel button KEY) on a button, and nil out of the panel.  On
+the toast (see `rary-show-toast'), it is (toast action) on its button
+and (toast nil) on the rest.  The toast is on top of all, then the
+panel, the toolbar, the board title, the action bar and the popover.
 A node of kind `image' has no port and no resize handle.  A node of
 kind `caption' is never hit.  The tolerance for edges is 6 pixels."
   (rary--check)
@@ -2198,6 +2200,7 @@ kind `caption' is never hit.  The tolerance for edges is 6 pixels."
           ((equal (aref hit 0) "panel")
            (rary-panel--element (aref hit 1) (aref hit 2) (aref hit 3)))
           ((equal (aref hit 0) "title") (list 'title))
+          ((equal (aref hit 0) "toast") (list 'toast (and (equal (aref hit 1) "action") 'action)))
           ((equal (aref hit 0) "edge") (list 'edge (aref hit 1)))
           ((equal (aref hit 0) "toolbar")
            (list 'toolbar (and (> (length (aref hit 1)) 0) (intern (aref hit 1)))))
@@ -3206,6 +3209,7 @@ shows a hand too."
           ((eq (nth 2 hit) 'resize) 'hdrag)
           ((equal hit (list 'popover (cadr hit) nil)) 'arrow)
           ((equal hit '(panel nil)) 'arrow)
+          ((equal hit '(toast nil)) 'arrow)
           (hit 'hand)
           (t 'arrow))))
 
@@ -3451,6 +3455,7 @@ except with Alt (Meta) at the press."
            (single (and id (equal rary--selected-nodes (list id))))
            (map (rary--minimap-map (car start) (cdr start)))
            (mode (cond ((eq (car hit) 'toolbar) 'toolbar)
+                       ((eq (car hit) 'toast) 'toast)
                        ((eq (car hit) 'title) 'title)
                        (map 'minimap)
                        ((eq (car hit) 'popover) 'popover)
@@ -3619,6 +3624,8 @@ except with Alt (Meta) at the press."
                         (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
           ('title (unless (or moved double)
                     (run-hook-with-args 'rary-board-title-functions event)))
+          ('toast (when (and (cadr hit) (not (or moved double)))
+                    (rary-toast--press)))
           ('actions (when (and (nth 2 hit) (not (or moved double)))
                       (run-hook-with-args 'rary-action-bar-functions (cadr hit) (nth 2 hit))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))

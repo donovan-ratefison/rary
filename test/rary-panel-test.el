@@ -680,5 +680,92 @@ The keys of PLIST go in the name field."
         (rary-panel-test--click toggle)
         (should (equal (car calls) '(change ((name . "abq") (clear . t) (model . "")))))))))
 
+;;; Toast
+
+(defun rary-panel-test--toast-at ()
+  "Draw the board and return the pixel (X . Y) of the toast action, or nil."
+  (rary-panel-test--draw)
+  (let ((y (- rary-panel-test--height 24 20)))
+    (cl-loop for x from 0 below 900 by 2
+             when (equal (rary-hit x y) '(toast action)) return (cons (+ x 4) y))))
+
+(ert-deftest rary-panel-test-toast ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (let ((undone 0)
+          (sent nil)
+          (real (symbol-function 'rary-core-set-toast)))
+      (cl-letf (((symbol-function 'rary-core-set-toast)
+                 (lambda (b v) (push v sent) (funcall real b v))))
+        (should (eq (rary-show-toast "3 cards archived" :action "Undo" :hint "C-/"
+                                     :callback (lambda () (setq undone (1+ undone))))
+                    t)))
+      (should (equal (car sent) ["3 cards archived" nil "Undo" "C-/"]))
+      ;; At the bottom center, on top: the hit of its action and of the rest.
+      (let ((xy (rary-panel-test--toast-at)))
+        (should xy)
+        (should (equal (rary-hit 450 (- 700 24 3)) '(toast nil)))
+        (should (equal (rary-hit 450 (- 700 24 50)) nil))
+        ;; A toast above a panel: a click on its action calls the callback
+        ;; and hides the toast, the panel stays.
+        (rary-show-panel (rary-panel-test--field-spec) #'ignore)
+        (rary-panel-test--draw)
+        (should (equal (rary-hit (car xy) (cdr xy)) '(toast action)))
+        (rary-panel-test--click xy)
+        (should (= undone 1))
+        (should-not rary-toast--props)
+        (should (rary-panel))
+        (rary-hide-panel))
+      ;; A new toast replaces the old one with no callback call.
+      (rary-show-toast "One" :action "Undo" :callback (lambda () (setq undone 10)))
+      (rary-show-toast "Two" :timeout nil)
+      (should (equal (plist-get rary-toast--props :text) "Two"))
+      (should-not rary-toast--timer)
+      (should-not (rary-panel-test--toast-at))
+      (rary-hide-toast)
+      (should-not rary-toast--props)
+      (should (= undone 1))
+      ;; Bad arguments.
+      (should-error (rary-show-toast 3))
+      (should-error (rary-show-toast "A" :timeout 0))
+      (should-error (rary-show-toast "A" :timeout "6"))
+      (should-error (rary-show-toast "A" :color 1))
+      (should-error (rary-show-toast "A" :callback 3))
+      (should-error (rary-show-toast "A" :action))
+      (should-not rary-toast--props))))
+
+(ert-deftest rary-panel-test-toast-click-on-board ()
+  (skip-unless (and (fboundp 'rary-core-render) (fboundp 'rary-test--drag)))
+  (rary-panel-test--with-board
+    (switch-to-buffer (current-buffer))
+    (let ((undone nil))
+      (rary-show-toast "Archived" :action "Undo" :callback (lambda () (setq undone (current-buffer))))
+      (let ((xy (rary-panel-test--toast-at)))
+        (rary-test--drag (list xy xy))
+        (should (eq undone (current-buffer)))
+        (should-not rary-toast--props)))))
+
+(ert-deftest rary-panel-test-toast-timeout ()
+  (rary-panel-test--with-board
+    (rary-show-toast "Saved" :timeout 0.2)
+    (should rary-toast--props)
+    (with-timeout (10 (ert-fail "The toast did not hide"))
+      (while rary-toast--props
+        (accept-process-output nil 0.05)))
+    ;; The pointer on the toast stops the timer; when it leaves, the
+    ;; toast stays 2 seconds more at least.
+    (rary-show-toast "Saved" :timeout 0.5)
+    (rary-toast--hover-fn '(toast nil) 0 0)
+    (should-not rary-toast--timer)
+    (should (<= 0.0 rary-toast--left 0.5))
+    (rary-toast--hover-fn '(toast action) 0 0)
+    (should (eq rary-toast--hover 'action))
+    (rary-toast--hover-fn nil 0 0)
+    (should (>= (- (timer-until rary-toast--timer (current-time))) 1.9))
+    ;; A killed board stops the timer.
+    (let ((timer rary-toast--timer))
+      (kill-buffer (current-buffer))
+      (should-not (memq timer timer-list)))))
+
 (provide 'rary-panel-test)
 ;;; rary-panel-test.el ends here

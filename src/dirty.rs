@@ -114,6 +114,8 @@ pub(super) struct Last {
     overlays: Vec<Px>,
     /// The state and the boxes of the chrome (see `Scene::chrome_key`).
     chrome: Option<(panel::ChromeKey, Vec<Px>)>,
+    /// The state and the box of the toast: a toast frame does not draw the panel again.
+    toast: Option<(Option<panel::ToastKey>, Vec<Px>)>,
     minimap: Option<Px>,
     /// The boxes that the debug look painted: the next frame draws them again.
     tinted: Vec<Px>,
@@ -126,7 +128,7 @@ impl Last {
     fn only(global: Global, show_dirty: bool) -> Last {
         let (_, w, h) = global.target;
         let tinted = if show_dirty { border(w, h) } else { Vec::new() };
-        Last { global, nodes: Vec::new(), edges: Vec::new(), decor: Vec::new(), hud: Vec::new(), overlays: Vec::new(), chrome: None, minimap: None, tinted, boxed: false }
+        Last { global, nodes: Vec::new(), edges: Vec::new(), decor: Vec::new(), hud: Vec::new(), overlays: Vec::new(), chrome: None, toast: None, minimap: None, tinted, boxed: false }
     }
 }
 
@@ -454,8 +456,8 @@ impl Scene {
         let keep = old.as_ref().is_some_and(|o| o.boxed);
         let mut can = partial && keep;
         let mut dirty: Vec<Px> = Vec::new();
-        let (old_nodes, old_edges, old_decor, old_hud, old_overlays, old_minimap, old_tinted, old_chrome) = match old {
-            Some(o) => (o.nodes, o.edges, o.decor, o.hud, o.overlays, o.minimap, o.tinted, o.chrome),
+        let (old_nodes, old_edges, old_decor, old_hud, old_overlays, old_minimap, old_tinted, old_chrome, old_toast) = match old {
+            Some(o) => (o.nodes, o.edges, o.decor, o.hud, o.overlays, o.minimap, o.tinted, o.chrome, o.toast),
             None => Default::default(),
         };
 
@@ -664,6 +666,10 @@ impl Scene {
         if old_chrome.as_ref() != Some(&chrome) {
             dirty.extend(old_chrome.iter().flat_map(|c| c.1.iter()).chain(&chrome.1).copied());
         }
+        let toast = (self.toast_key(), self.toast_box(w as f64, h as f64).map(|[x0, y0, x1, y1]| [(x0 - PAD_PX).floor() as i32, (y0 - PAD_PX).floor() as i32, (x1 + PAD_PX).ceil() as i32, (y1 + PAD_PX).ceil() as i32]).into_iter().collect::<Vec<Px>>());
+        if old_toast.as_ref() != Some(&toast) {
+            dirty.extend(old_toast.iter().flat_map(|c| c.1.iter()).chain(&toast.1).copied());
+        }
         let minimap = self.minimap.then(|| self.minimap_box(w, h));
         if scene_changed || minimap != old_minimap {
             dirty.extend(minimap.into_iter().chain(old_minimap));
@@ -709,7 +715,7 @@ impl Scene {
             }
             self.cull = Some(Cull { nodes: cull_nodes, edges: cull_edges, minimap: minimap.as_ref().is_some_and(on), region: region.clone() });
         }
-        self.last = Some(Last { global, nodes, edges, decor: self.decor.clone(), hud: self.hud.clone(), overlays, chrome: Some(chrome), minimap, tinted, boxed: true });
+        self.last = Some(Last { global, nodes, edges, decor: self.decor.clone(), hud: self.hud.clone(), overlays, chrome: Some(chrome), toast: Some(toast), minimap, tinted, boxed: true });
         Ok(can.then_some(region))
     }
 

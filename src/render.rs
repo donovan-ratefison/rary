@@ -3200,6 +3200,7 @@ impl Scene {
         }
         self.draw_toolbar(cr, width, height, view)?;
         self.draw_panel(cr, width, height, view)?;
+        self.draw_toast(cr, width, height, view)?;
         // A partial frame does not use all the halos of the view: keep them.
         if self.cull.is_none() {
             for h in &mut self.halos {
