@@ -78,6 +78,11 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-popover-hover BOARD KEY)` | Set the key of the popover button under the pointer (a string), or nil for none. See "Popover" below. |
 | `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
+| `(rary-core-set-panel BOARD PANEL)` | Set or remove the panel. See "Panel" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-panel-hover BOARD HOVER)` | Set the part of the panel under the pointer, `[PART N I]` as `rary-core-hit` gives it, or nil. See "Panel" below. |
+| `(rary-core-set-panel-fade BOARD ALPHA RISE)` | Set the opacity ALPHA (0.0 to 1.0) of the panel and its scrim, and its RISE in logical pixels (-100 to 100). See "Panel" below. |
+| `(rary-core-set-board-title BOARD TITLE)` | Set or remove the board title pill. See "Board title and empty hint" below. Return nil when the icon file cannot be read, else t. |
+| `(rary-core-set-empty-hint BOARD HINT)` | Set or remove the empty hint. See "Board title and empty hint" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
 | `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, raster pixels), or nil when FILE cannot be read as an image (see `set-node-image` for the formats). It uses the image cache of `set-node-image`. |
@@ -593,6 +598,76 @@ Rules:
   draws `(1 - ALPHA) * 4` logical pixels lower: it rises as it fades in.
 - Without an action bar, the call does nothing.
 
+## Panel
+
+`(rary-core-set-panel BOARD PANEL)`
+
+- PANEL: nil (remove the panel) or
+  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS]`.
+
+  | Element | Value |
+  |---|---|
+  | `TITLE` | A string, in the semibold font, 1.15 times the theme font size. |
+  | `SUBTITLE`, `FOOTER` | A string or nil: the dim text below the title, the dim text at the bottom left. |
+  | `ICON` | The absolute name of an SVG or PNG file, or nil. It draws in the title color, 20 logical pixels. A file that cannot be read gives no icon, and the function returns nil. |
+  | `WIDTH` | Logical pixels, 120 to 2000. |
+  | `ANCHOR` | nil: centered on the canvas, with a scrim on the board. A node ID: 10 logical pixels above the node, else below it, else at its right or its left side; no scrim, and no panel when the node is unknown or out of the view. |
+  | `SECTIONS` | A vector of `[LABEL ITEMS]`. LABEL is a string or nil, ITEMS a vector of items (below). |
+  | `BUTTONS` | A vector of `[LABEL HINT PRIMARY]`: a string, a string or nil (a dim text after the label), and non-nil for the button in the selection color. |
+  | `FOCUS` | The index of the focused item (all items of all sections, in order), or nil. |
+
+  | Item | Elements |
+  |---|---|
+  | `["choice" ROWS SELECTED SCROLL]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED]` (DETAIL and BADGE strings, `""` for none). SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. |
+  | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED]`. SELECTED: an index or nil. |
+  | `["toggle" LABEL DETAIL ON]` | A switch: ON non-nil is on. |
+  | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |
+  | `["keys" ROWS]` | ROWS: a vector of `[KEY DESCRIPTION]`. |
+
+- An error (a bad length, kind, face, index or width) does not change the
+  panel.
+- The panel has a constant size on the canvas (logical pixels times the pixel
+  scale). The text uses the font family "Sans" at the size of the theme font,
+  and "Monospace" for the code and the key caps. It draws above all, the
+  toolbar included. While a panel shows, the client does not send a toolbar
+  hover, so no toolbar tip shows over it.
+- A partial frame draws the panel only when it, its hover, its fade or its
+  place changed, or when a change of the board under it is in the frame.
+  A change of the scrim opacity draws the whole board.
+
+`(rary-core-set-panel-hover BOARD HOVER)`
+
+- HOVER `[PART N I]` with PART `"row"`, `"chip"`, `"toggle"` or `"button"`
+  gives that part a hover look. nil: none.
+
+`(rary-core-set-panel-fade BOARD ALPHA RISE)`
+
+- The panel draws with the opacity ALPHA, RISE logical pixels below its
+  place, and the scrim with ALPHA times its opacity (0.24 in a light theme,
+  0.45 in a dark theme). At 0.0 there is no panel and no hit. A new board
+  has 1.0 and 0.0.
+
+## Board title and empty hint
+
+`(rary-core-set-board-title BOARD TITLE)`
+
+- TITLE: nil or `[TITLE SUBTITLE ICON HOVER]`: two strings (SUBTITLE nil or
+  `""` for none), an icon file or nil, and HOVER non-nil for the hover look.
+- A pill of 44 logical pixels in the look of the toolbar, 8 logical pixels
+  from the top left corner, at the right of a toolbar at the top left. The
+  title has an ellipsis after 360 logical pixels, and the pill ends before a
+  toolbar in the same row. It draws above the HUD, below the minimap and the
+  toolbar.
+
+`(rary-core-set-empty-hint BOARD HINT)`
+
+- HINT: nil or `[TITLE TEXT KEYS ALPHA]`: TITLE in the semibold font at 20
+  points, TEXT dim, wrapped at 420 logical pixels and centered, KEYS a
+  vector of `[KEY LABEL]` in one row of key caps, ALPHA the opacity (0.0 to
+  1.0). The block is centered in x, its middle at 46 % of the canvas height.
+  The module draws it whatever the node count: the client sends it only for
+  an empty board.
+
 ## Drawing
 
 `(rary-core-render BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
@@ -778,7 +853,8 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
 Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
-`["toolbar" KEY]` on the toolbar.
+`["toolbar" KEY]` on the toolbar, `["title"]` on the board title, and
+`["panel" PART N I]` while the last render drew a panel.
 
 | TYPE | PART | Meaning |
 |---|---|---|
@@ -788,9 +864,11 @@ Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
+| `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"button"` (button N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
+| `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The toolbar wins over all other elements, then the action bar, then the popover. A port and a resize handle exist
+The panel wins over all other elements, then the toolbar, the board title, the action bar and the popover. A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in

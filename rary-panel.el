@@ -26,6 +26,7 @@
 (declare-function rary-core-set-board-title "rary-core" (board title))
 (declare-function rary-core-set-empty-hint "rary-core" (board hint))
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
+(declare-function rary-core-set-toolbar-hover "rary-core" (board key))
 
 (defconst rary-panel--open-time 0.16 "Seconds of the open motion of a panel.")
 (defconst rary-panel--close-time 0.12 "Seconds of the close motion of a panel.")
@@ -373,6 +374,10 @@ an icon file cannot be read, else t."
         (rary-panel--scroll-to i (rary-panel--index i))))
     (setq rary-panel--hover nil)
     (rary-core-set-panel-hover rary--board nil)
+    ;; The pointer belongs to the panel: no toolbar tip under it.
+    (when rary--toolbar-hover
+      (setq rary--toolbar-hover nil)
+      (rary-core-set-toolbar-hover rary--board nil))
     (rary-panel--mode 1)
     (prog1 (rary-panel--send)
       (rary-panel--motion t))))

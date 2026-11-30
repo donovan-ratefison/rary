@@ -128,6 +128,12 @@ pub struct EmptyHint {
     pub alpha: f64,
 }
 
+/// The panel box and its parts in world units, each part with its box [X0 Y0 X1 Y1].
+type PanelMap = ([f64; 4], Vec<(Spot, [f64; 4])>);
+
+/// The empty hint in a `ChromeKey`: the title, the text, the keys and the opacity bits.
+type HintKey = (String, String, Vec<(String, String)>, u64);
+
 /// The chrome of a scene and the maps of its last frame.
 pub struct Chrome {
     pub panel: Option<Panel>,
@@ -141,7 +147,7 @@ pub struct Chrome {
     generation: u64,
     list: Option<(ListKey, Rc<List>)>,
     /// The panel of the last frame in world units: its box and its parts.
-    panel_map: Option<([f64; 4], Vec<(Spot, [f64; 4])>)>,
+    panel_map: Option<PanelMap>,
     /// The title pill of the last frame in world units.
     title_map: Option<[f64; 4]>,
 }
@@ -273,7 +279,7 @@ pub(super) struct ChromeKey {
     hover: Option<Spot>,
     fade: (u64, u64),
     title: Option<(String, String, Option<u64>, bool)>,
-    hint: Option<(String, String, Vec<(String, String)>, u64)>,
+    hint: Option<HintKey>,
 }
 
 /// The fonts of the chrome: normal, semibold, the panel title, small, small semibold, mono.

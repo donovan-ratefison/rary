@@ -37,6 +37,9 @@ and checks its SHA-256 sum. No Emacs with canvas yet: see
 - [Guides and snapping](#guides-and-snapping)
 - [Context menu and clipboard](#context-menu-and-clipboard)
 - [Action bar](#action-bar)
+- [Panels](#panels)
+- [Board title](#board-title)
+- [Empty hint](#empty-hint)
 - [Images](#images)
 - [Images in cards](#images-in-cards)
 - [Node styles](#node-styles)
@@ -312,6 +315,7 @@ From the checkout:
 | `make demo` | A board with 500 cards and their edges. |
 | `make showcase` | A film of about 50 seconds: rary draws the call graph of its own source code. Any key stops it. |
 | `make live-demo` | A shell, a command, a log file and an Org Babel block as live nodes. |
+| `make panel-demo` | A board with a title pill and a send dialog on the canvas. `s` shows the dialog, `a` shows it next to the selected card, `?` shows a help panel, `E` empties the board to show the empty hint. See [Panels](#panels). |
 | `make org-demo` | Example notes as a growing graph, then example tasks as a kanban board. The files go to a new temporary directory. |
 | `make example-mindmap`, `make example-deps`, `make example-flow` | The three examples of [Build your own tool](#build-your-own-tool). |
 
@@ -634,6 +638,136 @@ and `delete` on a live node:
 
 The icons of rary are in the directory `icons/` (24 x 24, line icons
 with strokes of 1.5).
+
+## Panels
+
+A panel is a dialog on the canvas: a title, sections of items and
+buttons. It shows the choices of a client on the board, with all the
+options in view, in place of a prompt in the minibuffer.
+
+![A send dialog in the light and the dark appearance: an agent list with details and badges, segmented controls, a switch, a prompt preview and the buttons](docs/panel.png)
+
+```elisp
+(rary-show-panel
+ '(:title "Send \"Refactor the parser\""
+   :sections ((:label "Agent"
+               :items ((:type choice :key agent :value claude
+                        :rows ((:value claude :title "claude"
+                                :detail "Continues conversation c3039ab9" :badge "idle")
+                               (:value pi :title "pi" :detail "New conversation")
+                               (:value custom :title "Custom...")))))
+              (:label "Model"
+               :items ((:type chips :key model :value default
+                        :options ((:value default :label "Default") (:value opus :label "opus")
+                                  (:value custom :label "Custom..."))))))
+   :buttons ((:key cancel-button :label "Cancel")
+             (:key send :label "Send" :hint "RET" :primary t))
+   :footer "Esc to cancel")
+ (lambda (action values)
+   (when (eq action 'send)
+     (message "Send to %s" (alist-get 'agent values)))))
+```
+
+`(rary-show-panel SPEC CALLBACK)` shows the panel on the current board.
+`(rary-panel-update SPEC)` changes it in place, with no motion: the focus
+stays on its item when the item still exists, an item with a `:value`
+key takes that value, and an item without it keeps its value.
+`(rary-hide-panel)` closes it. One panel shows at a time: a new panel
+replaces the old one.
+
+SPEC is a plist:
+
+| Key | Value |
+|---|---|
+| `:title` | A string. |
+| `:subtitle` | A string or nil, in the dim color below the title. |
+| `:icon` | An absolute SVG or PNG file name or nil, drawn in the title color at the left of the title. |
+| `:width` | Logical pixels, 120 to 2000. Default 480. |
+| `:anchor` | Nil: the panel is centered on the canvas and a scrim dims the board. A node ID: the panel is next to the node (above it, below it, else at its side), with no scrim. |
+| `:sections` | A list of plists `(:label STRING-OR-NIL :items ITEMS)`. |
+| `:buttons` | A list of plists `(:key SYM :label STRING :primary BOOL :hint STRING)` at the bottom right. One button at most is primary (filled in the accent color). `:hint` shows dim after the label; a hint of one character is also a key that presses the button. The keys `cancel` and `change` are not allowed. |
+| `:footer` | A short dim text at the bottom left, or nil. |
+| `:focus` | The key of the item that has the focus first. Default: the first choice, chips or toggle item. |
+
+The items:
+
+| Item | Look |
+|---|---|
+| `(:type choice :key K :rows ROWS :value V)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). 12 rows show, then the list scrolls (wheel, keys). |
+| `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :disabled BOOL)`. |
+| `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
+| `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
+| `(:type keys :rows ((KEY . DESCRIPTION) ...))` | Key hints: the key in a key cap, the description at its right. |
+
+CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
+`cancel` (`<escape>`, `C-g`, a click out of the panel) or `change`
+(after each change of a value: the client can update the panel, for
+example a preview). VALUES is the alist `(KEY . VALUE)` of the choice,
+chips and toggle items. A button and a cancel close the panel before
+the call. `rary-hide-panel` calls nothing. A row or an option with a
+value such as `custom` is a normal value: the client decides what to do
+(rary does not prompt). A bad SPEC (a type, a key or a value) is an
+error and changes nothing.
+
+While a panel shows, the keys and the mouse of the board go to it. The
+keys of Emacs that the board does not bind, such as `C-x b` or `M-x`,
+still work.
+
+| Key or mouse | Action |
+|---|---|
+| Click a row, a segment or a switch | Select it, or turn the switch. |
+| Click a button | Press it. |
+| Double click a row | Select it and press the primary button. |
+| Click out of the panel | Cancel. |
+| Wheel on a long choice list | Scroll it by one row. |
+| `TAB`, `S-TAB` | Move the focus to the next or the previous item. |
+| `<up>`, `<down>`, `C-p`, `C-n` | Select the previous or the next row of the focused choice list (on another item: move the focus). |
+| `<left>`, `<right>`, `C-b`, `C-f` | Select the previous or the next segment of the focused segmented control. |
+| `SPC` | Turn the focused switch. |
+| `1` to `9` | Select that row of the focused choice list. |
+| `RET` | Press the primary button, from any item. |
+| `<escape>`, `C-g` | Cancel. |
+
+A row, a segment, a switch and a button under the pointer get a hover
+look, at once. The focused item has a ring of 2 pixels in the accent
+color. The panel opens in 0.16 s (it fades in and rises 8 pixels to its
+place, ease-out, and the scrim fades in with it) and closes in 0.12 s
+(a fade out). With `rary-animate` nil it shows and goes at once. It has
+a constant size on the screen and draws above all.
+
+`rary-hit` gives `(panel nil)` on the panel, `(panel choice KEY VALUE)`
+or `(panel chips KEY VALUE)` on a row or a segment, `(panel toggle KEY)`
+on a switch, `(panel button KEY)` on a button, and nil out of the panel.
+`(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
+values. `examples/panel-demo.el` (`make panel-demo`) has a send dialog
+and a help panel.
+
+## Board title
+
+`(rary-set-board-title TITLE &optional SUBTITLE ICON)` shows a pill at
+the top left of the canvas, in the look of the toolbar: the TITLE in the
+semibold font (an ellipsis after 360 logical pixels), the dim SUBTITLE
+after it (for example `"12 cards"`), and an optional ICON file at the
+left. A toolbar at the top left puts the pill at its right, and the pill
+never covers a toolbar at the top right. Nil TITLE removes the pill.
+
+A click on the pill runs `rary-board-title-functions` with the mouse
+event, and the pointer on it gives it a hover look. `rary-hit` gives
+`(title)` on it.
+
+## Empty hint
+
+`(rary-set-empty-hint TITLE TEXT KEYS)` shows a centered block while the
+board has no node: TITLE in the semibold font at 20 points, TEXT in the
+dim color (it wraps at 420 logical pixels), and a row of key hints KEYS,
+a list of `(KEY . LABEL)`. It fades in when the last node goes (0.18 s)
+and out when a node comes (0.14 s), with the rules of `rary-animate`.
+Nil TITLE removes it.
+
+```elisp
+(rary-set-empty-hint "An empty board" "Add a card to start."
+                     '(("n" . "New card") ("C-y" . "Paste")))
+```
 
 ## Images
 
@@ -1774,6 +1908,8 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |
 | Hooks of the board | `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-file-before-write-functions` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
+| Panels | `(rary-show-panel SPEC CALLBACK)`, `(rary-panel-update SPEC)`, `(rary-hide-panel)`, `(rary-panel)`, `(rary-panel-values)`, `rary-panel-map` |
+| Board title and empty hint | `(rary-set-board-title TITLE &optional SUBTITLE ICON)`, `rary-board-title-functions`, `(rary-set-empty-hint TITLE TEXT KEYS)` |
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |
 | Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
@@ -1865,6 +2001,9 @@ contract between Emacs Lisp and the module is in
 
 ### Boards
 
+- A panel has no text field: a value such as `custom` goes back to the
+  client, which asks for the text. A panel taller than the canvas is cut
+  at the bottom, and a choice list shows 12 rows at most.
 - The zoom range is 0.1 to 4.0 for all boards.
 - A copied node keeps its source file name as it is. A relative name
   is relative to the board directory: a paste into a board in another
