@@ -80,6 +80,8 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
 | `(rary-core-set-panel BOARD PANEL)` | Set or remove the panel. See "Panel" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-panel-hover BOARD HOVER)` | Set the part of the panel under the pointer, `[PART N I]` as `rary-core-hit` gives it, or nil. See "Panel" below. |
+| `(rary-core-set-panel-scroll BOARD SCROLL BAR)` | Set the scroll of the panel body in logical pixels and the opacity BAR (0.0 to 1.0) of its scroll bar. See "Panel" below. |
+| `(rary-core-panel-body BOARD)` | Return `[VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM]` of the panel body, or nil. See "Panel" below. |
 | `(rary-core-set-panel-fade BOARD ALPHA RISE)` | Set the opacity ALPHA (0.0 to 1.0) of the panel and its scrim, and its RISE in logical pixels (-100 to 100). See "Panel" below. |
 | `(rary-core-set-board-title BOARD TITLE)` | Set or remove the board title pill. See "Board title and empty hint" below. Return nil when the icon file cannot be read, else t. |
 | `(rary-core-set-empty-hint BOARD HINT)` | Set or remove the empty hint. See "Board title and empty hint" below. |
@@ -631,9 +633,37 @@ Rules:
   and "Monospace" for the code and the key caps. It draws above all, the
   toolbar included. While a panel shows, the client does not send a toolbar
   hover, so no toolbar tip shows over it.
-- A partial frame draws the panel only when it, its hover, its fade or its
-  place changed, or when a change of the board under it is in the frame.
-  A change of the scrim opacity draws the whole board.
+- A partial frame draws the panel only when it, its hover, its fade, its
+  scroll or its place changed, or when a change of the board under it is in
+  the frame. A change of the scrim opacity draws the whole board.
+- Height: a centered panel is never taller than the canvas less 24 logical
+  pixels at the top and the bottom, an anchored panel less 16. The header
+  (icon, title, subtitle) and the footer (footer text, buttons) keep their
+  place; the body (the sections) shows in the room between them (80 logical
+  pixels at least) and scrolls. Each frame computes the room again, so a
+  canvas resize changes it.
+
+`(rary-core-set-panel-scroll BOARD SCROLL BAR)`
+
+- SCROLL: the body scroll in logical pixels, 0 or more. The draw clamps it
+  to the content and rounds it to whole pixels. BAR: the opacity of the
+  scroll bar, 0.0 to 1.0. A new panel keeps both; a new board has 0.0 and
+  0.0.
+- While the body has more content than room: a line below the header and a
+  soft fade of 12 logical pixels at an edge with more content past it (both
+  grow with the first 12 pixels of scroll), and a thumb of 4 logical pixels
+  at the right side of the body at opacity BAR. The parts of the body out of
+  view get no hit, and a part at an edge gets a hit only on its visible part.
+
+`(rary-core-panel-body BOARD)`
+
+- Return `[VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM]` in logical pixels: the body
+  height in view on the canvas of the last frame, the content height (the
+  largest scroll is CONTENT - VIEW), and the span of the focused item from
+  the content top (with its section label when it is the first item of the
+  section; for a choice list, the focused row). FOCUS-TOP and FOCUS-BOTTOM
+  are nil without a focus. Return nil without a panel or before the first
+  frame of the board.
 
 `(rary-core-set-panel-hover BOARD HOVER)`
 

@@ -57,18 +57,21 @@
       (setq spec (plist-put spec (pop plist) (pop plist))))
     spec))
 
+(defvar rary-panel-test--height 700 "Height in pixels of the test canvas.")
+
 (defun rary-panel-test--draw ()
-  "Draw the board in a canvas of 900 x 700 pixels."
+  "Draw the board in a canvas of 900 x `rary-panel-test--height' pixels."
   (rary-core-render rary--board
-                    (list 'image :type 'canvas :id 'rary-panel-test :data-width 900 :data-height 700)
-                    900 700 0 0 1))
+                    (list 'image :type 'canvas :id 'rary-panel-test
+                          :data-width 900 :data-height rary-panel-test--height)
+                    900 rary-panel-test--height 0 0 1))
 
 (defun rary-panel-test--find (part n i)
   "Return the pixel (X . Y) of the panel part PART N I, or nil.
 PART is a string as `rary-panel--spot' gives it."
   (rary-panel-test--draw)
   (catch 'found
-    (cl-loop for y from 0 below 700 by 5
+    (cl-loop for y from 0 below rary-panel-test--height by 5
              do (cl-loop for x from 0 below 900 by 5
                          when (equal (rary-panel--spot x y) (list part n i))
                          do (throw 'found (cons (+ x 2) (+ y 2)))))
@@ -283,6 +286,112 @@ PART is a string as `rary-panel--spot' gives it."
       (dotimes (_ 10) (rary-panel-test--key "<down>"))
       (should (= (alist-get 'k rary-panel--scroll) 18))
       (should (equal (car calls) '(change ((k . 29))))))))
+
+;; A tall panel: a choice list of 20 rows, then 30 switches.
+(defun rary-panel-test--tall-spec (&rest plist)
+  "Return a panel with a long choice list and 30 switches, with PLIST keys."
+  (let ((spec (list :title "Many switches"
+                    :sections
+                    (list (list :label "List"
+                                :items (list (list :type 'choice :key 'k :value 0
+                                                   :rows (cl-loop for i below 20 collect
+                                                                  (list :value i :title (format "Row %d" i))))))
+                          (list :label "Switches"
+                                :items (cl-loop for i below 30 collect
+                                                (list :type 'toggle :key (intern (format "t%d" i))
+                                                      :label (format "Switch %d" i)))))
+                    :buttons (list (list :key 'cancel-button :label "Cancel")
+                                   (list :key 'ok :label "OK" :hint "RET" :primary t)))))
+    (while plist
+      (setq spec (plist-put spec (pop plist) (pop plist))))
+    spec))
+
+(ert-deftest rary-panel-test-tall-panel-scrolls ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (let ((rary-panel-test--height 500))
+        (rary-panel-test--draw)
+        (rary-show-panel (rary-panel-test--tall-spec) #'cb)
+        (pcase-let ((`(,view ,max . ,_) (rary-panel--body)))
+          ;; The panel fits in the canvas less 24 pixels at the top and the bottom.
+          (should (> max 1000))
+          (should (< view 400))
+          (rary-panel-test--draw)
+          (should (equal (rary-panel--spot 450 20) '("outside" 0 0)))
+          (should (equal (car (rary-panel--spot 450 30)) ""))
+          ;; The buttons are in the canvas and take the clicks.
+          (let ((ok (rary-panel-test--find "button" 1 0)))
+            (should (and ok (< (cdr ok) 476)))
+            (should (equal (rary-hit (car ok) (cdr ok)) '(panel button ok))))
+          ;; The last switches are out of view.
+          (should-not (rary-panel-test--find "toggle" 30 0))
+          ;; The wheel on the body scrolls it by 80 pixels a notch, the touchpad by its delta.
+          ;; The left padding of the body, next to the choice list.
+          (let* ((xy (let ((r (rary-panel-test--find "row" 0 3))) (cons (- (car r) 12) (cdr r))))
+                 (ev (lambda (type &optional delta)
+                       (list type (rary-panel-test--posn xy) 1 nil delta))))
+            (should (equal (rary-panel--spot (car xy) (cdr xy)) '("" 0 0)))
+            (rary-panel-wheel (funcall ev 'wheel-down))
+            (should (= rary-panel--top 80.0))
+            (rary-panel-wheel (funcall ev 'wheel-down))
+            (rary-panel-wheel (funcall ev 'wheel-up))
+            (should (= rary-panel--top 80.0))
+            (cl-letf (((symbol-function 'rary--touchpad-p) #'always))
+              (rary-panel-wheel (funcall ev 'wheel-down '(0 . 17.0))))
+            (should (= rary-panel--top 97.0))
+            ;; The bar shows, then fades after a pause.
+            (should (= rary-panel--bar 1.0))
+            (should (timerp rary-panel--bar-timer))
+            (rary-panel--hide-bar (current-buffer))
+            (should (= rary-panel--bar 0.0))
+            ;; Wheel up past the top stops at 0.
+            (dotimes (_ 5) (rary-panel-wheel (funcall ev 'wheel-up)))
+            (should (= rary-panel--top 0.0)))
+          ;; On the choice list, the wheel scrolls the list while it can, then the body.
+          (let ((xy (rary-panel-test--find "row" 0 3)))
+            (dotimes (_ 8)
+              (rary-panel-wheel (list 'wheel-down (rary-panel-test--posn xy))))
+            (should (= (alist-get 'k rary-panel--scroll) 8))
+            (should (= rary-panel--top 0.0))
+            (rary-panel-wheel (list 'wheel-down (rary-panel-test--posn xy)))
+            (should (= rary-panel--top 80.0))
+            (rary-panel-wheel (list 'wheel-up (rary-panel-test--posn xy)))
+            (should (= (alist-get 'k rary-panel--scroll) 7)))
+          ;; Back tab goes to the last switch: the body scrolls to its end.
+          (rary-panel-test--key "<backtab>")
+          (should (eq rary-panel--focus 't29))
+          (should (= rary-panel--top max))
+          (should (rary-panel-test--find "toggle" 30 0))
+          ;; Tab goes round to the list: the body scrolls to the top.
+          (rary-panel-test--key "TAB")
+          (should (eq rary-panel--focus 'k))
+          (should (= rary-panel--top 0.0))
+          ;; Tab down the switches: each focused switch shows in full.
+          (dotimes (i 12)
+            (rary-panel-test--key "TAB")
+            (pcase-let ((`(,view ,_ ,y0 ,y1) (rary-panel--body)))
+              (should (eq rary-panel--focus (intern (format "t%d" i))))
+              (should (and (>= y0 rary-panel--top) (<= y1 (+ rary-panel--top view))))))
+          (should (> rary-panel--top 0))
+          ;; An update keeps the scroll and the focus.
+          (let ((top rary-panel--top))
+            (rary-panel-update (rary-panel-test--tall-spec :title "Many switches, new"))
+            (should (= rary-panel--top top))
+            (should (eq rary-panel--focus 't11)))
+          ;; SPC, RET and Esc still work.
+          (rary-panel-test--key "SPC")
+          (should (eq (alist-get 't11 (cadr (car calls))) t))
+          (rary-panel-test--key "RET")
+          (should (eq (caar calls) 'ok))
+          (should-not (rary-panel))
+          (should (= rary-panel--top 0.0))
+          (rary-show-panel (rary-panel-test--tall-spec :focus 't20) #'cb)
+          ;; A first focus out of view: the body opens on it.
+          (should (> rary-panel--top 0))
+          (rary-panel-test--key "<escape>")
+          (should (eq (caar calls) 'cancel))
+          (should-not (rary-panel)))))))
 
 (ert-deftest rary-panel-test-update-keeps-focus ()
   (rary-panel-test--with-board

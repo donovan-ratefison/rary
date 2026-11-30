@@ -150,11 +150,17 @@ pub struct Chrome {
     panel_map: Option<PanelMap>,
     /// The title pill of the last frame in world units.
     title_map: Option<[f64; 4]>,
+    /// The scroll of the panel body in logical pixels (the draw clamps it to the content), and
+    /// the opacity of its scroll bar (0 to 1).
+    pub scroll: f64,
+    pub bar: f64,
+    /// The canvas size of the last frame, for `panel_body`.
+    canvas: (f64, f64),
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Chrome { panel: None, hover: None, alpha: 1.0, rise: 0.0, title: None, hint: None, generation: 0, list: None, panel_map: None, title_map: None }
+        Chrome { panel: None, hover: None, alpha: 1.0, rise: 0.0, title: None, hint: None, generation: 0, list: None, panel_map: None, title_map: None, scroll: 0.0, bar: 0.0, canvas: (0.0, 0.0) }
     }
 }
 
@@ -205,6 +211,18 @@ const BUTTON_GAP: f64 = 8.0;
 const RING_W: f64 = 2.0;
 const RING_GAP: f64 = 2.0;
 const MARGIN: f64 = 16.0;
+/// The space above and below a centered panel that is too tall for the canvas.
+const CENTER_MARGIN: f64 = 24.0;
+/// The body of a panel keeps this height (or its content height) on a very small canvas.
+const MIN_BODY: f64 = 80.0;
+/// The height of the soft fade at an edge of a body that scrolls.
+const FADE: f64 = 12.0;
+/// The scroll bar of the body: its width, its space to the panel side and to the body ends,
+/// and its smallest length.
+const BAR_W: f64 = 4.0;
+const BAR_SIDE: f64 = 4.0;
+const BAR_END: f64 = 4.0;
+const BAR_MIN: f64 = 24.0;
 const ANCHOR_GAP: f64 = 10.0;
 /// The panel shadow: a tight contact layer, then STEPS layers that grow by 2 logical pixels
 /// and go down by 1.25, each with a small opacity, so that the edge is soft. It reaches
@@ -251,12 +269,29 @@ struct ListKey {
     theme: Theme,
 }
 
-/// The display list of a panel: its size, the steps and the parts for the hit test.
+/// The display list of a panel: its size, the steps and the parts for the hit test. The
+/// body (the sections) is from TOP to BOTTOM: the steps and the parts in BODY_OPS and
+/// BODY_HITS scroll, the header above and the footer below do not.
 struct List {
     w: f64,
     h: f64,
     ops: Vec<Op>,
     hits: Vec<(Spot, [f64; 4])>,
+    top: f64,
+    bottom: f64,
+    body_ops: std::ops::Range<usize>,
+    body_hits: std::ops::Range<usize>,
+    /// The span [Y0 Y1] of the focused item that must show, from the body top.
+    focus: Option<(f64, f64)>,
+}
+
+/// A panel placed on the canvas: its box [X Y W H] in pixels, its list, the height of its
+/// body in view and the scroll of the body, in logical pixels.
+struct Placed {
+    b: [f64; 4],
+    list: Rc<List>,
+    view: f64,
+    scroll: f64,
 }
 
 /// FONT with K times its size.
@@ -278,6 +313,7 @@ pub(super) struct ChromeKey {
     generation: u64,
     hover: Option<Spot>,
     fade: (u64, u64),
+    scroll: (u64, u64),
     title: Option<(String, String, Option<u64>, bool)>,
     hint: Option<HintKey>,
 }
@@ -369,14 +405,18 @@ impl Scene {
             head = head.max(th + 2.0 + sh);
         }
         y = (y + head).round();
-        if !p.sections.is_empty() {
-            y += HEADER_GAP;
-        }
+        // The body starts in the middle of the gap below the header.
+        let gap = if p.sections.is_empty() { 0.0 } else { HEADER_GAP / 2.0 };
+        let top = y + gap;
+        let (ops0, hits0) = (ops.len(), hits.len());
+        let mut focus_span = None;
+        y += 2.0 * gap;
         let mut n = 0;
         for (si, sec) in p.sections.iter().enumerate() {
             if si > 0 {
                 y += SECTION_GAP;
             }
+            let sec_y = y;
             if !sec.label.is_empty() {
                 let (l, _, lh) = self.line(&f.small_bold, &sec.label, cw, false);
                 ops.push(Op::Text(PAD, y, l, t.text));
@@ -388,6 +428,8 @@ impl Scene {
                 }
                 let focus = p.focus == Some(n);
                 let on = |part: Part, i: usize| hover == Some((part, n, i));
+                // The focused item shows with the label of its section when it is the first.
+                let item_y = if ii == 0 { sec_y } else { y };
                 match item {
                     Item::Choice { rows, selected, scroll } => {
                         let rh = if rows.iter().any(|r| !r.detail.is_empty()) { ROW_DETAIL_H } else { ROW_H };
@@ -445,6 +487,7 @@ impl Scene {
                             }
                             if focus && (sel || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
                                 ring = Some((b, ROW_RADIUS, 0.0));
+                                focus_span = Some((if i == first { item_y } else { y }, y + rh));
                             }
                             y += rh + ROW_GAP;
                         }
@@ -564,10 +607,20 @@ impl Scene {
                         }
                     }
                 }
+                if focus && !matches!(item, Item::Choice { .. }) {
+                    focus_span = Some((item_y, y));
+                }
                 n += 1;
             }
         }
+        // The focus ring: on the edge of a row or a segment (inside it), GAP out of a switch.
+        if let Some((b, r, gap)) = ring {
+            let o = if gap > 0.0 { gap + RING_W } else { 0.0 };
+            ops.push(Op::Stroke([b[0] - o, b[1] - o, b[2] + 2.0 * o, b[3] + 2.0 * o], r + o, t.selection, RING_W));
+        }
         y += BOTTOM_GAP;
+        let (body_ops, body_hits) = (ops0..ops.len(), hits0..hits.len());
+        let bottom = y;
         let mut h = y;
         if !p.buttons.is_empty() || !p.footer.is_empty() {
             ops.push(Op::Fill([0.0, y, w, 1.0], 0.0, mix(t.fill, t.border, 0.7), 1.0));
@@ -606,12 +659,8 @@ impl Scene {
             }
             h += FOOT_H;
         }
-        // The focus ring: on the edge of a row or a segment (inside it), GAP out of a switch.
-        if let Some((b, r, gap)) = ring {
-            let o = if gap > 0.0 { gap + RING_W } else { 0.0 };
-            ops.push(Op::Stroke([b[0] - o, b[1] - o, b[2] + 2.0 * o, b[3] + 2.0 * o], r + o, t.selection, RING_W));
-        }
-        List { w, h: h.round(), ops, hits }
+        let focus = focus_span.map(|(a, b)| (a - top, b - top));
+        List { w, h: h.round(), ops, hits, top, bottom, body_ops, body_hits, focus }
     }
 
     /// The scrim opacity of this frame: 0 without a centered panel.
@@ -622,16 +671,31 @@ impl Scene {
         }
     }
 
-    /// The panel box [X Y W H] in pixels on a canvas of WIDTH x HEIGHT, with its list. None
-    /// without a panel, at opacity 0, or with an anchor node that is unknown or out of view.
-    fn panel_place(&mut self, width: f64, height: f64, view: View) -> Option<([f64; 4], Rc<List>)> {
+    /// The height in logical pixels of the body of LIST in view on a canvas HEIGHT pixels
+    /// high: all the body, or the room that the margins, the header and the footer leave
+    /// (MIN_BODY at least).
+    fn body_view(&self, list: &List, height: f64, anchored: bool) -> f64 {
+        let body = list.bottom - list.top;
+        let margin = if anchored { MARGIN } else { CENTER_MARGIN };
+        let room = height / self.pixel_scale - 2.0 * margin - (list.h - body);
+        body.min(room.round().max(body.min(MIN_BODY)))
+    }
+
+    /// The panel on a canvas of WIDTH x HEIGHT pixels. None without a panel, at opacity 0,
+    /// or with an anchor node that is unknown or out of view.
+    fn panel_place(&mut self, width: f64, height: f64, view: View) -> Option<Placed> {
         if self.chrome.alpha <= 0.0 {
             return None;
         }
         let list = self.panel_list()?;
         let s = self.pixel_scale;
-        let (w, h) = ((list.w * s).round(), (list.h * s).round());
-        let m = MARGIN * s;
+        let anchored = self.chrome.panel.as_ref()?.anchor.is_some();
+        let bv = self.body_view(&list, height, anchored);
+        let body = list.bottom - list.top;
+        // On whole pixels: the text of the body keeps its glyph pixels.
+        let scroll = (self.chrome.scroll.clamp(0.0, body - bv) * s).round() / s;
+        let (w, h) = ((list.w * s).round(), ((list.h - body + bv) * s).round());
+        let m = if anchored { MARGIN } else { CENTER_MARGIN } * s;
         let (x, y) = match &self.chrome.panel.as_ref()?.anchor {
             None => ((width - w) / 2.0, ((height - h) / 2.0).max(m.min(height - h))),
             Some(id) => {
@@ -658,12 +722,26 @@ impl Scene {
             }
         };
         let rise = (self.chrome.rise * s).round();
-        Some(([x.round(), y.round() + rise, w, h], list))
+        Some(Placed { b: [x.round(), y.round() + rise, w, h], list, view: bv, scroll })
+    }
+
+    /// The body of the panel for the client: the height in view, the content height and the
+    /// span of the focused item from the body top, in logical pixels, on the canvas of the
+    /// last frame. None without a panel or before the first frame.
+    pub fn panel_body(&mut self) -> Option<(f64, f64, Option<(f64, f64)>)> {
+        let height = self.chrome.canvas.1;
+        if height <= 0.0 {
+            return None;
+        }
+        let list = self.panel_list()?;
+        let anchored = self.chrome.panel.as_ref()?.anchor.is_some();
+        Some((self.body_view(&list, height, anchored), list.bottom - list.top, list.focus))
     }
 
     /// Draws the scrim and the panel in pixels, and keeps its map. CR has the identity matrix.
     pub(super) fn draw_panel(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         self.chrome.panel_map = None;
+        self.chrome.canvas = (width, height);
         let scrim = self.scrim();
         if scrim > 0.0 {
             // A fill of whole pixels: the clip to the region of a partial frame keeps its pixels.
@@ -674,13 +752,34 @@ impl Scene {
             cr.fill()?;
             cr.restore()?;
         }
-        let Some(([x, y, w, h], list)) = self.panel_place(width, height, view) else { return Ok(()) };
+        let Some(Placed { b: [x, y, w, h], list, view: bv, scroll }) = self.panel_place(width, height, view) else { return Ok(()) };
         let s = self.pixel_scale;
         let at = |v: f64, o: f64| o + v * s;
         let z = view.zoom;
+        // The body shows from TOP to END; the footer moves up by the body part out of view.
+        let (top, end) = (list.top, list.top + bv);
+        let lift = list.bottom - end;
         let world = |[bx, by, bw, bh]: [f64; 4]| [at(bx, x) / z + view.x, at(by, y) / z + view.y, (at(bx, x) + bw * s) / z + view.x, (at(by, y) + bh * s) / z + view.y];
-        let hits = list.hits.iter().map(|(spot, b)| (*spot, world(*b))).collect();
-        self.chrome.panel_map = Some((world([0.0, 0.0, list.w, list.h]), hits));
+        let hits = list
+            .hits
+            .iter()
+            .enumerate()
+            .filter_map(|(k, (spot, b))| {
+                let mut b = *b;
+                if list.body_hits.contains(&k) {
+                    // Only the part in view of the body.
+                    let (b0, b1) = ((b[1] - scroll).max(top), (b[1] + b[3] - scroll).min(end));
+                    if b1 <= b0 {
+                        return None;
+                    }
+                    (b[1], b[3]) = (b0, b1 - b0);
+                } else if k >= list.body_hits.end {
+                    b[1] -= lift;
+                }
+                Some((*spot, world(b)))
+            })
+            .collect();
+        self.chrome.panel_map = Some((world([0.0, 0.0, list.w, h / s]), hits));
         // A partial frame out of the panel and its shadow does not draw it.
         let m = SHADOW_PX * s;
         if !self.in_region([x - m, y - m, x + w + m, y + h + m]) {
@@ -702,44 +801,52 @@ impl Scene {
         rgba(cr, t.border, if tone::dark(t.background) { 1.0 } else { 0.8 });
         cr.set_line_width(lw);
         cr.stroke()?;
-        for op in &list.ops {
-            match op {
-                Op::Fill([bx, by, bw, bh], br, c, a) => {
-                    rounded(cr, at(*bx, x), at(*by, y), bw * s, bh * s, br * s);
-                    rgba(cr, *c, *a);
-                    cr.fill()?;
+        draw_ops(cr, &list.ops[..list.body_ops.start], x, y, s, k)?;
+        draw_ops(cr, &list.ops[list.body_ops.end..], x, y - lift * s, s, k)?;
+        // The body: in its part of the panel (in the border), SCROLL logical pixels up.
+        cr.save()?;
+        let (y0, y1) = (y + (top * s).round(), y + (end * s).round());
+        cr.rectangle(x, y0, w, y1 - y0);
+        cr.clip();
+        rounded(cr, x + lw, y + lw, w - 2.0 * lw, h - 2.0 * lw, r - lw);
+        cr.clip();
+        draw_ops(cr, &list.ops[list.body_ops.clone()], x, y - scroll * s, s, k)?;
+        let max = list.bottom - list.top - bv;
+        if max > 0.0 {
+            // A soft fade at an edge with more content past it, stronger as that content grows
+            // to FADE logical pixels, and the scroll bar.
+            let f = |c: u32, sh: u32| ((c >> sh) & 0xff) as f64 / 255.0;
+            let (cr_, cg, cb) = (f(t.fill, 16), f(t.fill, 8), f(t.fill, 0));
+            for (edge, dir, a) in [(y0, 1.0, scroll / FADE), (y1, -1.0, (max - scroll) / FADE)] {
+                let a = a.min(1.0);
+                if a <= 0.0 {
+                    continue;
                 }
-                Op::Stroke([bx, by, bw, bh], br, c, sw) => {
-                    let sw = sw * s;
-                    rounded(cr, at(*bx, x) + sw / 2.0, at(*by, y) + sw / 2.0, bw * s - sw, bh * s - sw, (br * s - sw / 2.0).max(0.0));
-                    rgb(cr, *c);
-                    cr.set_line_width(sw);
-                    cr.stroke()?;
-                }
-                Op::Shade([bx, by, bw, bh], br) => {
-                    for (dy, sp, a) in [(1.0, 0.5, 0.10), (1.0, 1.5, 0.04)] {
-                        rounded(cr, at(*bx, x) - sp * s, at(*by, y) + (dy - sp) * s, (bw + 2.0 * sp) * s, (bh + 2.0 * sp) * s, (br + sp) * s);
-                        rgba(cr, 0x000000, a * k);
-                        cr.fill()?;
-                    }
-                }
-                Op::Text(tx, ty, l, c) => {
-                    text_origin(cr, s, at(*tx, x), at(*ty, y));
-                    rgb(cr, *c);
-                    pangocairo::functions::show_layout(cr, l);
-                    cr.identity_matrix();
-                }
-                Op::Icon([bx, by, bw, bh], image, c) => {
-                    image::draw(cr, &NodeImage { image: image.clone(), tint: Some(*c), flip: false }, [at(*bx, x), at(*by, y), bw * s, bh * s])?;
-                }
-                Op::Disc(cx, cy, rr, c) => {
-                    cr.new_path();
-                    cr.arc(at(*cx, x), at(*cy, y), rr * s, 0.0, 2.0 * std::f64::consts::PI);
-                    rgb(cr, *c);
-                    cr.fill()?;
-                }
+                let g = cairo::LinearGradient::new(0.0, edge, 0.0, edge + dir * FADE * s);
+                g.add_color_stop_rgba(0.0, cr_, cg, cb, a);
+                g.add_color_stop_rgba(0.5, cr_, cg, cb, a * 0.6);
+                g.add_color_stop_rgba(1.0, cr_, cg, cb, 0.0);
+                cr.set_source(&g)?;
+                cr.rectangle(x, if dir > 0.0 { edge } else { edge - FADE * s }, w, FADE * s);
+                cr.fill()?;
+            }
+            // A line below the header while the body is not at its top, as above the footer.
+            if scroll > 0.0 {
+                cr.rectangle(x, y0, w, lw);
+                rgba(cr, mix(t.fill, t.border, 0.7), (scroll / FADE).min(1.0));
+                cr.fill()?;
+            }
+            let bar = self.chrome.bar.min(1.0);
+            if bar > 0.0 {
+                let track = bv - 2.0 * BAR_END;
+                let len = (track * bv / (bv + max)).max(BAR_MIN).min(track);
+                let pos = top + BAR_END + (track - len) * scroll / max;
+                rounded(cr, at(list.w - BAR_SIDE - BAR_W, x), at(pos, y), BAR_W * s, len * s, BAR_W / 2.0 * s);
+                rgba(cr, mix(t.fill, t.text, 0.7), bar * 0.75);
+                cr.fill()?;
             }
         }
+        cr.restore()?;
         if alpha < 1.0 {
             cr.pop_group_to_source()?;
             cr.paint_with_alpha(alpha)?;
@@ -929,6 +1036,7 @@ impl Scene {
             generation: c.generation,
             hover: c.hover,
             fade: (c.alpha.to_bits(), c.rise.to_bits()),
+            scroll: (c.scroll.to_bits(), c.bar.to_bits()),
             title: c.title.as_ref().map(|t| (t.title.clone(), t.subtitle.clone(), t.icon.as_ref().map(|i| i.id()), t.hover)),
             hint: c.hint.as_ref().map(|h| (h.title.clone(), h.text.clone(), h.keys.clone(), h.alpha.to_bits())),
         }
@@ -939,7 +1047,7 @@ impl Scene {
     pub(super) fn chrome_boxes(&mut self, width: f64, height: f64, view: View) -> Vec<[f64; 4]> {
         let s = self.pixel_scale;
         let mut out = Vec::new();
-        if let Some(([x, y, w, h], _)) = self.panel_place(width, height, view) {
+        if let Some(Placed { b: [x, y, w, h], .. }) = self.panel_place(width, height, view) {
             let m = SHADOW_PX * s;
             out.push([x - m, y - m, x + w + m, y + h + m]);
         }
@@ -952,6 +1060,51 @@ impl Scene {
         }
         out
     }
+}
+
+/// Draws the panel steps OPS with their origin at the pixel point X, Y, S pixels per logical
+/// pixel. K is the strength of the shades.
+fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<(), cairo::Error> {
+    let at = |v: f64, o: f64| o + v * s;
+    for op in ops {
+        match op {
+            Op::Fill([bx, by, bw, bh], br, c, a) => {
+                rounded(cr, at(*bx, x), at(*by, y), bw * s, bh * s, br * s);
+                rgba(cr, *c, *a);
+                cr.fill()?;
+            }
+            Op::Stroke([bx, by, bw, bh], br, c, sw) => {
+                let sw = sw * s;
+                rounded(cr, at(*bx, x) + sw / 2.0, at(*by, y) + sw / 2.0, bw * s - sw, bh * s - sw, (br * s - sw / 2.0).max(0.0));
+                rgb(cr, *c);
+                cr.set_line_width(sw);
+                cr.stroke()?;
+            }
+            Op::Shade([bx, by, bw, bh], br) => {
+                for (dy, sp, a) in [(1.0, 0.5, 0.10), (1.0, 1.5, 0.04)] {
+                    rounded(cr, at(*bx, x) - sp * s, at(*by, y) + (dy - sp) * s, (bw + 2.0 * sp) * s, (bh + 2.0 * sp) * s, (br + sp) * s);
+                    rgba(cr, 0x000000, a * k);
+                    cr.fill()?;
+                }
+            }
+            Op::Text(tx, ty, l, c) => {
+                text_origin(cr, s, at(*tx, x), at(*ty, y));
+                rgb(cr, *c);
+                pangocairo::functions::show_layout(cr, l);
+                cr.identity_matrix();
+            }
+            Op::Icon([bx, by, bw, bh], image, c) => {
+                image::draw(cr, &NodeImage { image: image.clone(), tint: Some(*c), flip: false }, [at(*bx, x), at(*by, y), bw * s, bh * s])?;
+            }
+            Op::Disc(cx, cy, rr, c) => {
+                cr.new_path();
+                cr.arc(at(*cx, x), at(*cy, y), rr * s, 0.0, 2.0 * std::f64::consts::PI);
+                rgb(cr, *c);
+                cr.fill()?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The text color on a fill C: white when it has a contrast of 3 or more, else near black.
@@ -1149,6 +1302,178 @@ mod tests {
         s.chrome.set_panel(Some(send_panel(None)));
         let d = partial_equals_full(&mut s, vec![Box::new(|_| {})]);
         assert_eq!(d[0], Some(Vec::new()));
+    }
+
+    /// A panel with N choice items of one selected row each: tinted blocks in a long body.
+    fn tall_panel(n: usize, anchor: Option<&str>) -> Panel {
+        let mut p = send_panel(anchor);
+        p.sections = vec![Section {
+            label: "Many".into(),
+            items: (0..n).map(|i| Item::Choice { rows: vec![row(&format!("Item {i}"), "", "")], selected: Some(0), scroll: 0 }).collect(),
+        }];
+        p
+    }
+
+    /// The blue of a pixel less its red: the tint of the selection color.
+    fn tint(p: u32) -> i32 {
+        (p & 0xff) as i32 - ((p >> 16) & 0xff) as i32
+    }
+
+    /// The pixel rows Y0 to Y1 of a canvas W pixels wide.
+    fn rows(px: &[u32], w: usize, y0: f64, y1: f64) -> Vec<u32> {
+        px[y0 as usize * w..y1 as usize * w].to_vec()
+    }
+
+    #[test]
+    fn tall_panel_caps_its_height_and_scrolls_its_body() {
+        let (w, h) = (900, 600);
+        let mut s = Scene::default();
+        s.chrome.set_panel(Some(tall_panel(30, None)));
+        let px = render(&mut s, w, h);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        // 24 logical pixels above and below.
+        assert_eq!((b[1], b[3]), (24.0, 576.0));
+        let l = s.chrome.list.as_ref().unwrap().1.clone();
+        let (view, content, focus) = s.panel_body().unwrap();
+        assert_eq!(view, 552.0 - (l.h - (l.bottom - l.top)));
+        assert_eq!(content, l.bottom - l.top);
+        assert!(content > 1300.0, "{content}");
+        // The focus is on the first item: its span starts at the section label.
+        assert_eq!(focus.unwrap().0, HEADER_GAP / 2.0);
+        // The buttons are in the canvas and take the hits.
+        let (bx, by) = center(&s, (Part::Button, 1, 0));
+        assert!(by < 576.0 && by > 520.0, "{by}");
+        assert_eq!(s.panel_hit(bx, by), Some(Some((Part::Button, 1, 0))));
+        // The rows out of view take no hit; the row at the bottom edge is cut to the body.
+        let end = b[1] + l.top + view;
+        let shown: Vec<_> = s.chrome.panel_map.as_ref().unwrap().1.iter().filter(|h| h.0 .0 == Part::Row).map(|h| h.1).collect();
+        assert!(shown.len() < 15 && shown.iter().all(|r| r[3] <= end), "{shown:?}");
+        // A scroll moves the body, not the header and the footer.
+        let (_, y0) = center(&s, (Part::Row, 5, 0));
+        s.chrome.scroll = 200.0;
+        let moved = render(&mut s, w, h);
+        let (_, y1) = center(&s, (Part::Row, 5, 0));
+        assert_eq!(y0 - y1, 200.0);
+        assert_eq!(center(&s, (Part::Button, 1, 0)), (bx, by));
+        let (top, end) = (b[1] + l.top, end);
+        assert_eq!(rows(&px, 900, b[1], top), rows(&moved, 900, b[1], top));
+        assert_eq!(rows(&px, 900, end, b[3]), rows(&moved, 900, end, b[3]));
+        assert_ne!(rows(&px, 900, top, end), rows(&moved, 900, top, end));
+        // A scroll past the end stops at the end: the last row is in view.
+        s.chrome.scroll = 1.0e5;
+        render(&mut s, w, h);
+        let (_, ly) = center(&s, (Part::Row, 29, 0));
+        assert!(ly < end - 20.0, "{ly} {end}");
+        // A smaller canvas gives a smaller panel; the scroll stays at the new end.
+        render(&mut s, w, 400);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        assert_eq!((b[1], b[3]), (24.0, 376.0));
+        assert_eq!(s.panel_body().unwrap().0, view - 200.0);
+        // An anchored panel keeps 16 logical pixels from the canvas sides.
+        let mut t = Scene::default();
+        t.put_node(Node { id: "a".into(), x: 100.0, y: 250.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        t.chrome.set_panel(Some(tall_panel(30, Some("a"))));
+        render(&mut t, w, h);
+        let (b, _) = t.chrome.panel_map.clone().unwrap();
+        assert_eq!((b[0], b[1], b[3]), (310.0, 16.0, 584.0));
+    }
+
+    #[test]
+    fn body_fades_and_scroll_bar_show_only_when_needed() {
+        let (w, h) = (900, 600);
+        let mut s = Scene::default();
+        s.chrome.set_panel(Some(tall_panel(30, None)));
+        s.chrome.bar = 1.0;
+        let top_px = render(&mut s, w, h);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        let l = s.chrome.list.as_ref().unwrap().1.clone();
+        let (view, ..) = s.panel_body().unwrap();
+        let (y0, y1) = (b[1] + l.top, b[1] + l.top + view);
+        let xr = (b[0] + 420.0) as usize;
+        let at = |px: &[u32], y: f64| px[y as usize * 900 + xr];
+        // Scroll so that a tinted row covers the top edge, and one the bottom edge.
+        let blocks: Vec<f64> = l.hits.iter().filter(|h| h.0 .0 == Part::Row).map(|h| h.1[1] - l.top).collect();
+        let k = blocks.iter().position(|&y| y > 400.0).unwrap();
+        s.chrome.scroll = blocks[k] - 12.0;
+        let mid = render(&mut s, w, h);
+        let bottom = blocks.iter().map(|&y| y - s.chrome.scroll).find(|&y| y > view - 30.0 && y < view - 5.0);
+        // Top: near the edge the row is almost the panel fill, below the fade it is tinted.
+        assert!(tint(at(&mid, y0 + 1.0)) <= 3 && tint(at(&mid, y0 + 16.0)) >= 14, "{:x} {:x}", at(&mid, y0 + 1.0), at(&mid, y0 + 16.0));
+        if let Some(by) = bottom {
+            assert!(tint(at(&mid, b[1] + l.top + by + 2.0)) >= 14);
+        }
+        // Bottom: a row under the bottom edge fades out.
+        let rows_mid: Vec<i32> = (1..6).map(|d| tint(at(&mid, y1 - d as f64))).collect();
+        let below = blocks.iter().map(|&y| y - s.chrome.scroll).any(|y| y < view && y + ROW_H > view);
+        if below {
+            assert!(rows_mid[0] <= 3, "{rows_mid:?}");
+        }
+        // The scroll bar: a gray thumb at the right of the body, at the top at scroll 0, lower
+        // in the middle; none at opacity 0 and none on a body in full view.
+        let bx = (b[2] - BAR_SIDE - BAR_W / 2.0) as usize;
+        let dark = |px: &[u32], y0: f64, y1: f64| (y0 as usize..y1 as usize).filter(|&y| (px[y * 900 + bx] & 0xff) < 0xf0).count();
+        assert!(dark(&top_px, y0, y0 + 30.0) > 20 && dark(&top_px, y1 - 30.0, y1) == 0);
+        // (The line below the header is at Y0.)
+        assert!(dark(&mid, y0 + 2.0, y0 + 30.0) == 0 && dark(&mid, y0, y1) > 20);
+        s.chrome.bar = 0.0;
+        let off = render(&mut s, w, h);
+        assert_eq!(dark(&off, y0 + 2.0, y1), 0);
+        s.chrome.bar = 1.0;
+        s.chrome.set_panel(Some(tall_panel(3, None)));
+        let short = render(&mut s, w, h);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        assert!(b[3] - b[1] < 400.0);
+        assert_eq!((b[1] as usize + 14..b[3] as usize - 70).filter(|&y| (short[y * 900 + (b[2] - 6.0) as usize] & 0xff) < 0xf0).count(), 0);
+    }
+
+    #[test]
+    fn panel_scroll_leaves_no_trace() {
+        let mut s = Scene::default();
+        for k in 0..12 {
+            let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+        }
+        // 300 wide: the panel box with its shadow is less than 40 % of the canvas.
+        fn narrow(n: usize) -> Panel {
+            Panel { width: 300.0, ..tall_panel(n, None) }
+        }
+        type Step = Box<dyn Fn(&mut Scene)>;
+        let changes: Vec<Step> = vec![
+            // Open: the scrim draws the whole board.
+            Box::new(|s| {
+                s.chrome.alpha = 0.4;
+                s.chrome.rise = 4.0;
+                s.chrome.set_panel(Some(narrow(40)));
+            }),
+            Box::new(|s| {
+                s.chrome.alpha = 1.0;
+                s.chrome.rise = 0.0;
+                s.chrome.bar = 1.0;
+            }),
+            // Wheel steps, a part of a pixel, the bar fades.
+            Box::new(|s| s.chrome.scroll = 80.0),
+            Box::new(|s| s.chrome.scroll = 160.5),
+            Box::new(|s| s.chrome.bar = 0.4),
+            Box::new(|s| s.chrome.bar = 0.0),
+            // A focus scroll: a new focus and the scroll to it.
+            Box::new(|s| {
+                let mut p = narrow(40);
+                p.focus = Some(30);
+                s.chrome.set_panel(Some(p));
+                s.chrome.scroll = 900.0;
+            }),
+            Box::new(|s| s.chrome.scroll = 1.0e5),
+            Box::new(|s| s.chrome.hover = Some((Part::Row, 35, 0))),
+            Box::new(|s| s.chrome.set_panel(None)),
+        ];
+        let d = partial_equals_full(&mut s, changes);
+        // With the scrim in place (after the fade in), a scroll draws the panel box only.
+        for k in 2..9 {
+            let boxes = d[k].as_ref().unwrap_or_else(|| panic!("step {k}"));
+            let area: i32 = boxes.iter().map(|b| b[2] * b[3]).sum();
+            // The box of the panel and its shadow, on the grid of the dirty boxes.
+            assert!(area <= (300 + 2 * 48 + 8) * 1000, "step {k}: {boxes:?}");
+        }
     }
 
     #[test]

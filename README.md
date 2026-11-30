@@ -719,7 +719,8 @@ still work.
 | Click a button | Press it. |
 | Double click a row | Select it and press the primary button. |
 | Click out of the panel | Cancel. |
-| Wheel on a long choice list | Scroll it by one row. |
+| Wheel on a long choice list | Scroll it by one row, while it can scroll that way. |
+| Wheel or touchpad on the rest of the panel | Scroll the sections of a tall panel. |
 | `TAB`, `S-TAB` | Move the focus to the next or the previous item. |
 | `<up>`, `<down>`, `C-p`, `C-n` | Select the previous or the next row of the focused choice list (on another item: move the focus). |
 | `<left>`, `<right>`, `C-b`, `C-f` | Select the previous or the next segment of the focused segmented control. |
@@ -734,6 +735,27 @@ color. The panel opens in 0.16 s (it fades in and rises 8 pixels to its
 place, ease-out, and the scrim fades in with it) and closes in 0.12 s
 (a fade out). With `rary-animate` nil it shows and goes at once. It has
 a constant size on the screen and draws above all.
+
+A panel is never taller than the canvas: a centered panel keeps 24
+logical pixels free at the top and the bottom, an anchored panel 16
+(it goes to the side of its node). When the sections do not fit, the
+header (icon, title, subtitle) and the footer (footer text and buttons)
+stay in place and the sections scroll between them:
+
+- A wheel notch scrolls 80 pixels with a glide of 0.15 s (ease-out), and
+  fast notches add up. A touchpad scrolls by its pixel delta at once. On
+  a choice list that can still scroll that way, the wheel scrolls the
+  list; at its end, the sections.
+- A thin scroll bar shows at the right of the sections while they scroll,
+  and fades out 0.8 s after the last scroll. It also shows for a moment
+  when the panel opens.
+- An edge with more content past it has a soft fade, and a line separates
+  the header from the sections while they are not at their top.
+- When the focus moves (`TAB`, arrows, digits, a click), the sections
+  scroll in 0.18 s (ease-out) so that the focused item shows in full; with
+  `rary-animate` nil they jump.
+- `rary-panel-update` keeps the scroll. A window resize changes the room
+  at the next draw.
 
 `rary-hit` gives `(panel nil)` on the panel, `(panel choice KEY VALUE)`
 or `(panel chips KEY VALUE)` on a row or a segment, `(panel toggle KEY)`

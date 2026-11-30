@@ -846,6 +846,32 @@ fn set_panel_fade(board: i64, alpha: Value<'_>, rise: Value<'_>) -> Result<()> {
     })
 }
 
+/// Set the SCROLL of the panel body in logical pixels (0 or more; the draw clamps it to the
+/// content) and the opacity BAR (0 to 1) of its scroll bar.
+#[defun]
+fn set_panel_scroll(board: i64, scroll: Value<'_>, bar: Value<'_>) -> Result<()> {
+    let (y, b) = (num(scroll)?, num(bar)?);
+    if !((0.0..=1.0e6).contains(&y) && (0.0..=1.0).contains(&b)) {
+        return Err(Error::msg(format!("Bad panel scroll {y} {b}")));
+    }
+    with_board(board, |s| {
+        s.chrome.scroll = y;
+        s.chrome.bar = b;
+        Ok(())
+    })
+}
+
+/// Return [VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM] of the panel body in logical pixels: the
+/// height in view on the canvas of the last frame, the content height and the span of the
+/// focused item from the content top (nil and nil without a focus). Nil without a panel or
+/// before the first frame.
+#[defun]
+fn panel_body(env: &Env, board: i64) -> Result<Option<Value<'_>>> {
+    let Some((view, content, focus)) = with_board(board, |s| Ok(s.panel_body()))? else { return Ok(None) };
+    let (a, b) = focus.unzip();
+    env.vector((view, content, a, b)).map(Some)
+}
+
 /// Set the board title pill [TITLE SUBTITLE ICON HOVER], or remove it with nil. Return nil
 /// when the icon file cannot be read, else t.
 #[defun]

@@ -27,6 +27,8 @@
 (declare-function rary-core-set-empty-hint "rary-core" (board hint))
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
 (declare-function rary-core-set-toolbar-hover "rary-core" (board key))
+(declare-function rary-core-set-panel-scroll "rary-core" (board scroll bar))
+(declare-function rary-core-panel-body "rary-core" (board))
 
 (defconst rary-panel--open-time 0.16 "Seconds of the open motion of a panel.")
 (defconst rary-panel--close-time 0.12 "Seconds of the close motion of a panel.")
@@ -34,6 +36,13 @@
 (defconst rary-panel--max-rows 12 "Rows that a choice list shows before it scrolls.")
 (defconst rary-panel--hint-in 0.18 "Seconds of the fade in of the empty hint.")
 (defconst rary-panel--hint-out 0.14 "Seconds of the fade out of the empty hint.")
+(defconst rary-panel--wheel-step 80.0 "Logical pixels of the body scroll of one wheel notch.")
+(defconst rary-panel--glide-time 0.15 "Seconds of the body glide of one wheel notch.")
+(defconst rary-panel--reveal-time 0.18 "Seconds of the body scroll to the focused item.")
+(defconst rary-panel--reveal-pad 12.0
+  "Logical pixels between the focused item and the body edge after a scroll to it.")
+(defconst rary-panel--bar-wait 0.8 "Seconds without a scroll before the scroll bar fades out.")
+(defconst rary-panel--bar-time 0.2 "Seconds of the fade out of the scroll bar.")
 
 (defvar-local rary-panel--spec nil "SPEC of the panel that shows, or nil.")
 (defvar-local rary-panel--callback nil "CALLBACK of the panel that shows.")
@@ -48,6 +57,10 @@
 (defvar-local rary-panel--title-hover nil "Non-nil when the pointer is on the board title.")
 (defvar-local rary-panel--hint nil "List (TITLE TEXT KEYS) of the empty hint, or nil.")
 (defvar-local rary-panel--hint-alpha 0.0 "Opacity of the empty hint in the module.")
+(defvar-local rary-panel--top 0.0 "Scroll of the panel body in logical pixels.")
+(defvar-local rary-panel--goal 0.0 "Scroll at the end of the running body glide.")
+(defvar-local rary-panel--bar 0.0 "Opacity of the scroll bar of the panel body.")
+(defvar-local rary-panel--bar-timer nil "Timer of the fade out of the scroll bar, or nil.")
 (defvar-local rary-panel--hint-on nil
   "Non-nil when the empty hint shows or fades in, nil when it fades out or is off.")
 
@@ -224,10 +237,15 @@ The items are those of all sections, in order."
           (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key)))))))
 
 (defun rary-panel--send ()
-  "Send the panel to the module and redraw.
+  "Send the panel and its body scroll to the module, and redraw.
 Return nil when an icon file cannot be read, else t."
   (prog1 (rary-core-set-panel rary--board (rary-panel--vector))
-    (rary--schedule)))
+    (rary-panel--send-scroll)))
+
+(defun rary-panel--send-scroll ()
+  "Send the body scroll and the scroll bar opacity to the module, and redraw."
+  (rary-core-set-panel-scroll rary--board rary-panel--top rary-panel--bar)
+  (rary--schedule))
 
 (defun rary-panel--scroll-to (item i)
   "Scroll the choice ITEM so that its row I shows."
@@ -298,6 +316,7 @@ turn off `rary-panel--mode'."
                  (rary-core-set-panel board nil)
                  (rary-core-set-panel-hover board nil)
                  (rary-core-set-panel-fade board 1.0 0.0)
+                 (rary-core-set-panel-scroll board 0.0 0.0)
                  (setq rary-panel--alpha 0.0 rary-panel--hover nil)
                  (rary-panel--mode -1)))
              (rary--schedule))
@@ -305,10 +324,105 @@ turn off `rary-panel--mode'."
 
 (defun rary-panel--close ()
   "Forget the panel and fade it out.
-The keys and the mouse stay with the panel until the end of the fade."
+The keys and the mouse stay with the panel until the end of the fade.
+The body keeps its scroll during the fade."
   (setq rary-panel--spec nil rary-panel--callback nil rary-panel--items nil
         rary-panel--values nil rary-panel--scroll nil rary-panel--focus nil)
+  (rary-panel--reset-scroll)
   (rary-panel--motion nil))
+
+;;; Body scroll
+
+(defun rary-panel--reset-scroll ()
+  "Stop the body glide and the scroll bar, and forget the body scroll.
+Do not send it to the module."
+  (rary--stop 'rary-panel-scroll)
+  (rary--stop 'rary-panel-bar)
+  (when rary-panel--bar-timer
+    (cancel-timer rary-panel--bar-timer))
+  (setq rary-panel--top 0.0 rary-panel--goal 0.0 rary-panel--bar 0.0 rary-panel--bar-timer nil))
+
+(defun rary-panel--body ()
+  "Return the panel body as (VIEW MAX Y0 Y1), or nil before the first frame.
+VIEW is its height in view, MAX its largest scroll, Y0 and Y1 the span
+of the focused item from the content top (nil without a focus), all in
+logical pixels."
+  (when-let* ((b (rary-core-panel-body rary--board)))
+    (list (aref b 0) (max 0.0 (- (aref b 1) (aref b 0))) (aref b 2) (aref b 3))))
+
+(defun rary-panel--base (max)
+  "Return the scroll that a new body scroll starts from, at most MAX.
+It is the end of the running glide, else the current scroll."
+  (min max (if (assq 'rary-panel-scroll rary--anims) rary-panel--goal rary-panel--top)))
+
+(defun rary-panel--show-bar ()
+  "Show the scroll bar of the body, and fade it out after a pause."
+  (rary--stop 'rary-panel-bar)
+  (setq rary-panel--bar 1.0)
+  (when rary-panel--bar-timer
+    (cancel-timer rary-panel--bar-timer))
+  (setq rary-panel--bar-timer
+        (run-with-timer rary-panel--bar-wait nil #'rary-panel--hide-bar (current-buffer))))
+
+(defun rary-panel--hide-bar (buffer)
+  "Fade out the scroll bar of the panel body in BUFFER."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq rary-panel--bar-timer nil)
+      (when rary--board
+        (let ((start (float-time)))
+          (rary--animate
+           'rary-panel-bar
+           (lambda (now)
+             (when now
+               (let ((u (if (= now 1.0e+INF) 1.0 (min 1.0 (/ (- now start) rary-panel--bar-time)))))
+                 (with-current-buffer buffer
+                   (setq rary-panel--bar (- 1.0 (rary--ease u)))
+                   (rary-panel--send-scroll))
+                 (< u 1.0))))))))))
+
+(defun rary-panel--scroll-body (top max &optional time)
+  "Scroll the panel body to TOP logical pixels, clamped to 0..MAX.
+With TIME, glide there in TIME seconds with an ease-out; else jump.
+Show the scroll bar.  Do nothing when TOP is the scroll already."
+  (let ((to (min max (max 0.0 top))))
+    (unless (= to (rary-panel--base max))
+      (rary-panel--show-bar)
+      (setq rary-panel--goal to)
+      (if (not time)
+          (progn (rary--stop 'rary-panel-scroll)
+                 (setq rary-panel--top to)
+                 (rary-panel--send-scroll))
+        (let ((buffer (current-buffer))
+              (from rary-panel--top)
+              (start (float-time)))
+          (rary--animate
+           'rary-panel-scroll
+           (lambda (now)
+             (when now
+               (let ((u (if (= now 1.0e+INF) 1.0 (min 1.0 (/ (- now start) time)))))
+                 (with-current-buffer buffer
+                   (setq rary-panel--top (+ from (* (- to from) (rary--ease-out u))))
+                   (rary-panel--send-scroll))
+                 (< u 1.0))))))))))
+
+(defun rary-panel--reveal (&optional now)
+  "Scroll the panel body so that the focused item shows in full.
+Glide in `rary-panel--reveal-time', or jump with NOW.  An item taller
+than the body shows its top."
+  (pcase (and rary-panel--spec (rary-panel--body))
+    (`(,view ,max ,y0 ,y1)
+     (when (and y0 (> max 0))
+       (let* ((pad rary-panel--reveal-pad)
+              (base (rary-panel--base max))
+              (top (cond ((< (- y0 pad) base) (- y0 pad))
+                         ((> (+ y1 pad) (+ base view)) (min (- y0 pad) (- (+ y1 pad) view)))
+                         (t base))))
+         ;; Near an end of the content, go to that end: no fade on padding.
+         (setq top (cond ((< top (* 2 pad)) 0.0)
+                         ((> top (- max (* 2 pad))) max)
+                         (t top)))
+         (rary-panel--scroll-body top max (and (not now) rary-panel--reveal-time)))))))
 
 ;;; Public API
 
@@ -355,6 +469,11 @@ selects that row of the focused choice list.  A double click on a row
 presses the primary button.  The keys of Emacs that the board does not
 bind still work.
 
+A panel is never taller than the canvas less a margin.  When its
+sections do not fit, the header and the buttons stay in place and the
+sections scroll: with the wheel or the touchpad, and to the focused
+item when the focus moves.
+
 A bad SPEC signals an error and changes nothing.  A new panel replaces
 the panel that shows, with no call of its callback.  Return nil when
 an icon file cannot be read, else t."
@@ -379,14 +498,21 @@ an icon file cannot be read, else t."
       (setq rary--toolbar-hover nil)
       (rary-core-set-toolbar-hover rary--board nil))
     (rary-panel--mode 1)
+    (rary-panel--reset-scroll)
     (prog1 (rary-panel--send)
+      ;; A body that scrolls shows its bar for a moment.
+      (when (> (or (nth 1 (rary-panel--body)) 0) 0)
+        (rary-panel--show-bar)
+        (rary-panel--send-scroll))
+      (rary-panel--reveal t)
       (rary-panel--motion t))))
 
 (defun rary-panel-update (spec)
   "Change the panel that shows to SPEC, in place, with no motion.
 SPEC is as in `rary-show-panel'.  An item with a :value key takes that
 value; an item without it keeps its value when it is still good.  The
-focus stays on its item when that item still exists.  A bad SPEC
+focus stays on its item when that item still exists, and the sections
+keep their scroll.  A bad SPEC
 signals an error and changes nothing.  Signal an error when no panel
 shows.  Return nil when an icon file cannot be read, else t."
   (rary--check)
@@ -512,23 +638,41 @@ A click out of the panel cancels it."
     (while (let ((ev (read-event)))
              (and ev (or (mouse-movement-p ev)
                          (memq 'down (event-modifiers ev))))))
-    (rary-panel--act spot (memq 'double (event-modifiers event)))))
+    (rary-panel--act spot (memq 'double (event-modifiers event)))
+    ;; An item at the edge of the body scrolls into view.
+    (when (member (car spot) '("row" "chip" "toggle"))
+      (rary-panel--reveal))))
+
+(defun rary-panel--scroll-list (item up)
+  "Scroll the choice ITEM by one row, back with UP.
+Return nil when it cannot scroll that way."
+  (let* ((key (plist-get item :key))
+         (n (length (plist-get item :rows)))
+         (first (alist-get key rary-panel--scroll 0))
+         (new (max 0 (min (- n rary-panel--max-rows) (+ first (if up -1 1))))))
+    (unless (= new first)
+      (setf (alist-get key rary-panel--scroll) new)
+      (rary-panel--send))))
 
 (defun rary-panel-wheel (event)
-  "Scroll the choice list under the wheel EVENT by one row."
+  "Scroll the panel under the wheel EVENT.
+On a choice list that can still scroll that way, scroll the list by
+one row.  Else scroll the body of the panel: by the pixel delta of a
+touchpad at once, by `rary-panel--wheel-step' with a short glide for a
+wheel notch.  Fast notches add up."
   (interactive "e")
   (let* ((xy (rary--event-xy event))
          (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy))))
-         (item (and (equal (car spot) "row") (nth (nth 1 spot) rary-panel--items))))
-    (when item
-      (let* ((key (plist-get item :key))
-             (n (length (plist-get item :rows)))
-             (up (memq (event-basic-type event) '(wheel-up mouse-4)))
-             (first (alist-get key rary-panel--scroll 0))
-             (new (max 0 (min (- n rary-panel--max-rows) (+ first (if up -1 1))))))
-        (unless (= new first)
-          (setf (alist-get key rary-panel--scroll) new)
-          (rary-panel--send))))))
+         (item (and (equal (car spot) "row") (nth (nth 1 spot) rary-panel--items)))
+         (up (memq (event-basic-type event) '(wheel-up mouse-4))))
+    (unless (and item (rary-panel--scroll-list item up))
+      (pcase (and spot (not (equal (car spot) "outside")) (rary-panel--body))
+        (`(,_ ,max . ,_)
+         (let* ((delta (nth 4 event))
+                (touchpad (and (consp delta) (rary--touchpad-p)))
+                (d (if touchpad (abs (cdr delta)) rary-panel--wheel-step)))
+           (rary-panel--scroll-body (+ (rary-panel--base max) (if up (- d) d)) max
+                                    (and (not touchpad) rary-panel--glide-time))))))))
 
 ;;; Keys
 
@@ -544,7 +688,8 @@ A click out of the panel cancels it."
     (when keys
       (let ((pos (or (cl-position rary-panel--focus keys) -1)))
         (setq rary-panel--focus (nth (mod (+ pos (if back -1 1)) k) keys))
-        (rary-panel--send)))))
+        (rary-panel--send)
+        (rary-panel--reveal)))))
 
 (defun rary-panel-previous-item ()
   "Move the focus to the previous item that takes the focus."
@@ -569,7 +714,8 @@ On another item, move the focus to the next or previous item."
   (interactive)
   (let ((item (rary-panel--focused)))
     (if (eq (plist-get item :type) 'choice)
-        (rary-panel--step item (if up -1 1))
+        (progn (rary-panel--step item (if up -1 1))
+               (rary-panel--reveal))
       (rary-panel-next-item up))))
 
 (defun rary-panel-up ()
@@ -583,7 +729,8 @@ With LEFT, select the previous option."
   (interactive)
   (let ((item (rary-panel--focused)))
     (when (eq (plist-get item :type) 'chips)
-      (rary-panel--step item (if left -1 1)))))
+      (rary-panel--step item (if left -1 1))
+      (rary-panel--reveal))))
 
 (defun rary-panel-left ()
   "Select the previous option of the focused segmented control."
@@ -595,7 +742,8 @@ With LEFT, select the previous option."
   (interactive)
   (let ((item (rary-panel--focused)))
     (when (eq (plist-get item :type) 'toggle)
-      (rary-panel--set rary-panel--focus (not (alist-get rary-panel--focus rary-panel--values))))))
+      (rary-panel--set rary-panel--focus (not (alist-get rary-panel--focus rary-panel--values)))
+      (rary-panel--reveal))))
 
 (defun rary-panel-digit ()
   "Select the row of the focused choice list that the digit key names."
@@ -604,7 +752,8 @@ With LEFT, select the previous option."
          (row (and (eq (plist-get item :type) 'choice)
                    (nth (- last-command-event ?1) (plist-get item :rows)))))
     (when (and row (not (plist-get row :disabled)))
-      (rary-panel--set rary-panel--focus (plist-get row :value)))))
+      (rary-panel--set rary-panel--focus (plist-get row :value))
+      (rary-panel--reveal))))
 
 (defun rary-panel-accept ()
   "Press the primary button of the panel."

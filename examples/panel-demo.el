@@ -61,6 +61,15 @@
         :items ((:type chips :key when :value now
                  :options ((:value now :label "Now") (:value hour :label "In 1 hour")
                            (:value tomorrow :label "Tomorrow 9:00") (:value pick :label "Pick a time...")))))
+       (:label "Options"
+        :items ((:type toggle :key notify :label "Notify me at the end"
+                 :detail "A desktop notification when the agent stops." :value t)
+                (:type toggle :key tests :label "Run the tests after"
+                 :detail "The agent runs make test before it stops.")
+                (:type toggle :key thread :label "Open the thread"
+                 :detail "Show the conversation in a side window.")
+                (:type toggle :key keep :label "Keep the card in the queue"
+                 :detail "The card stays in the queue after the send.")))
        (:label "Prompt"
         :items ((:type text :face code :text ,(rary-panel-demo--preview context)))))
      :buttons '((:key cancel-button :label "Cancel" :hint "Esc")
