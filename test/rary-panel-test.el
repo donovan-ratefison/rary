@@ -539,7 +539,7 @@ The keys of PLIST go in the name field."
     (rary-panel-test--log
       (should (rary-show-panel (rary-panel-test--field-spec) #'cb))
       (should (equal (rary-panel-values) '((name . "ab") (clear) (model . ""))))
-      (dolist (bad '((:value 3) (:label x) (:placeholder 1) (:detail 2) (:history "h")
+      (dolist (bad '((:value 3) (:label x) (:placeholder 1) (:detail 2) (:error 3) (:history "h")
                      (:completions ("a" 1)) (:completions "a") (:submit 1) (:color 1)
                      (:value "a" . "b")))
         (should-error (rary-show-panel (apply #'rary-panel-test--field-spec bad) #'cb))
@@ -548,14 +548,17 @@ The keys of PLIST go in the name field."
       (should-error (rary-show-panel '(:title "A" :sections ((:items ((:type field :key a :value "a")
                                                                     (:type field :key a :value "b")))))
                                      #'cb))
-      ;; The module vector of a field: no caret out of an edit.
+      ;; The module vector of a field: no caret out of an edit, the error last.
       (let ((sent nil)
             (real (symbol-function 'rary-core-set-panel)))
         (cl-letf (((symbol-function 'rary-core-set-panel)
                    (lambda (b v) (push v sent) (funcall real b v))))
-          (rary-show-panel (rary-panel-test--field-spec :detail "Shown below") #'cb))
+          (rary-show-panel (rary-panel-test--field-spec :detail "Shown below") #'cb)
+          (rary-panel-update (rary-panel-test--field-spec :detail "Shown below" :error "Bad name")))
+        (should (equal (aref (aref (aref (aref (cadr sent) 5) 0) 1) 0)
+                       ["field" "Name" "ab" "A name" "Shown below" nil ""]))
         (should (equal (aref (aref (aref (aref (car sent) 5) 0) 1) 0)
-                       ["field" "Name" "ab" "A name" "Shown below" nil])))
+                       ["field" "Name" "ab" "A name" "Shown below" nil "Bad name"])))
       ;; An update keeps a field value without :value, and takes a new :value.
       (rary-panel-update '(:title "A" :sections ((:items ((:type field :key name))))))
       (should (equal (rary-panel-values) '((name . "ab"))))
@@ -609,6 +612,27 @@ The keys of PLIST go in the name field."
       (rary-panel-test--keys "s o TAB RET" (rary-panel-test--key "RET"))
       (should (equal (car calls) '(send ((name . "abcdx12") (clear) (model . "sonnet")))))
       (should-not (rary-panel)))))
+
+(ert-deftest rary-panel-test-field-public-edit ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      ;; No panel, or no field KEY: an error.
+      (should-error (rary-panel-edit 'name))
+      (rary-show-panel (rary-panel-test--field-spec) #'cb)
+      (should-error (rary-panel-edit 'clear))
+      (should-error (rary-panel-edit 'nothing))
+      (should (eq rary-panel--focus 'name))
+      ;; The edit of the model field: the focus moves to it, the panel shows the
+      ;; text and the caret during the edit, and RET commits (:submit sends).
+      (let ((seen nil))
+        (rary-panel-test--keys "o p u s RET"
+          (cl-letf (((symbol-function 'rary-panel--reveal)
+                     (let ((real (symbol-function 'rary-panel--reveal)))
+                       (lambda (&rest args) (push rary-panel--focus seen) (apply real args)))))
+            (rary-panel-edit 'model)))
+        (should (equal seen '(model))))
+      (should (equal (car calls) '(send ((name . "ab") (clear) (model . "opus")))))
+      (should-not rary-panel--edit))))
 
 (ert-deftest rary-panel-test-field-update-and-close ()
   (rary-panel-test--with-board

@@ -121,9 +121,10 @@ WHAT names the plist in the message."
        (rary-panel--need (string-or-null-p (plist-get item :detail)) "toggle :detail" item)
        (rary-panel--need (memq (plist-get item :value) '(nil t)) "toggle :value (t or nil)" item))
       ('field
-       (rary-panel--plist item '(:type :key :label :value :placeholder :detail :history :completions :submit)
+       (rary-panel--plist item '(:type :key :label :value :placeholder :detail :error :history
+                                 :completions :submit)
                           "item")
-       (dolist (k '(:value :label :placeholder :detail))
+       (dolist (k '(:value :label :placeholder :detail :error))
          (rary-panel--need (string-or-null-p (plist-get item k)) (format "field %s" k) item))
        (rary-panel--need (symbolp (plist-get item :history)) "field :history (a symbol)" item)
        (rary-panel--need (and (proper-list-p (plist-get item :completions))
@@ -257,7 +258,8 @@ The items are those of all sections, in order."
                                   (alist-get key rary-panel--values)
                                   (funcall s (plist-get item :placeholder))
                                   (funcall s (plist-get item :detail))
-                                  (and (eq key (nth 1 rary-panel--edit)) rary-panel--caret))))
+                                  (and (eq key (nth 1 rary-panel--edit)) rary-panel--caret)
+                                  (funcall s (plist-get item :error)))))
                 ('text (vector "text" (plist-get item :text)
                                (symbol-name (or (plist-get item :face) 'normal))))
                 ('keys (vector "keys" (vconcat (mapcar (lambda (r) (vector (car r) (cdr r)))
@@ -483,14 +485,16 @@ SPEC is a plist:
     An option is a plist (:value V :label S :disabled BOOL).
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
   (:type field :key K :label S :value STRING :placeholder S :detail S
-    :history SYMBOL :completions LIST :submit BOOL): a one-line text
-    box.  :label shows above it, :detail dim below it, :placeholder
-    dim in it while the text is empty.  :value nil is \"\".  The
-    minibuffer edits the text (see below) with :label as prompt and
-    :history as history variable; with :completions, a list of
-    strings, it is `completing-read' with no required match.  With
-    :submit t, the \`RET' that ends an edit also presses the primary
-    button.
+    :error S :history SYMBOL :completions LIST :submit BOOL): a
+    one-line text box.  :label shows above it, :detail dim below it,
+    :placeholder dim in it while the text is empty.  :error, a string
+    or nil, tells that the value is refused: it shows in place of
+    :detail in a danger color, and the box border has that color.
+    :value nil is \"\".  The minibuffer edits the text (see below)
+    with :label as prompt and :history as history variable; with
+    :completions, a list of strings, it is `completing-read' with no
+    required match.  With :submit t, the \`RET' that ends an edit also
+    presses the primary button.
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
@@ -629,6 +633,21 @@ Do nothing when no panel shows."
   (rary--check)
   (and rary-panel--spec (rary-panel--values)))
 
+(defun rary-panel-edit (key)
+  "Give the focus to the field KEY of the panel that shows, and edit it.
+The panel body scrolls so that the field shows, then the minibuffer
+edits the field as after a click on it.  Return when the edit ends.
+Signal an error when no panel shows or the panel has no field KEY."
+  (rary--check)
+  (unless rary-panel--spec
+    (error "No panel shows"))
+  (unless (eq (plist-get (rary-panel--item key) :type) 'field)
+    (error "The panel has no field %S" key))
+  (setq rary-panel--focus key)
+  (rary-panel--send)
+  (rary-panel--reveal)
+  (rary-panel--edit-field key))
+
 ;;; Pointer
 
 (defun rary-panel--spot (px py)
@@ -693,10 +712,7 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
        (setq rary-panel--focus key)
        (rary-panel--set key (not (alist-get key rary-panel--values)))))
     (`("field" ,n ,_)
-     (setq rary-panel--focus (plist-get (nth n rary-panel--items) :key))
-     (rary-panel--send)
-     (rary-panel--reveal)
-     (rary-panel--edit-field rary-panel--focus))
+     (rary-panel-edit (plist-get (nth n rary-panel--items) :key)))
     (`("button" ,n ,_)
      (rary-panel--press (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))))
 

@@ -698,7 +698,7 @@ The items:
 | `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark and no fill for the selected row, only the hover fill and the focus ring. |
 | `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :disabled BOOL)`. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
-| `(:type field :key K :label S :value STRING :placeholder S :detail S :history SYMBOL :completions LIST :submit BOOL)` | A one-line text box. See [Text fields](#text-fields). |
+| `(:type field :key K :label S :value STRING :placeholder S :detail S :error S :history SYMBOL :completions LIST :submit BOOL)` | A one-line text box. See [Text fields](#text-fields). |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
 | `(:type keys :rows ((KEY . DESCRIPTION) ...))` | Key hints: the key in a key cap, the description at its right. |
 
@@ -796,6 +796,7 @@ caret at each command.
 | `:label` | A string above the box, and the prompt of the minibuffer. |
 | `:placeholder` | A dim text in the box while the value is empty. |
 | `:detail` | A dim text below the box. |
+| `:error` | A string or nil. A refused value: the text shows in place of `:detail` in a danger color, and the box border has that color. |
 | `:history` | The history variable of the minibuffer. |
 | `:completions` | A list of strings: the edit is a `completing-read` with no required match, so `TAB` completes. |
 | `:submit` | `t`: the `RET` that ends an edit also presses the primary button. |
@@ -809,6 +810,7 @@ caret at each command.
 | `TAB`, `S-TAB` in the minibuffer | End the edit and move the focus (not with `:completions`). |
 | `C-g`, `<escape>` in the minibuffer | Cancel the edit: the value before it comes back. |
 | A click on the panel or the board | End the edit, then act. |
+| `(rary-panel-edit KEY)` | Give the focus to the field KEY, scroll it into view and start its edit. Return when the edit ends. An error when no panel shows or the panel has no field KEY. |
 
 During an edit, the callback gets `change` at each change of the text,
 so that a client can filter a list as the user types and call
@@ -2014,7 +2016,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |
 | Hooks of the board | `rary-members-functions`, `rary-drag-functions`, `rary-paste-functions`, `rary-delete-selection-functions`, `rary-file-before-write-functions` |
 | Popover | `(rary-show-popover ID TITLE SUBTITLE ACCENT BUTTONS)`, `(rary-hide-popover)`, `(rary-popover)`, `rary-popover-functions` |
-| Panels | `(rary-show-panel SPEC CALLBACK)`, `(rary-panel-update SPEC)`, `(rary-hide-panel)`, `(rary-panel)`, `(rary-panel-values)`, `rary-panel-map` |
+| Panels | `(rary-show-panel SPEC CALLBACK)`, `(rary-panel-update SPEC)`, `(rary-hide-panel)`, `(rary-panel)`, `(rary-panel-values)`, `(rary-panel-edit KEY)`, `rary-panel-map` |
 | Board title and empty hint | `(rary-set-board-title TITLE &optional SUBTITLE ICON)`, `rary-board-title-functions`, `(rary-set-empty-hint TITLE TEXT KEYS)` |
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |

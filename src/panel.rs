@@ -43,7 +43,9 @@ pub enum Item {
     Keys { rows: Vec<(String, String)> },
     /// A one-line text box with a LABEL above and a DETAIL below (empty: none). PLACEHOLDER
     /// shows dim while VALUE is empty. CARET: the char index of the caret during an edit.
-    Field { label: String, value: String, placeholder: String, detail: String, caret: Option<usize> },
+    /// ERROR (empty: none) shows in place of DETAIL in the danger color, which is also the
+    /// color of the box border.
+    Field { label: String, value: String, placeholder: String, detail: String, caret: Option<usize>, error: String },
 }
 
 pub struct Section {
@@ -285,6 +287,8 @@ const TOAST_BOTTOM: f64 = 24.0;
 const TOAST_RADIUS: f64 = 10.0;
 const ACTION_PAD: f64 = 8.0;
 const ACTION_H: f64 = 28.0;
+/// The red of a refused field value, before the contrast fix of `danger`.
+const DANGER: u32 = 0xdc2626;
 /// Empty hint: title size in points, text width, gaps.
 const HINT_TITLE_PT: f64 = 20.0;
 const HINT_TEXT_W: f64 = 420.0;
@@ -531,7 +535,7 @@ impl Scene {
                                 hits.push(((Part::Row, n, i), [PAD, y, cw, rh + ROW_GAP]));
                             }
                             if focus && (*selected == Some(i) || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
-                                ring = Some((b, ROW_RADIUS, 0.0));
+                                ring = Some((b, ROW_RADIUS, 0.0, t.selection));
                                 focus_span = Some((if i == first { item_y } else { y }, y + rh));
                             }
                             y += rh + ROW_GAP;
@@ -579,7 +583,7 @@ impl Scene {
                                     hits.push(((Part::Chip, n, k), b));
                                 }
                                 if focus && (sel || selected.is_none() && k == 0) {
-                                    ring = Some((b, 6.0, 0.0));
+                                    ring = Some((b, 6.0, 0.0, t.selection));
                                 }
                                 x += sw + SEG_GAP;
                             }
@@ -611,7 +615,7 @@ impl Scene {
                         ops.push(Op::Disc(kx, sb[1] + SWITCH_H / 2.0, SWITCH_H / 2.0 - 2.0, 0xffffff));
                         hits.push(((Part::Toggle, n, 0), [PAD, y, cw, h]));
                         if focus {
-                            ring = Some((sb, SWITCH_H / 2.0, RING_GAP));
+                            ring = Some((sb, SWITCH_H / 2.0, RING_GAP, t.selection));
                         }
                         y += h;
                     }
@@ -637,7 +641,7 @@ impl Scene {
                             y = (y + lh).round();
                         }
                     }
-                    Item::Field { label, value, placeholder, detail, caret } => {
+                    Item::Field { label, value, placeholder, detail, caret, error } => {
                         if !label.is_empty() {
                             let (l, _, lh) = self.line(&f.normal, label, cw, false);
                             ops.push(Op::Text(PAD, y, l, t.title));
@@ -646,7 +650,14 @@ impl Scene {
                         let b = [PAD, y, cw, FIELD_H];
                         let hov = on(Part::Field, 0);
                         ops.push(Op::Fill(b, ROW_RADIUS, if dark { soft(0.04) } else { t.fill }, 1.0));
-                        ops.push(Op::Stroke(b, ROW_RADIUS, if hov { mix(t.border, t.text, 0.45) } else { t.border }, 1.0));
+                        let edge = if !error.is_empty() {
+                            danger(t)
+                        } else if hov {
+                            mix(t.border, t.text, 0.45)
+                        } else {
+                            t.border
+                        };
+                        ops.push(Op::Stroke(b, ROW_RADIUS, edge, 1.0));
                         let (ix, iw) = (PAD + FIELD_PAD, cw - 2.0 * FIELD_PAD);
                         let clip = [ix - 2.0, y + 1.0, iw + 4.0, FIELD_H - 2.0];
                         match caret {
@@ -676,12 +687,13 @@ impl Scene {
                         }
                         hits.push(((Part::Field, n, 0), b));
                         if focus {
-                            ring = Some((b, ROW_RADIUS, 0.0));
+                            ring = Some((b, ROW_RADIUS, 0.0, if error.is_empty() { t.selection } else { edge }));
                         }
                         y += FIELD_H;
-                        if !detail.is_empty() {
-                            let (d, _, dh) = self.line(&f.small, detail, cw, true);
-                            ops.push(Op::Text(PAD, y + 4.0, d, t.text));
+                        let (note, ink) = if error.is_empty() { (detail, t.text) } else { (error, edge) };
+                        if !note.is_empty() {
+                            let (d, _, dh) = self.line(&f.small, note, cw, true);
+                            ops.push(Op::Text(PAD, y + 4.0, d, ink));
                             y = (y + 4.0 + dh).round();
                         }
                     }
@@ -707,9 +719,9 @@ impl Scene {
             }
         }
         // The focus ring: on the edge of a row or a segment (inside it), GAP out of a switch.
-        if let Some((b, r, gap)) = ring {
+        if let Some((b, r, gap, c)) = ring {
             let o = if gap > 0.0 { gap + RING_W } else { 0.0 };
-            ops.push(Op::Stroke([b[0] - o, b[1] - o, b[2] + 2.0 * o, b[3] + 2.0 * o], r + o, t.selection, RING_W));
+            ops.push(Op::Stroke([b[0] - o, b[1] - o, b[2] + 2.0 * o, b[3] + 2.0 * o], r + o, c, RING_W));
         }
         y += BOTTOM_GAP;
         let (body_ops, body_hits) = (ops0..ops.len(), hits0..hits.len());
@@ -1312,6 +1324,18 @@ fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<
     Ok(())
 }
 
+/// The danger color of the theme T: a red mixed toward the title color until it has a
+/// contrast of 4.5 with the panel fill (darker on a light fill, lighter on a dark fill).
+fn danger(t: &Theme) -> u32 {
+    let mut c = DANGER;
+    let mut k = 0.0;
+    while contrast(c, t.fill) < 4.5 && k < 1.0 {
+        k += 0.1;
+        c = mix(DANGER, t.title, k);
+    }
+    c
+}
+
 /// The text color on a fill C: white when it has a contrast of 3 or more, else near black.
 fn on_color(c: u32) -> u32 {
     if contrast(0xffffff, c) >= 3.0 { 0xffffff } else { 0x111827 }
@@ -1811,7 +1835,7 @@ mod tests {
         p.footer.clear();
         p.sections = vec![Section {
             label: String::new(),
-            items: vec![Item::Field { label: "Model".into(), value: value.into(), placeholder: placeholder.into(), detail: "Any model name".into(), caret }],
+            items: vec![Item::Field { label: "Model".into(), value: value.into(), placeholder: placeholder.into(), detail: "Any model name".into(), caret, error: String::new() }],
         }];
         p
     }
@@ -1879,6 +1903,42 @@ mod tests {
         let plain = render(&mut s, 900, 600);
         let edge = (cy as usize) * 900 + b[0] as usize;
         assert!((hov[edge] & 0xff) < (plain[edge] & 0xff), "{:x} {:x}", hov[edge], plain[edge]);
+    }
+
+    #[test]
+    fn field_error_has_the_danger_color() {
+        let dark = Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() };
+        for theme in [Theme::default(), dark] {
+            let mut s = Scene::default();
+            s.set_theme(theme.clone());
+            let red = danger(&theme);
+            assert!(contrast(red, theme.fill) >= 4.5, "{red:x}");
+            assert!((red >> 16) & 0xff > (red & 0xff) + 60, "not red: {red:x}");
+            let with = |error: &str, focus: bool| {
+                let mut p = field_panel("x", "", None);
+                if let Item::Field { error: e, .. } = &mut p.sections[0].items[0] {
+                    *e = error.into();
+                }
+                if !focus {
+                    p.focus = None;
+                }
+                p
+            };
+            for focus in [false, true] {
+                s.chrome.set_panel(Some(with("", focus)));
+                let plain = render(&mut s, 900, 600);
+                let b = s.chrome.panel_map.as_ref().unwrap().1.iter().find(|h| h.0 == (Part::Field, 0, 0)).unwrap().1;
+                s.chrome.set_panel(Some(with("Use #rrggbb", focus)));
+                let bad = render(&mut s, 900, 600);
+                // The left edge of the box has the danger color, also with the focus ring.
+                let edge = ((b[1] + b[3]) / 2.0) as usize * 900 + b[0] as usize;
+                assert!(!near(plain[edge], red, 40) && near(bad[edge], red, 40), "{:x} {:x}", plain[edge], bad[edge]);
+                // Below the box: the error in place of the detail, in the danger color.
+                let below = [b[0], b[3] + 2.0, b[2], b[3] + 22.0];
+                assert!(area(&bad, below).iter().any(|&p| near(p, red, 30)), "no red text");
+                assert!(!area(&plain, below).iter().any(|&p| near(p, red, 30)));
+            }
+        }
     }
 
     fn toast(action: &str) -> Toast {
