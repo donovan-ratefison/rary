@@ -97,6 +97,7 @@
 (declare-function rary-core-set-pattern "rary-core" (board pattern))
 (declare-function rary-core-set-edge-color "rary-core" (board id color))
 (declare-function rary-fx-crossfade "rary-fx" ())
+(declare-function rary-panel--element "rary-panel" (part n i))
 
 (defun rary--require-module ()
   "Signal a `user-error' when Emacs or the module cannot draw a board."
@@ -395,6 +396,15 @@ KEY is the symbol of the button.  A button in the state `off' does
 not run them.  The click is a press and a release without a drag.  The
 functions run in the board buffer, in the undo step of the click.  See
 `rary-set-toolbar'.")
+
+(defvar rary-board-title-functions nil
+  "Functions called with the mouse EVENT after a click on the board title.
+The click is a press and a release without a drag.  EVENT is the
+press.  See `rary-set-board-title'.")
+
+(defvar rary--before-redraw-hook nil
+  "Normal hook run in the board buffer at the start of `rary-redraw'.
+`rary-set-empty-hint' uses it to see if the board has nodes.")
 
 (defvar rary-node-enter-functions nil
   "Functions called with the list of node IDs that a user action added.
@@ -2171,8 +2181,12 @@ The result is (node ID PART) with PART `body', `port' or `resize',
 nil outside the buttons, or (toolbar KEY) with KEY the symbol of an
 active button, or nil on the rest of the toolbar, or (actions ID KEY)
 on the action bar of node ID (see `rary-actions'), with KEY nil
-outside the buttons.  The toolbar is on top of all, then the action
-bar, then the popover.  A node of
+outside the buttons, or (title) on the board title.  While a panel
+shows (see `rary-show-panel'), the result is (panel nil) on the
+panel, (panel choice KEY VALUE) or (panel chips KEY VALUE) on a row or
+an option, (panel toggle KEY) on a switch, (panel button KEY) on a
+button, and nil out of the panel.  The panel is on top of all, then
+the toolbar, the board title, the action bar and the popover.  A node of
 kind `image' has no port and no resize handle.  A node of kind
 `caption' is never hit.  The tolerance for
 edges is 6 pixels."
@@ -2181,6 +2195,9 @@ edges is 6 pixels."
          (hit (rary-core-hit rary--board (car w) (cdr w)
                              (/ 6.0 rary--zoom))))
     (cond ((null hit) nil)
+          ((equal (aref hit 0) "panel")
+           (rary-panel--element (aref hit 1) (aref hit 2) (aref hit 3)))
+          ((equal (aref hit 0) "title") (list 'title))
           ((equal (aref hit 0) "edge") (list 'edge (aref hit 1)))
           ((equal (aref hit 0) "toolbar")
            (list 'toolbar (and (> (length (aref hit 1)) 0) (intern (aref hit 1)))))
@@ -2202,6 +2219,7 @@ Return the module draw time in milliseconds, or nil when no graphic
 window shows the board.  When no window shows the board, the board
 stays dirty: `rary--shown' draws it when a window shows it again."
   (rary--check)
+  (run-hooks 'rary--before-redraw-hook)
   (let ((view (list rary--view-x rary--view-y rary--zoom)))
     (unless (equal view rary--hooked-view)
       (setq rary--hooked-view view)
@@ -3187,6 +3205,7 @@ shows a hand too."
           ((rary--minimap-map px py) 'hand)
           ((eq (nth 2 hit) 'resize) 'hdrag)
           ((equal hit (list 'popover (cadr hit) nil)) 'arrow)
+          ((equal hit '(panel nil)) 'arrow)
           (hit 'hand)
           (t 'arrow))))
 
@@ -3432,6 +3451,7 @@ except with Alt (Meta) at the press."
            (single (and id (equal rary--selected-nodes (list id))))
            (map (rary--minimap-map (car start) (cdr start)))
            (mode (cond ((eq (car hit) 'toolbar) 'toolbar)
+                       ((eq (car hit) 'title) 'title)
                        (map 'minimap)
                        ((eq (car hit) 'popover) 'popover)
                        ((eq (car hit) 'actions) 'actions)
@@ -3597,6 +3617,8 @@ except with Alt (Meta) at the press."
                       (if (eq (cadr hit) rary--appearance-key)
                           (rary-toggle-appearance)
                         (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
+          ('title (unless (or moved double)
+                    (run-hook-with-args 'rary-board-title-functions event)))
           ('actions (when (and (nth 2 hit) (not (or moved double)))
                       (run-hook-with-args 'rary-action-bar-functions (cadr hit) (nth 2 hit))))
           ('pan (cond ((and moved rary-animate (mouse-event-p ev))
@@ -4395,7 +4417,9 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   ;; The action bar, images and groups.
   (require 'rary-actions)
   (require 'rary-image)
-  (require 'rary-group))
+  (require 'rary-group)
+  ;; Panels, the board title and the empty hint.
+  (require 'rary-panel))
 
 ;;; Demo and bench
 

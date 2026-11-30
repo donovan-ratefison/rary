@@ -1,0 +1,390 @@
+;;; rary-panel-test.el --- Tests for rary-panel  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run with `make test'.  The board is not shown, so the motions jump
+;; to their end.  The tests draw the board in a canvas of 900 x 700
+;; pixels and find the parts of the panel with the hit test.
+
+;;; Code:
+
+(require 'ert)
+(require 'rary)
+(require 'rary-panel)
+
+(declare-function rary-test--drag "rary-test" (events))
+
+(declare-function rary-core-render "rary-core" (board canvas width height view-x view-y zoom))
+
+(defmacro rary-panel-test--with-board (&rest body)
+  "Run BODY in a new board buffer with a callback log in `calls'."
+  (declare (indent 0))
+  `(let ((buf (rary-board-create "*rary-panel-test*"))
+         (rary-animate nil))
+     (unwind-protect
+         (with-current-buffer buf ,@body)
+       (kill-buffer buf))))
+
+(defun rary-panel-test--spec (&rest plist)
+  "Return the send dialog spec, with the keys of PLIST in place of its keys."
+  (let ((spec (list :title "Send \"Refactor the parser\""
+                    :subtitle "Pick the agent"
+                    :sections
+                    (list (list :label "Agent"
+                                :items (list (list :type 'choice :key 'agent :value 'claude
+                                                   :rows (list (list :value 'claude :title "claude"
+                                                                     :detail "Continues conversation c3039ab9"
+                                                                     :badge "idle")
+                                                               (list :value 'pi :title "pi"
+                                                                     :detail "New conversation")
+                                                               (list :value 'off :title "Off" :disabled t)
+                                                               (list :value 'custom :title "Custom...")))))
+                          (list :label "Model"
+                                :items (list (list :type 'chips :key 'model :value 'default
+                                                   :options (list (list :value 'default :label "Default")
+                                                                  (list :value 'opus :label "opus")
+                                                                  (list :value 'sonnet :label "sonnet")
+                                                                  (list :value 'custom :label "Custom...")))))
+                          (list :items (list (list :type 'toggle :key 'clear :label "Clear context first")
+                                             (list :type 'text :face 'code :text "Refactor the parser."))))
+                    :buttons (list (list :key 'cancel-button :label "Cancel")
+                                   (list :key 'send :label "Send" :hint "RET" :primary t)
+                                   (list :key 'later :label "Later" :hint "l"))
+                    :footer "Esc to cancel")))
+    (while plist
+      (setq spec (plist-put spec (pop plist) (pop plist))))
+    spec))
+
+(defun rary-panel-test--draw ()
+  "Draw the board in a canvas of 900 x 700 pixels."
+  (rary-core-render rary--board
+                    (list 'image :type 'canvas :id 'rary-panel-test :data-width 900 :data-height 700)
+                    900 700 0 0 1))
+
+(defun rary-panel-test--find (part n i)
+  "Return the pixel (X . Y) of the panel part PART N I, or nil.
+PART is a string as `rary-panel--spot' gives it."
+  (rary-panel-test--draw)
+  (catch 'found
+    (cl-loop for y from 0 below 700 by 5
+             do (cl-loop for x from 0 below 900 by 5
+                         when (equal (rary-panel--spot x y) (list part n i))
+                         do (throw 'found (cons (+ x 2) (+ y 2)))))
+    nil))
+
+(defun rary-panel-test--posn (xy)
+  "Return a mouse position at the pixel XY of the selected window."
+  (list (selected-window) nil xy 0 nil 1 nil nil nil nil))
+
+(defun rary-panel-test--click (xy &optional double)
+  "Click at the pixel XY: a press and its release.  DOUBLE: a double click."
+  (let* ((p (rary-panel-test--posn xy))
+         (queue (list (list (if double 'double-mouse-1 'mouse-1) p))))
+    (cl-letf (((symbol-function 'read-event) (lambda (&rest _) (pop queue))))
+      (rary-panel-click (list (if double 'double-down-mouse-1 'down-mouse-1) p)))))
+
+(defun rary-panel-test--key (key)
+  "Run the command of KEY (a `kbd' string) in the board, as a key press."
+  (let* ((keys (kbd key))
+         (last-command-event (aref keys (1- (length keys)))))
+    (call-interactively (key-binding keys))))
+
+(defmacro rary-panel-test--log (&rest body)
+  "Run BODY with `calls', the list of the callback calls, the last first."
+  (declare (indent 0))
+  `(let ((calls nil))
+     (ignore calls)
+     (cl-flet ((cb (action values) (push (list action values) calls)))
+       ,@body)))
+
+(ert-deftest rary-panel-test-spec-check ()
+  (rary-panel-test--with-board
+    (rary-add-node :id "a")
+    (rary-panel-test--log
+      (should (eq (rary-show-panel (rary-panel-test--spec) #'cb) t))
+      (let ((spec (rary-panel)))
+        ;; A bad type, key or value is an error and changes nothing.
+        (dolist (bad (append
+                      (list (rary-panel-test--spec :title nil)
+                            (rary-panel-test--spec :title 'x)
+                            (rary-panel-test--spec :color 3)
+                            (rary-panel-test--spec :width 50)
+                            (rary-panel-test--spec :width "480")
+                            (rary-panel-test--spec :anchor "zz")
+                            (rary-panel-test--spec :anchor 4)
+                            (rary-panel-test--spec :focus 'nope)
+                            (rary-panel-test--spec :footer 3)
+                            (rary-panel-test--spec :buttons '((:key a :label "A" :primary t)
+                                                              (:key b :label "B" :primary t)))
+                            (rary-panel-test--spec :buttons '((:key cancel :label "A")))
+                            (rary-panel-test--spec :buttons '((:key a :label "A") (:key a :label "B")))
+                            (rary-panel-test--spec :buttons '((:key a)))
+                            '(:title "A" . "B"))
+                      (mapcar (lambda (items)
+                                (rary-panel-test--spec :sections (list (list :label "A" :items items))))
+                              '(((:type slider :key s))
+                                ((:type choice :key c :rows nil))
+                                ((:type choice :key c :value zz :rows ((:value a :title "A"))))
+                                ((:type choice :rows ((:value a :title "A"))))
+                                ((:type choice :key c :rows ((:value a :title 1))))
+                                ((:type chips :key c :options ((:value a))))
+                                ((:type toggle :key c :label "T" :value 1))
+                                ((:type toggle :key c :label "T") (:type toggle :key c :label "U"))
+                                ((:type text :text "x" :face bold))
+                                ((:type keys :rows (("a" . 1))))
+                                ((:type text :text "x" :size 3))))))
+          (should-error (rary-show-panel bad #'cb))
+          (should-error (rary-panel-update bad))
+          (should (eq (rary-panel) spec)))
+        (should-error (rary-show-panel spec 'not-a-function))
+        ;; An anchored panel needs a node of the board.
+        (should (rary-show-panel (rary-panel-test--spec :anchor "a") #'cb))
+        ;; An icon file that cannot be read gives nil, and the panel shows.
+        (should-not (rary-show-panel (rary-panel-test--spec :icon "/no/icon.svg") #'cb))
+        (should (rary-panel))
+        (rary-hide-panel)
+        (should-not (rary-panel))
+        (should-error (rary-panel-update spec))
+        ;; No callback call: a hide is not a cancel.
+        (should-not calls)))))
+
+(ert-deftest rary-panel-test-clicks ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (should (equal (rary-panel-values) '((agent . claude) (model . default) (clear))))
+      ;; A click on a row selects it and calls back with `change'.
+      (rary-panel-test--click (rary-panel-test--find "row" 0 1))
+      (should (equal (car calls) '(change ((agent . pi) (model . default) (clear)))))
+      ;; The hit of the panel parts.
+      (let ((xy (rary-panel-test--find "row" 0 3)))
+        (should (equal (rary-hit (car xy) (cdr xy)) '(panel choice agent custom))))
+      (should-not (rary-panel-test--find "row" 0 2))
+      ;; A click on a chip, on the toggle.
+      (rary-panel-test--click (rary-panel-test--find "chip" 1 2))
+      (should (equal (car calls) '(change ((agent . pi) (model . sonnet) (clear)))))
+      (rary-panel-test--click (rary-panel-test--find "toggle" 2 0))
+      (should (equal (car calls) '(change ((agent . pi) (model . sonnet) (clear . t)))))
+      ;; The custom value is a normal value.
+      (rary-panel-test--click (rary-panel-test--find "chip" 1 3))
+      (should (equal (car calls) '(change ((agent . pi) (model . custom) (clear . t)))))
+      ;; A click on the body or on the selected row changes nothing.
+      (let ((n (length calls)))
+        (rary-panel-test--click (rary-panel-test--find "row" 0 1))
+        (should (equal (rary-hit 230 300) '(panel nil)))
+        (rary-panel-test--click '(230 . 300))
+        (should (= (length calls) n)))
+      ;; A click on a button closes the panel, then calls back with its key.
+      (rary-panel-test--click (rary-panel-test--find "button" 1 0))
+      (should (equal (car calls) '(send ((agent . pi) (model . custom) (clear . t)))))
+      (should-not (rary-panel))
+      ;; A double click on a row presses the primary button.
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (let ((xy (rary-panel-test--find "row" 0 1)))
+        (rary-panel-test--click xy)
+        (rary-panel-test--click xy t))
+      (should (equal (car calls) '(send ((agent . pi) (model . default) (clear)))))
+      ;; A click on the scrim cancels.
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (rary-panel-test--draw)
+      (should-not (rary-hit 10 10))
+      (rary-panel-test--click '(10 . 10))
+      (should (equal (car calls) '(cancel ((agent . claude) (model . default) (clear)))))
+      (should-not (rary-panel))
+      ;; With no panel, the hit is the board again.
+      (rary-panel-test--draw)
+      (should-not (rary-panel--spot 10 10)))))
+
+(ert-deftest rary-panel-test-keys ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (should (eq rary-panel--focus 'agent))
+      ;; The keys of the board do not run; the other keys of Emacs do.
+      (should (eq (key-binding "n") #'ignore))
+      (should (eq (key-binding (kbd "C-/")) #'ignore))
+      (should (eq (key-binding (kbd "C-y")) #'ignore))
+      (should (eq (key-binding (kbd "<down-mouse-3>")) #'ignore))
+      (should (eq (key-binding (kbd "C-x b")) #'switch-to-buffer))
+      (should (eq (key-binding (kbd "M-x")) #'execute-extended-command))
+      ;; Down and up select in the choice list, past the disabled row.
+      (rary-panel-test--key "<down>")
+      (should (equal (car calls) '(change ((agent . pi) (model . default) (clear)))))
+      (rary-panel-test--key "<down>")
+      (should (equal (car calls) '(change ((agent . custom) (model . default) (clear)))))
+      (rary-panel-test--key "C-p")
+      (should (equal (caar (cdr (car calls))) '(agent . pi)))
+      (rary-panel-test--key "<up>")
+      (should (equal (caar (cdr (car calls))) '(agent . claude)))
+      ;; A digit selects that row of the focused list; a disabled row does not take it.
+      (rary-panel-test--key "2")
+      (should (equal (caar (cdr (car calls))) '(agent . pi)))
+      (let ((n (length calls)))
+        (rary-panel-test--key "3")
+        (should (= (length calls) n)))
+      ;; Tab moves the focus; left and right move between the chips.
+      (rary-panel-test--key "TAB")
+      (should (eq rary-panel--focus 'model))
+      (rary-panel-test--key "<right>")
+      (should (equal (car calls) '(change ((agent . pi) (model . opus) (clear)))))
+      (rary-panel-test--key "<left>")
+      (should (equal (car calls) '(change ((agent . pi) (model . default) (clear)))))
+      ;; Space turns the switch.
+      (rary-panel-test--key "TAB")
+      (should (eq rary-panel--focus 'clear))
+      (rary-panel-test--key "SPC")
+      (should (equal (car calls) '(change ((agent . pi) (model . default) (clear . t)))))
+      ;; Tab goes round, back tab goes back.
+      (rary-panel-test--key "TAB")
+      (should (eq rary-panel--focus 'agent))
+      (rary-panel-test--key "<backtab>")
+      (should (eq rary-panel--focus 'clear))
+      ;; RET presses the primary button from any item.
+      (rary-panel-test--key "RET")
+      (should (equal (car calls) '(send ((agent . pi) (model . default) (clear . t)))))
+      (should-not (rary-panel))
+      ;; The panel keys are off: the board keys are back.
+      (should (eq (key-binding "n") #'rary-new-node))
+      ;; Escape and C-g cancel; a one-letter hint presses its button.
+      (dolist (k '("<escape>" "C-g" "l"))
+        (rary-show-panel (rary-panel-test--spec :focus 'model) #'cb)
+        (should (eq rary-panel--focus 'model))
+        (rary-panel-test--key k)
+        (should (eq (caar calls) (if (equal k "l") 'later 'cancel)))
+        (should-not (rary-panel))))))
+
+(ert-deftest rary-panel-test-wheel-and-scroll ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (list :title "Many"
+                             :sections (list (list :items (list (list :type 'choice :key 'k :value 20
+                                                                      :rows (cl-loop for i below 30 collect
+                                                                                     (list :value i :title (format "Row %d" i))))))))
+                       #'cb)
+      ;; The selected row shows: the list scrolls to it.
+      (should (= (alist-get 'k rary-panel--scroll) 9))
+      (should (rary-panel-test--find "row" 0 20))
+      (should-not (rary-panel-test--find "row" 0 8))
+      ;; The wheel scrolls by one row.
+      (let ((xy (rary-panel-test--find "row" 0 12)))
+        (rary-panel-wheel (list 'wheel-up (rary-panel-test--posn xy)))
+        (should (= (alist-get 'k rary-panel--scroll) 8))
+        (rary-panel-wheel (list 'wheel-down (rary-panel-test--posn xy)))
+        (rary-panel-wheel (list 'wheel-down (rary-panel-test--posn xy)))
+        (should (= (alist-get 'k rary-panel--scroll) 10)))
+      ;; Down at the last row shown scrolls the list.
+      (dotimes (_ 2) (rary-panel-test--key "<down>"))
+      (should (equal (car calls) '(change ((k . 22)))))
+      (dotimes (_ 10) (rary-panel-test--key "<down>"))
+      (should (= (alist-get 'k rary-panel--scroll) 18))
+      (should (equal (car calls) '(change ((k . 29))))))))
+
+(ert-deftest rary-panel-test-update-keeps-focus ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (rary-panel-next-item)
+      (rary-panel-right)
+      (setq calls nil)
+      (should (eq rary-panel--focus 'model))
+      (should (equal (rary-panel-values) '((agent . claude) (model . opus) (clear))))
+      ;; A new preview: the focus and the values without a :value stay.
+      (let ((spec (rary-panel-test--spec)))
+        (setf (plist-get (nth 1 (plist-get (nth 2 (plist-get spec :sections)) :items)) :text) "New preview")
+        (cl-remf (nth 0 (plist-get (nth 1 (plist-get spec :sections)) :items)) :value)
+        (rary-panel-update spec))
+      (should (eq rary-panel--focus 'model))
+      (should (equal (rary-panel-values) '((agent . claude) (model . opus) (clear))))
+      ;; A :value wins.
+      (rary-panel-update (rary-panel-test--spec))
+      (should (equal (rary-panel-values) '((agent . claude) (model . default) (clear))))
+      (should (eq rary-panel--focus 'model))
+      ;; The focused item goes: the focus goes to the first item.
+      (rary-panel-update (rary-panel-test--spec :sections (list (nth 0 (plist-get (rary-panel-test--spec) :sections)))))
+      (should (eq rary-panel--focus 'agent))
+      ;; An update is not a change: no call.
+      (should-not calls))))
+
+(ert-deftest rary-panel-test-hover ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (rary-show-panel (rary-panel-test--spec) #'cb)
+      (let ((xy (rary-panel-test--find "row" 0 1))
+            (sent nil)
+            (real (symbol-function 'rary-core-set-panel-hover)))
+        (cl-letf (((symbol-function 'rary-core-set-panel-hover)
+                   (lambda (b v) (push v sent) (funcall real b v))))
+          (rary-panel--hover-fn nil (car xy) (cdr xy))
+          (rary-panel--hover-fn nil (car xy) (1+ (cdr xy)))
+          (rary-panel--hover-fn nil 230 300)
+          (rary-panel--hover-fn nil nil nil))
+        ;; One module call for each change only; the body has no hover look.
+        (should (equal (nreverse sent) '(["row" 0 1] nil)))
+        (should (eq (rary--pointer-at 230 300) 'arrow))
+        (should (eq (rary--pointer-at (car xy) (cdr xy)) 'hand))))))
+
+(ert-deftest rary-panel-test-board-title ()
+  (skip-unless (and (fboundp 'rary-core-render) (fboundp 'rary-test--drag)))
+  (rary-panel-test--with-board
+    ;; The drag of `rary-mouse-down' needs the board in the selected window.
+    (switch-to-buffer (current-buffer))
+    (progn
+      (should (eq (rary-set-board-title "Week board" "12 cards") t))
+      (should-not (rary-set-board-title "Week board" nil "/no/icon.svg"))
+      (should-error (rary-set-board-title 'x))
+      (should-error (rary-set-board-title "A" 3))
+      (rary-set-board-title "Week board" "12 cards")
+      (rary-panel-test--draw)
+      (should (equal (rary-hit 20 20) '(title)))
+      ;; The hover look is sent once for each change.
+      (let ((sent nil) (real (symbol-function 'rary-core-set-board-title)))
+        (cl-letf (((symbol-function 'rary-core-set-board-title)
+                   (lambda (b v) (push v sent) (funcall real b v))))
+          (rary-panel--hover-fn '(title) 20 20)
+          (rary-panel--hover-fn '(title) 22 20)
+          (rary-panel--hover-fn nil 400 400))
+        (should (equal (mapcar (lambda (v) (aref v 3)) (nreverse sent)) '(t nil))))
+      ;; A click runs the hook with the press event.
+      (let (events)
+        (add-hook 'rary-board-title-functions (lambda (ev) (push ev events)) nil t)
+        (cl-letf (((symbol-function 'rary-redraw) #'ignore))
+          (rary-test--drag '((20 . 20) (20 . 20))))
+        (should (= (length events) 1))
+        (should (eq (car (car events)) 'down-mouse-1)))
+      (rary-set-board-title nil)
+      (rary-panel-test--draw)
+      (should-not (rary-hit 20 20)))))
+
+(ert-deftest rary-panel-test-empty-hint ()
+  (rary-panel-test--with-board
+    (let ((sent nil) (real (symbol-function 'rary-core-set-empty-hint)))
+      (cl-letf (((symbol-function 'rary-core-set-empty-hint)
+                 (lambda (b v) (push v sent) (funcall real b v))))
+        (should-error (rary-set-empty-hint "A" nil '(("n" . 1))))
+        (rary-set-empty-hint "An empty board" "Add a card." '(("n" . "New card")))
+        ;; The board has no node: the hint shows.
+        (should (= rary-panel--hint-alpha 1.0))
+        (should (equal (car sent) ["An empty board" "Add a card." [["n" "New card"]] 1.0]))
+        ;; A node: the hint goes at the next draw.
+        (rary-add-node :id "a")
+        (rary-redraw)
+        (should (= rary-panel--hint-alpha 0.0))
+        (should-not (car sent))
+        ;; No draw sends it again while nothing changes.
+        (let ((n (length sent)))
+          (rary-redraw)
+          (should (= (length sent) n)))
+        (rary-delete-node "a")
+        (rary-redraw)
+        (should (= rary-panel--hint-alpha 1.0))
+        (rary-set-empty-hint nil nil nil)
+        (should-not (car sent))))))
+
+(provide 'rary-panel-test)
+;;; rary-panel-test.el ends here

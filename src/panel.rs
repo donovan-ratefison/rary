@@ -1,0 +1,1229 @@
+//! The chrome of a board: the panel (a dialog on the canvas), the board title pill and the
+//! empty hint. They have a constant size on the canvas. A child module of `render`: it uses
+//! its private helpers.
+
+use super::*;
+
+/// The look of a text item.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Face {
+    Dim,
+    Normal,
+    Code,
+}
+
+/// A row of a choice list.
+pub struct Row {
+    pub title: String,
+    /// A second line in the dim color. Empty: none.
+    pub detail: String,
+    pub icon: Option<Rc<Image>>,
+    /// A short pill at the right. Empty: none.
+    pub badge: String,
+    pub disabled: bool,
+}
+
+/// An option of a segmented control.
+pub struct Chip {
+    pub label: String,
+    pub disabled: bool,
+}
+
+pub enum Item {
+    /// Selectable rows (radio). SCROLL is the first row that shows.
+    Choice { rows: Vec<Row>, selected: Option<usize>, scroll: usize },
+    /// A segmented control.
+    Chips { options: Vec<Chip>, selected: Option<usize> },
+    /// A switch with a label.
+    Toggle { label: String, detail: String, on: bool },
+    /// A paragraph.
+    Text { text: String, face: Face },
+    /// Key hints: (KEY, DESCRIPTION).
+    Keys { rows: Vec<(String, String)> },
+}
+
+pub struct Section {
+    /// Empty: no label.
+    pub label: String,
+    pub items: Vec<Item>,
+}
+
+pub struct PanelButton {
+    pub label: String,
+    /// The key hint after the label. Empty: none.
+    pub hint: String,
+    pub primary: bool,
+}
+
+pub struct Panel {
+    pub title: String,
+    pub subtitle: String,
+    pub icon: Option<Rc<Image>>,
+    /// Width in logical pixels.
+    pub width: f64,
+    /// None: centered on the canvas with a scrim. Some(ID): next to node ID, no scrim.
+    pub anchor: Option<String>,
+    pub sections: Vec<Section>,
+    pub buttons: Vec<PanelButton>,
+    /// A dim text at the bottom left. Empty: none.
+    pub footer: String,
+    /// The index of the focused item, all sections in order.
+    pub focus: Option<usize>,
+}
+
+/// The part of the panel under a point.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    /// The panel, out of the parts below.
+    Body,
+    /// Row I of the choice item N.
+    Row,
+    /// Option I of the chips item N.
+    Chip,
+    /// The toggle item N.
+    Toggle,
+    /// Button N.
+    Button,
+}
+
+impl Part {
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Body => "",
+            Part::Row => "row",
+            Part::Chip => "chip",
+            Part::Toggle => "toggle",
+            Part::Button => "button",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Part> {
+        Some(match s {
+            "" => Part::Body,
+            "row" => Part::Row,
+            "chip" => Part::Chip,
+            "toggle" => Part::Toggle,
+            "button" => Part::Button,
+            _ => return None,
+        })
+    }
+}
+
+/// A part, the item or button index N and the row or option index I.
+pub type Spot = (Part, usize, usize);
+
+pub struct BoardTitle {
+    pub title: String,
+    pub subtitle: String,
+    pub icon: Option<Rc<Image>>,
+    pub hover: bool,
+}
+
+pub struct EmptyHint {
+    pub title: String,
+    pub text: String,
+    /// (KEY, LABEL) pairs.
+    pub keys: Vec<(String, String)>,
+    /// Opacity, 0 to 1.
+    pub alpha: f64,
+}
+
+/// The chrome of a scene and the maps of its last frame.
+pub struct Chrome {
+    pub panel: Option<Panel>,
+    pub hover: Option<Spot>,
+    /// The open and close motion: the opacity (0 to 1) and the rise in logical pixels.
+    pub alpha: f64,
+    pub rise: f64,
+    pub title: Option<BoardTitle>,
+    pub hint: Option<EmptyHint>,
+    /// A count of the panel changes: the key of the display list.
+    generation: u64,
+    list: Option<(ListKey, Rc<List>)>,
+    /// The panel of the last frame in world units: its box and its parts.
+    panel_map: Option<([f64; 4], Vec<(Spot, [f64; 4])>)>,
+    /// The title pill of the last frame in world units.
+    title_map: Option<[f64; 4]>,
+}
+
+impl Default for Chrome {
+    fn default() -> Self {
+        Chrome { panel: None, hover: None, alpha: 1.0, rise: 0.0, title: None, hint: None, generation: 0, list: None, panel_map: None, title_map: None }
+    }
+}
+
+impl Chrome {
+    /// Sets the panel, or removes it with None.
+    pub fn set_panel(&mut self, p: Option<Panel>) {
+        self.panel = p;
+        self.generation += 1;
+    }
+}
+
+// Sizes in logical pixels.
+const PAD: f64 = 20.0;
+const TOP: f64 = 18.0;
+const RADIUS: f64 = 12.0;
+const ICON: f64 = 20.0;
+const HEADER_GAP: f64 = 16.0;
+const SECTION_GAP: f64 = 18.0;
+const LABEL_GAP: f64 = 8.0;
+const ITEM_GAP: f64 = 12.0;
+const ROW_H: f64 = 34.0;
+const ROW_DETAIL_H: f64 = 46.0;
+const ROW_GAP: f64 = 2.0;
+const ROW_PAD: f64 = 10.0;
+const ROW_RADIUS: f64 = 8.0;
+const RADIO: f64 = 16.0;
+const ROW_ICON: f64 = 16.0;
+const BADGE_H: f64 = 20.0;
+/// Most rows that a choice list shows: then it scrolls.
+pub const MAX_ROWS: usize = 12;
+const TRACK_PAD: f64 = 3.0;
+const SEG_H: f64 = 26.0;
+const SEG_PAD: f64 = 12.0;
+const SEG_GAP: f64 = 2.0;
+const SWITCH_W: f64 = 32.0;
+const SWITCH_H: f64 = 18.0;
+const CODE_PAD_X: f64 = 12.0;
+const CODE_PAD_Y: f64 = 9.0;
+const CODE_LINES: usize = 6;
+const KEY_ROW_H: f64 = 28.0;
+const KEY_H: f64 = 22.0;
+const KEY_PAD: f64 = 7.0;
+const BOTTOM_GAP: f64 = 20.0;
+const FOOT_H: f64 = 60.0;
+const BUTTON_H: f64 = 32.0;
+const BUTTON_PAD: f64 = 14.0;
+const BUTTON_GAP: f64 = 8.0;
+const RING_W: f64 = 2.0;
+const RING_GAP: f64 = 2.0;
+const MARGIN: f64 = 16.0;
+const ANCHOR_GAP: f64 = 10.0;
+/// The panel shadow: (y offset, spread, opacity). It reaches SHADOW_PX out of the panel.
+const PANEL_SHADOW: [(f64, f64, f64); 4] = [(1.0, 1.0, 0.06), (4.0, 4.0, 0.05), (12.0, 12.0, 0.04), (24.0, 22.0, 0.03)];
+const SHADOW_PX: f64 = 48.0;
+/// Opacity of the scrim in a light and a dark theme.
+const SCRIM_LIGHT: f64 = 0.24;
+const SCRIM_DARK: f64 = 0.45;
+/// Title pill: height, padding, icon, gap, largest title width, margin and space to a toolbar.
+const PILL_H: f64 = 44.0;
+const PILL_PAD: f64 = 16.0;
+const PILL_ICON: f64 = 18.0;
+const PILL_GAP: f64 = 8.0;
+const PILL_TITLE_W: f64 = 360.0;
+const PILL_MARGIN: f64 = 8.0;
+/// Empty hint: title size in points, text width, gaps.
+const HINT_TITLE_PT: f64 = 20.0;
+const HINT_TEXT_W: f64 = 420.0;
+
+/// A drawing step of the panel, in logical pixels from its top left corner.
+enum Op {
+    /// A rounded box: [X Y W H], radius, color, opacity.
+    Fill([f64; 4], f64, u32, f64),
+    /// The border of a rounded box: [X Y W H], radius, color, width.
+    Stroke([f64; 4], f64, u32, f64),
+    /// A soft shadow below a rounded box.
+    Shade([f64; 4], f64),
+    Text(f64, f64, pango::Layout, u32),
+    Icon([f64; 4], Rc<Image>, u32),
+    Disc(f64, f64, f64, u32),
+}
+
+/// What the display list depends on, besides the panel.
+#[derive(PartialEq)]
+struct ListKey {
+    generation: u64,
+    hover: Option<Spot>,
+    scale: f64,
+    theme: Theme,
+}
+
+/// The display list of a panel: its size, the steps and the parts for the hit test.
+struct List {
+    w: f64,
+    h: f64,
+    ops: Vec<Op>,
+    hits: Vec<(Spot, [f64; 4])>,
+}
+
+/// FONT with K times its size.
+fn scaled(font: &pango::FontDescription, k: f64) -> pango::FontDescription {
+    let mut f = font.clone();
+    let size = if font.size() > 0 { font.size() as f64 } else { 10.0 * pango::SCALE as f64 };
+    if font.is_size_absolute() {
+        f.set_absolute_size(size * k);
+    } else {
+        f.set_size((size * k) as i32);
+    }
+    f
+}
+
+/// The fonts of the chrome: normal, semibold, the panel title, small, small semibold, mono.
+struct Fonts {
+    normal: pango::FontDescription,
+    bold: pango::FontDescription,
+    title: pango::FontDescription,
+    small: pango::FontDescription,
+    small_bold: pango::FontDescription,
+    mono: pango::FontDescription,
+}
+
+impl Scene {
+    fn chrome_fonts(&self) -> Fonts {
+        let mut mono = scaled(&self.font, 0.92);
+        mono.set_family("Monospace");
+        Fonts {
+            normal: self.font.clone(),
+            bold: self.bold.clone(),
+            title: scaled(&self.bold, 1.15),
+            small: scaled(&self.font, 0.85),
+            small_bold: scaled(&self.bold, 0.85),
+            mono,
+        }
+    }
+
+    /// A layout of TEXT in FONT: one line with an ellipsis at WIDTH, or wrapped at WIDTH
+    /// (WRAP true). Return it with its size in logical pixels.
+    fn line(&self, font: &pango::FontDescription, text: &str, width: f64, wrap: bool) -> (pango::Layout, f64, f64) {
+        let l = new_layout(&self.pango, font, width);
+        if wrap {
+            l.set_wrap(pango::WrapMode::WordChar);
+        } else {
+            l.set_ellipsize(pango::EllipsizeMode::End);
+            l.set_single_paragraph_mode(true);
+        }
+        l.set_text(text);
+        let (w, h) = l.size();
+        (l, units(w), units(h))
+    }
+
+    /// The display list of the panel, made again when the panel, the hover, the scale or the
+    /// theme changed.
+    fn panel_list(&mut self) -> Option<Rc<List>> {
+        let p = self.chrome.panel.as_ref()?;
+        let key = ListKey { generation: self.chrome.generation, hover: self.chrome.hover, scale: self.pixel_scale, theme: self.theme.clone() };
+        if let Some((k, l)) = &self.chrome.list {
+            if *k == key {
+                return Some(l.clone());
+            }
+        }
+        let l = Rc::new(self.make_list(p));
+        self.chrome.list = Some((key, l.clone()));
+        Some(l)
+    }
+
+    fn make_list(&self, p: &Panel) -> List {
+        let t = &self.theme;
+        let dark = tone::dark(t.background);
+        let f = self.chrome_fonts();
+        let hover = self.chrome.hover;
+        let w = p.width.round();
+        let cw = w - 2.0 * PAD;
+        let mut ops = Vec::new();
+        let mut hits = Vec::new();
+        let mut ring = None;
+        let dim_ink = mix(t.fill, t.text, 0.5);
+        let soft = |k: f64| mix(t.fill, t.title, k);
+        // The header: icon, title, subtitle.
+        let mut y = TOP;
+        let tx = if p.icon.is_some() { PAD + ICON + 10.0 } else { PAD };
+        let (title, _, th) = self.line(&f.title, &p.title, w - PAD - tx, false);
+        if let Some(icon) = &p.icon {
+            ops.push(Op::Icon([PAD, y + ((th - ICON) / 2.0).round(), ICON, ICON], icon.clone(), t.title));
+        }
+        ops.push(Op::Text(tx, y, title, t.title));
+        let mut head = th.max(if p.icon.is_some() { ICON } else { 0.0 });
+        if !p.subtitle.is_empty() {
+            let (sub, _, sh) = self.line(&f.normal, &p.subtitle, w - PAD - tx, true);
+            ops.push(Op::Text(tx, (y + th + 2.0).round(), sub, t.text));
+            head = head.max(th + 2.0 + sh);
+        }
+        y = (y + head).round();
+        if !p.sections.is_empty() {
+            y += HEADER_GAP;
+        }
+        let mut n = 0;
+        for (si, sec) in p.sections.iter().enumerate() {
+            if si > 0 {
+                y += SECTION_GAP;
+            }
+            if !sec.label.is_empty() {
+                let (l, _, lh) = self.line(&f.small_bold, &sec.label, cw, false);
+                ops.push(Op::Text(PAD, y, l, t.text));
+                y = (y + lh + LABEL_GAP).round();
+            }
+            for (ii, item) in sec.items.iter().enumerate() {
+                if ii > 0 {
+                    y += ITEM_GAP;
+                }
+                let focus = p.focus == Some(n);
+                let on = |part: Part, i: usize| hover == Some((part, n, i));
+                match item {
+                    Item::Choice { rows, selected, scroll } => {
+                        let rh = if rows.iter().any(|r| !r.detail.is_empty()) { ROW_DETAIL_H } else { ROW_H };
+                        let vis = rows.len().min(MAX_ROWS);
+                        let first = (*scroll).min(rows.len() - vis);
+                        let top = y;
+                        for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
+                            let b = [PAD, y, cw, rh];
+                            let sel = *selected == Some(i);
+                            let hov = on(Part::Row, i) && !r.disabled;
+                            let bg = match (sel, hov) {
+                                (true, false) => Some(mix(t.fill, t.selection, if dark { 0.2 } else { 0.09 })),
+                                (true, true) => Some(mix(t.fill, t.selection, if dark { 0.26 } else { 0.13 })),
+                                (false, true) => Some(soft(0.05)),
+                                _ => None,
+                            };
+                            if let Some(c) = bg {
+                                ops.push(Op::Fill(b, ROW_RADIUS, c, 1.0));
+                            }
+                            let cy = y + rh / 2.0;
+                            let rx = PAD + ROW_PAD + RADIO / 2.0;
+                            if sel {
+                                ops.push(Op::Disc(rx, cy, RADIO / 2.0, t.selection));
+                                ops.push(Op::Disc(rx, cy, 3.0, on_color(t.selection)));
+                            } else {
+                                let ink = if r.disabled { mix(t.fill, t.border, 0.6) } else { mix(t.fill, t.text, 0.45) };
+                                ops.push(Op::Stroke([rx - RADIO / 2.0, cy - RADIO / 2.0, RADIO, RADIO], RADIO / 2.0, ink, 1.5));
+                            }
+                            let mut x = PAD + ROW_PAD + RADIO + 10.0;
+                            if let Some(icon) = &r.icon {
+                                ops.push(Op::Icon([x, (cy - ROW_ICON / 2.0).round(), ROW_ICON, ROW_ICON], icon.clone(), if r.disabled { dim_ink } else { t.text }));
+                                x += ROW_ICON + 8.0;
+                            }
+                            let mut right = PAD + cw - ROW_PAD;
+                            if !r.badge.is_empty() {
+                                let (l, bw, bh) = self.line(&f.small, &r.badge, 160.0, false);
+                                let pw = (bw + 14.0).round();
+                                let (px, py) = (right - pw, (cy - BADGE_H / 2.0).round());
+                                ops.push(Op::Fill([px, py, pw, BADGE_H], BADGE_H / 2.0, if sel { mix(t.fill, t.selection, if dark { 0.32 } else { 0.16 }) } else { soft(0.07) }, 1.0));
+                                ops.push(Op::Text(px + 7.0, (py + (BADGE_H - bh) / 2.0).round(), l, t.text));
+                                right = px - 10.0;
+                            }
+                            let (tl, _, tlh) = self.line(&f.normal, &r.title, right - x, false);
+                            let ink = if r.disabled { dim_ink } else { t.title };
+                            if r.detail.is_empty() {
+                                ops.push(Op::Text(x, (cy - tlh / 2.0).round(), tl, ink));
+                            } else {
+                                let (dl, _, dlh) = self.line(&f.small, &r.detail, right - x, false);
+                                let ty = (cy - (tlh + 1.0 + dlh) / 2.0).round();
+                                ops.push(Op::Text(x, ty, tl, ink));
+                                ops.push(Op::Text(x, ty + (tlh + 1.0).round(), dl, if r.disabled { dim_ink } else { t.text }));
+                            }
+                            if !r.disabled {
+                                hits.push(((Part::Row, n, i), [PAD, y, cw, rh + ROW_GAP]));
+                            }
+                            if focus && (sel || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
+                                ring = Some((b, ROW_RADIUS, 0.0));
+                            }
+                            y += rh + ROW_GAP;
+                        }
+                        y -= ROW_GAP;
+                        if rows.len() > vis {
+                            // A thin scroll bar in the right padding.
+                            let lh = y - top;
+                            let (bh, by) = (lh * vis as f64 / rows.len() as f64, top + lh * first as f64 / rows.len() as f64);
+                            ops.push(Op::Fill([w - PAD + 6.0, by.round(), 3.0, bh.round()], 1.5, mix(t.fill, t.text, 0.3), 1.0));
+                        }
+                    }
+                    Item::Chips { options, selected } => {
+                        let track = soft(if dark { 0.07 } else { 0.05 });
+                        let segs: Vec<_> = options.iter().map(|o| {
+                            let (l, lw, lh) = self.line(&f.normal, &o.label, cw - 2.0 * (TRACK_PAD + SEG_PAD), false);
+                            (l, (lw + 2.0 * SEG_PAD).round(), lh)
+                        }).collect();
+                        // Lines: as many segments as fit in the width.
+                        let mut i = 0;
+                        while i < segs.len() {
+                            let mut end = i;
+                            let mut lw = 2.0 * TRACK_PAD - SEG_GAP;
+                            while end < segs.len() && (end == i || lw + SEG_GAP + segs[end].1 <= cw) {
+                                lw += SEG_GAP + segs[end].1;
+                                end += 1;
+                            }
+                            let th = SEG_H + 2.0 * TRACK_PAD;
+                            ops.push(Op::Fill([PAD, y, lw.min(cw), th], ROW_RADIUS, track, 1.0));
+                            let mut x = PAD + TRACK_PAD;
+                            for k in i..end {
+                                let (l, sw, slh) = &segs[k];
+                                let b = [x, y + TRACK_PAD, *sw, SEG_H];
+                                let o = &options[k];
+                                let sel = *selected == Some(k);
+                                if sel {
+                                    ops.push(Op::Shade(b, 6.0));
+                                    ops.push(Op::Fill(b, 6.0, if dark { soft(0.16) } else { t.fill }, 1.0));
+                                } else if on(Part::Chip, k) && !o.disabled {
+                                    ops.push(Op::Fill(b, 6.0, mix(track, t.title, 0.07), 1.0));
+                                }
+                                let ink = if o.disabled { dim_ink } else if sel { t.title } else { t.text };
+                                ops.push(Op::Text(x + SEG_PAD, (y + TRACK_PAD + (SEG_H - slh) / 2.0).round(), l.clone(), ink));
+                                if !o.disabled {
+                                    hits.push(((Part::Chip, n, k), b));
+                                }
+                                if focus && (sel || selected.is_none() && k == 0) {
+                                    ring = Some((b, 6.0, 0.0));
+                                }
+                                x += sw + SEG_GAP;
+                            }
+                            y += th + 6.0;
+                            i = end;
+                        }
+                        y -= 6.0;
+                    }
+                    Item::Toggle { label, detail, on: state } => {
+                        let tw = cw - SWITCH_W - 16.0;
+                        let (l, _, lh) = self.line(&f.normal, label, tw, true);
+                        let mut h = lh.max(SWITCH_H);
+                        ops.push(Op::Text(PAD, y + ((h - lh) / 2.0).round(), l, t.title));
+                        if !detail.is_empty() {
+                            let (d, _, dh) = self.line(&f.small, detail, tw, true);
+                            ops.push(Op::Text(PAD, (y + h + 2.0).round(), d, t.text));
+                            h = (h + 2.0 + dh).round();
+                        }
+                        let hov = on(Part::Toggle, 0);
+                        let sb = [PAD + cw - SWITCH_W, y + ((lh.max(SWITCH_H) - SWITCH_H) / 2.0).round(), SWITCH_W, SWITCH_H];
+                        let track = match (*state, hov) {
+                            (true, false) => t.selection,
+                            (true, true) => mix(t.selection, t.title, 0.15),
+                            (false, false) => mix(t.fill, t.text, if dark { 0.35 } else { 0.28 }),
+                            (false, true) => mix(t.fill, t.text, if dark { 0.45 } else { 0.4 }),
+                        };
+                        ops.push(Op::Fill(sb, SWITCH_H / 2.0, track, 1.0));
+                        let kx = if *state { sb[0] + SWITCH_W - SWITCH_H / 2.0 } else { sb[0] + SWITCH_H / 2.0 };
+                        ops.push(Op::Disc(kx, sb[1] + SWITCH_H / 2.0, SWITCH_H / 2.0 - 2.0, 0xffffff));
+                        hits.push(((Part::Toggle, n, 0), [PAD, y, cw, h]));
+                        if focus {
+                            ring = Some((sb, SWITCH_H / 2.0, RING_GAP));
+                        }
+                        y += h;
+                    }
+                    Item::Text { text, face } => {
+                        if *face == Face::Code {
+                            let all: Vec<&str> = text.lines().collect();
+                            let mut shown = all.iter().take(CODE_LINES).copied().collect::<Vec<_>>().join("\n");
+                            if all.len() > CODE_LINES {
+                                shown.push_str(" \u{2026}");
+                            }
+                            let l = new_layout(&self.pango, &f.mono, cw - 2.0 * CODE_PAD_X);
+                            l.set_ellipsize(pango::EllipsizeMode::End);
+                            l.set_text(&shown);
+                            let lh = units(l.size().1);
+                            let h = (lh + 2.0 * CODE_PAD_Y).round();
+                            ops.push(Op::Fill([PAD, y, cw, h], ROW_RADIUS, soft(if dark { 0.05 } else { 0.035 }), 1.0));
+                            ops.push(Op::Stroke([PAD, y, cw, h], ROW_RADIUS, mix(t.fill, t.border, 0.7), 1.0));
+                            ops.push(Op::Text(PAD + CODE_PAD_X, y + CODE_PAD_Y, l, t.title));
+                            y += h;
+                        } else {
+                            let (l, _, lh) = self.line(&f.normal, text, cw, true);
+                            ops.push(Op::Text(PAD, y, l, if *face == Face::Dim { t.text } else { t.title }));
+                            y = (y + lh).round();
+                        }
+                    }
+                    Item::Keys { rows } => {
+                        let caps: Vec<_> = rows.iter().map(|(k, _)| self.line(&f.mono, k, 200.0, false)).collect();
+                        let col = caps.iter().map(|c| (c.1 + 2.0 * KEY_PAD).round()).fold(KEY_H, f64::max);
+                        for ((cap, cw_, chh), (_, d)) in caps.into_iter().zip(rows) {
+                            let kw = (cw_ + 2.0 * KEY_PAD).round().max(KEY_H);
+                            let ky = y + ((KEY_ROW_H - KEY_H) / 2.0).round();
+                            ops.push(Op::Fill([PAD, ky, kw, KEY_H], 5.0, soft(if dark { 0.08 } else { 0.045 }), 1.0));
+                            ops.push(Op::Stroke([PAD, ky, kw, KEY_H], 5.0, mix(t.fill, t.border, if dark { 0.9 } else { 0.8 }), 1.0));
+                            ops.push(Op::Text(PAD + ((kw - cw_) / 2.0).round(), ky + ((KEY_H - chh) / 2.0).round(), cap, t.title));
+                            let (dl, _, dh) = self.line(&f.normal, d, cw - col - 12.0, false);
+                            ops.push(Op::Text(PAD + col + 12.0, y + ((KEY_ROW_H - dh) / 2.0).round(), dl, t.text));
+                            y += KEY_ROW_H;
+                        }
+                    }
+                }
+                n += 1;
+            }
+        }
+        y += BOTTOM_GAP;
+        let mut h = y;
+        if !p.buttons.is_empty() || !p.footer.is_empty() {
+            ops.push(Op::Fill([0.0, y, w, 1.0], 0.0, mix(t.fill, t.border, 0.7), 1.0));
+            let by = y + ((FOOT_H - BUTTON_H) / 2.0).round();
+            let mut x = w - PAD;
+            for (k, b) in p.buttons.iter().enumerate().rev() {
+                let (l, lw, lh) = self.line(&f.bold, &b.label, 240.0, false);
+                let hint = (!b.hint.is_empty()).then(|| self.line(&f.small, &b.hint, 80.0, false));
+                let hw = hint.as_ref().map_or(0.0, |h| h.1 + 6.0);
+                let bw = (lw + hw + 2.0 * BUTTON_PAD).round();
+                x -= bw;
+                let bb = [x, by, bw, BUTTON_H];
+                let hov = hover == Some((Part::Button, k, 0));
+                let ink = if b.primary {
+                    let fill = if hov { mix(t.selection, if dark { 0xffffff } else { 0x000000 }, 0.1) } else { t.selection };
+                    ops.push(Op::Fill(bb, ROW_RADIUS, fill, 1.0));
+                    on_color(t.selection)
+                } else {
+                    if hov {
+                        ops.push(Op::Fill(bb, ROW_RADIUS, soft(0.06), 1.0));
+                    }
+                    ops.push(Op::Stroke(bb, ROW_RADIUS, t.border, 1.0));
+                    t.title
+                };
+                ops.push(Op::Text(x + BUTTON_PAD, by + ((BUTTON_H - lh) / 2.0).round(), l, ink));
+                if let Some((hl, _, hh)) = hint {
+                    let hint_ink = if b.primary { mix(t.selection, ink, 0.7) } else { mix(t.fill, t.text, 0.75) };
+                    ops.push(Op::Text(x + BUTTON_PAD + lw + 6.0, by + ((BUTTON_H - hh) / 2.0).round(), hl, hint_ink));
+                }
+                hits.push(((Part::Button, k, 0), bb));
+                x -= BUTTON_GAP;
+            }
+            if !p.footer.is_empty() {
+                let (l, _, lh) = self.line(&f.small, &p.footer, (x - PAD - 8.0).max(1.0), false);
+                ops.push(Op::Text(PAD, y + ((FOOT_H - lh) / 2.0).round(), l, t.text));
+            }
+            h += FOOT_H;
+        }
+        // The focus ring: on the edge of a row or a segment (inside it), GAP out of a switch.
+        if let Some((b, r, gap)) = ring {
+            let o = if gap > 0.0 { gap + RING_W } else { 0.0 };
+            ops.push(Op::Stroke([b[0] - o, b[1] - o, b[2] + 2.0 * o, b[3] + 2.0 * o], r + o, t.selection, RING_W));
+        }
+        List { w, h: h.round(), ops, hits }
+    }
+
+    /// The scrim opacity of this frame: 0 without a centered panel.
+    pub(super) fn scrim(&self) -> f64 {
+        match &self.chrome.panel {
+            Some(p) if p.anchor.is_none() => self.chrome.alpha * if tone::dark(self.theme.background) { SCRIM_DARK } else { SCRIM_LIGHT },
+            _ => 0.0,
+        }
+    }
+
+    /// The panel box [X Y W H] in pixels on a canvas of WIDTH x HEIGHT, with its list. None
+    /// without a panel, at opacity 0, or with an anchor node that is unknown or out of view.
+    fn panel_place(&mut self, width: f64, height: f64, view: View) -> Option<([f64; 4], Rc<List>)> {
+        if self.chrome.alpha <= 0.0 {
+            return None;
+        }
+        let list = self.panel_list()?;
+        let s = self.pixel_scale;
+        let (w, h) = ((list.w * s).round(), (list.h * s).round());
+        let m = MARGIN * s;
+        let (x, y) = match &self.chrome.panel.as_ref()?.anchor {
+            None => ((width - w) / 2.0, ((height - h) / 2.0).max(m.min(height - h))),
+            Some(id) => {
+                let n = self.node(id)?;
+                let z = view.zoom;
+                let (nx0, ny0) = ((n.x - view.x) * z, (n.y - view.y) * z);
+                let (nx1, ny1) = (nx0 + n.w * z, ny0 + n.h * z);
+                if nx1 < 0.0 || nx0 > width || ny1 < 0.0 || ny0 > height {
+                    return None;
+                }
+                let gap = ANCHOR_GAP * s;
+                let x = if width - w > 2.0 * m { ((nx0 + nx1 - w) / 2.0).clamp(m, width - m - w) } else { (width - w) / 2.0 };
+                let y = if ny0 - gap - h >= m {
+                    ny0 - gap - h
+                } else if ny1 + gap + h <= height - m || height - h <= 2.0 * m {
+                    ny1 + gap
+                } else {
+                    height - m - h
+                };
+                (x, y)
+            }
+        };
+        let rise = (self.chrome.rise * s).round();
+        Some(([x.round(), y.round() + rise, w, h], list))
+    }
+
+    /// Draws the scrim and the panel in pixels, and keeps its map. CR has the identity matrix.
+    pub(super) fn draw_panel(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        self.chrome.panel_map = None;
+        let scrim = self.scrim();
+        if scrim > 0.0 {
+            cr.rectangle(0.0, 0.0, width, height);
+            rgba(cr, 0x000000, scrim);
+            cr.fill()?;
+        }
+        let Some(([x, y, w, h], list)) = self.panel_place(width, height, view) else { return Ok(()) };
+        let (s, t) = (self.pixel_scale, self.theme.clone());
+        let alpha = self.chrome.alpha.min(1.0);
+        if alpha < 1.0 {
+            cr.push_group();
+        }
+        let k = if tone::dark(t.background) { 2.5 } else { 1.0 };
+        let r = RADIUS * s;
+        for &(dy, spread, a) in &PANEL_SHADOW {
+            let (d, sp) = (dy * s, spread * s);
+            rounded(cr, x - sp, y - sp + d, w + 2.0 * sp, h + 2.0 * sp, r + sp);
+            rgba(cr, 0x000000, a * k);
+            cr.fill()?;
+        }
+        let lw = s.round().max(1.0);
+        rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, r - lw / 2.0);
+        rgb(cr, t.fill);
+        cr.fill_preserve()?;
+        rgba(cr, t.border, if tone::dark(t.background) { 1.0 } else { 0.8 });
+        cr.set_line_width(lw);
+        cr.stroke()?;
+        let at = |v: f64, o: f64| o + v * s;
+        for op in &list.ops {
+            match op {
+                Op::Fill([bx, by, bw, bh], br, c, a) => {
+                    rounded(cr, at(*bx, x), at(*by, y), bw * s, bh * s, br * s);
+                    rgba(cr, *c, *a);
+                    cr.fill()?;
+                }
+                Op::Stroke([bx, by, bw, bh], br, c, sw) => {
+                    let sw = sw * s;
+                    rounded(cr, at(*bx, x) + sw / 2.0, at(*by, y) + sw / 2.0, bw * s - sw, bh * s - sw, (br * s - sw / 2.0).max(0.0));
+                    rgb(cr, *c);
+                    cr.set_line_width(sw);
+                    cr.stroke()?;
+                }
+                Op::Shade([bx, by, bw, bh], br) => {
+                    for (dy, sp, a) in [(1.0, 0.5, 0.10), (1.0, 1.5, 0.04)] {
+                        rounded(cr, at(*bx, x) - sp * s, at(*by, y) + (dy - sp) * s, (bw + 2.0 * sp) * s, (bh + 2.0 * sp) * s, (br + sp) * s);
+                        rgba(cr, 0x000000, a * k);
+                        cr.fill()?;
+                    }
+                }
+                Op::Text(tx, ty, l, c) => {
+                    text_origin(cr, s, at(*tx, x), at(*ty, y));
+                    rgb(cr, *c);
+                    pangocairo::functions::show_layout(cr, l);
+                    cr.identity_matrix();
+                }
+                Op::Icon([bx, by, bw, bh], image, c) => {
+                    image::draw(cr, &NodeImage { image: image.clone(), tint: Some(*c), flip: false }, [at(*bx, x), at(*by, y), bw * s, bh * s])?;
+                }
+                Op::Disc(cx, cy, rr, c) => {
+                    cr.new_path();
+                    cr.arc(at(*cx, x), at(*cy, y), rr * s, 0.0, 2.0 * std::f64::consts::PI);
+                    rgb(cr, *c);
+                    cr.fill()?;
+                }
+            }
+        }
+        if alpha < 1.0 {
+            cr.pop_group_to_source()?;
+            cr.paint_with_alpha(alpha)?;
+        }
+        let z = view.zoom;
+        let world = |[bx, by, bw, bh]: [f64; 4]| [at(bx, x) / z + view.x, at(by, y) / z + view.y, (at(bx, x) + bw * s) / z + view.x, (at(by, y) + bh * s) / z + view.y];
+        let hits = list.hits.iter().map(|(spot, b)| (*spot, world(*b))).collect();
+        self.chrome.panel_map = Some((world([0.0, 0.0, list.w, list.h]), hits));
+        Ok(())
+    }
+
+    /// The panel of the last frame at the world point X, Y: Some(Some(SPOT)) on the panel,
+    /// Some(None) out of it, None when the last frame drew no panel.
+    pub fn panel_hit(&self, x: f64, y: f64) -> Option<Option<Spot>> {
+        let (b, hits) = self.chrome.panel_map.as_ref()?;
+        let on = |[x0, y0, x1, y1]: [f64; 4]| x0 <= x && x < x1 && y0 <= y && y < y1;
+        if !on(*b) {
+            return Some(None);
+        }
+        Some(Some(hits.iter().find(|h| on(h.1)).map_or((Part::Body, 0, 0), |h| h.0)))
+    }
+
+    /// The title pill of the last frame contains the world point X, Y.
+    pub fn title_hit(&self, x: f64, y: f64) -> bool {
+        self.chrome.title_map.is_some_and(|[x0, y0, x1, y1]| x0 <= x && x <= x1 && y0 <= y && y <= y1)
+    }
+
+    /// The title pill box [X Y W H] in pixels and its parts: the icon box, the title and
+    /// subtitle layouts with their x. None without a title or without room.
+    #[allow(clippy::type_complexity)]
+    fn title_place(&self, width: f64, height: f64) -> Option<([f64; 4], Option<[f64; 4]>, (pango::Layout, f64), Option<(pango::Layout, f64)>)> {
+        let bt = self.chrome.title.as_ref()?;
+        let s = self.pixel_scale;
+        let m = PILL_MARGIN * s;
+        let tb = self.toolbar_box(width, height);
+        let top_row = |b: &[f64; 4]| b[1] < m + PILL_H * s;
+        let x = match tb {
+            Some(b) if b[0] <= m + 1.0 && top_row(&b) => b[2] + m,
+            _ => m,
+        };
+        let right = match tb {
+            Some(b) if b[0] > x && top_row(&b) => b[0] - m,
+            _ => width - m,
+        };
+        // Logical pixels from here.
+        let room = (right - x) / s;
+        let lead = if bt.icon.is_some() { PILL_PAD - 2.0 + PILL_ICON + PILL_GAP } else { PILL_PAD };
+        let f = self.chrome_fonts();
+        let (sub, sw) = if bt.subtitle.is_empty() {
+            (None, 0.0)
+        } else {
+            let (l, sw, _) = self.line(&f.normal, &bt.subtitle, 200.0, false);
+            (Some(l), sw)
+        };
+        let title_w = PILL_TITLE_W.min(room - lead - PILL_PAD - if sub.is_some() { sw + PILL_GAP } else { 0.0 });
+        if title_w < 24.0 {
+            return None;
+        }
+        let (tl, tw, _) = self.line(&f.bold, &bt.title, title_w, false);
+        let w = (lead + tw + if sub.is_some() { PILL_GAP + sw } else { 0.0 } + PILL_PAD) * s;
+        let b = [x.round(), m.round(), w.round(), (PILL_H * s).round()];
+        let icon = bt.icon.as_ref().map(|_| [b[0] + (PILL_PAD - 2.0) * s, b[1] + ((PILL_H - PILL_ICON) / 2.0 * s).round(), PILL_ICON * s, PILL_ICON * s]);
+        let tx = b[0] + lead * s;
+        Some((b, icon, (tl, tx), sub.map(|l| (l, tx + (tw + PILL_GAP) * s))))
+    }
+
+    /// Draws the empty hint and the title pill in pixels, and keeps the map of the pill.
+    pub(super) fn draw_chrome(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
+        self.draw_hint(cr, width, height)?;
+        self.chrome.title_map = None;
+        let Some(([x, y, w, h], icon, (tl, tx), sub)) = self.title_place(width, height) else { return Ok(()) };
+        let (s, t) = (self.pixel_scale, self.theme.clone());
+        let bt = self.chrome.title.as_ref().unwrap();
+        let lw = s.round().max(1.0);
+        let k = if tone::dark(t.background) { 3.0 } else { 1.0 };
+        for &(dy, spread, a) in &SHADOW {
+            let (d, sp) = (dy * s, spread * s);
+            rounded(cr, x - sp, y - sp + d, w + 2.0 * sp, h + 2.0 * sp, h / 2.0 + sp);
+            rgba(cr, 0x000000, a * k);
+            cr.fill()?;
+        }
+        rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, h / 2.0 - lw / 2.0);
+        rgb(cr, if bt.hover { mix(t.fill, t.title, 0.05) } else { t.fill });
+        cr.fill_preserve()?;
+        rgba(cr, t.border, 0.6);
+        cr.set_line_width(lw);
+        cr.stroke()?;
+        if let (Some(b), Some(image)) = (icon, &bt.icon) {
+            image::draw(cr, &NodeImage { image: image.clone(), tint: Some(t.title), flip: false }, b)?;
+        }
+        let th = units(tl.size().1) * s;
+        text_origin(cr, s, tx, y + (h - th) / 2.0);
+        rgb(cr, t.title);
+        pangocairo::functions::show_layout(cr, &tl);
+        if let Some((l, sx)) = sub {
+            let sh = units(l.size().1) * s;
+            text_origin(cr, s, sx, y + (h - sh) / 2.0);
+            rgb(cr, t.text);
+            pangocairo::functions::show_layout(cr, &l);
+        }
+        cr.identity_matrix();
+        let z = view.zoom;
+        self.chrome.title_map = Some([x / z + view.x, y / z + view.y, (x + w) / z + view.x, (y + h) / z + view.y]);
+        Ok(())
+    }
+
+    /// The empty hint parts in pixels: the title, the text and the keys row with their
+    /// origins, and the box [X0 Y0 X1 Y1] of all. None without a hint or at opacity 0.
+    #[allow(clippy::type_complexity)]
+    fn hint_place(&self, width: f64, height: f64) -> Option<(Vec<(pango::Layout, f64, f64, u32)>, Vec<[f64; 4]>, [f64; 4])> {
+        let hint = self.chrome.hint.as_ref().filter(|h| h.alpha > 0.0)?;
+        let (s, t) = (self.pixel_scale, &self.theme);
+        let f = self.chrome_fonts();
+        let mut big = self.bold.clone();
+        big.set_size((HINT_TITLE_PT * pango::SCALE as f64) as i32);
+        let mut texts = Vec::new();
+        let (tl, tw, th) = self.line(&big, &hint.title, HINT_TEXT_W + 120.0, false);
+        let (bl, bw, bh) = {
+            let (l, _, _) = self.line(&f.normal, &hint.text, HINT_TEXT_W, true);
+            l.set_alignment(pango::Alignment::Center);
+            let (w, h) = l.size();
+            (l, units(w), units(h))
+        };
+        let caps: Vec<_> = hint.keys.iter().map(|(k, d)| (self.line(&f.mono, k, 160.0, false), self.line(&f.normal, d, 240.0, false))).collect();
+        let pair_w = |c: &((pango::Layout, f64, f64), (pango::Layout, f64, f64))| (c.0 .1 + 2.0 * KEY_PAD).max(KEY_H) + 8.0 + c.1 .1;
+        let keys_w = caps.iter().map(pair_w).sum::<f64>() + 20.0 * (caps.len().max(1) - 1) as f64;
+        let gap_text = if hint.text.is_empty() { 0.0 } else { 8.0 };
+        let gap_keys = if caps.is_empty() { 0.0 } else { 20.0 };
+        let total = th + gap_text + if hint.text.is_empty() { 0.0 } else { bh } + gap_keys + if caps.is_empty() { 0.0 } else { KEY_H };
+        let (cx, mut y) = (width / 2.0, (height * 0.46 - total * s / 2.0).round());
+        let y0 = y;
+        texts.push((tl, (cx - tw * s / 2.0).round(), y, t.title));
+        y += (th + gap_text) * s;
+        if !hint.text.is_empty() {
+            // The layout is HINT_TEXT_W wide with centered lines: its origin is at the left.
+            let lx = (cx - HINT_TEXT_W * s / 2.0).round();
+            texts.push((bl, lx, y.round(), t.text));
+            y += bh * s;
+        }
+        y += gap_keys * s;
+        let mut caps_boxes = Vec::new();
+        let mut x = (cx - keys_w * s / 2.0).round();
+        for c in &caps {
+            let ((kl, kw, kh), (dl, dw, dh)) = c;
+            let cap_w = (kw + 2.0 * KEY_PAD).max(KEY_H);
+            caps_boxes.push([x, y.round(), cap_w * s, KEY_H * s]);
+            texts.push((kl.clone(), x + ((cap_w - kw) / 2.0 * s).round(), (y + (KEY_H - kh) / 2.0 * s).round(), t.title));
+            texts.push((dl.clone(), x + (cap_w + 8.0) * s, (y + (KEY_H - dh) / 2.0 * s).round(), t.text));
+            x += (cap_w + 8.0 + dw + 20.0) * s;
+        }
+        let half = (tw.max(bw).max(keys_w) / 2.0 + 4.0) * s;
+        let b = [cx - half, y0 - 4.0 * s, cx + half, y0 + (total + 8.0) * s];
+        Some((texts, caps_boxes, b))
+    }
+
+    fn draw_hint(&self, cr: &Context, width: f64, height: f64) -> Result<(), cairo::Error> {
+        let Some((texts, caps, _)) = self.hint_place(width, height) else { return Ok(()) };
+        let (s, t) = (self.pixel_scale, &self.theme);
+        let alpha = self.chrome.hint.as_ref().map_or(1.0, |h| h.alpha.min(1.0));
+        let dark = tone::dark(t.background);
+        if alpha < 1.0 {
+            cr.push_group();
+        }
+        for [x, y, w, h] in caps {
+            let lw = s;
+            rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, 5.0 * s);
+            rgb(cr, mix(t.fill, t.title, if dark { 0.08 } else { 0.03 }));
+            cr.fill_preserve()?;
+            rgb(cr, mix(t.fill, t.border, if dark { 0.9 } else { 0.85 }));
+            cr.set_line_width(lw);
+            cr.stroke()?;
+        }
+        for (l, x, y, c) in texts {
+            text_origin(cr, s, x, y);
+            rgb(cr, c);
+            pangocairo::functions::show_layout(cr, &l);
+            cr.identity_matrix();
+        }
+        if alpha < 1.0 {
+            cr.pop_group_to_source()?;
+            cr.paint_with_alpha(alpha)?;
+        }
+        Ok(())
+    }
+
+    /// The canvas boxes [X0 Y0 X1 Y1] of the chrome for the partial redraw: the panel with its
+    /// shadow (the scrim is a part of the global state), the title pill and the empty hint.
+    pub(super) fn chrome_boxes(&mut self, width: f64, height: f64, view: View) -> Vec<[f64; 4]> {
+        let s = self.pixel_scale;
+        let mut out = Vec::new();
+        if let Some(([x, y, w, h], _)) = self.panel_place(width, height, view) {
+            let m = SHADOW_PX * s;
+            out.push([x - m, y - m, x + w + m, y + h + m]);
+        }
+        if let Some(([x, y, w, h], ..)) = self.title_place(width, height) {
+            let m = 6.0 * s;
+            out.push([x - m, y - m, x + w + m, y + h + m]);
+        }
+        if let Some((_, _, b)) = self.hint_place(width, height) {
+            out.push(b);
+        }
+        out
+    }
+}
+
+/// The text color on a fill C: white when it has a contrast of 3 or more, else near black.
+fn on_color(c: u32) -> u32 {
+    if contrast(0xffffff, c) >= 3.0 { 0xffffff } else { 0x111827 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(s: &mut Scene, w: i32, h: i32) -> Vec<u32> {
+        let mut px = vec![0u32; (w * h) as usize];
+        unsafe { s.render(px.as_mut_ptr(), w, h, View { x: 0.0, y: 0.0, zoom: 1.0 }) }.unwrap();
+        px
+    }
+
+    fn row(title: &str, detail: &str, badge: &str) -> Row {
+        Row { title: title.into(), detail: detail.into(), icon: None, badge: badge.into(), disabled: false }
+    }
+
+    fn chips(labels: &[&str], selected: usize) -> Item {
+        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false }).collect(), selected: Some(selected) }
+    }
+
+    /// The send dialog of the README: a choice, chips, a toggle, a code text and two buttons.
+    pub(crate) fn send_panel(anchor: Option<&str>) -> Panel {
+        Panel {
+            title: "Send \"Refactor the parser\"".into(),
+            subtitle: "Pick the agent and the context".into(),
+            icon: None,
+            width: 480.0,
+            anchor: anchor.map(Into::into),
+            sections: vec![
+                Section {
+                    label: "Agent".into(),
+                    items: vec![Item::Choice {
+                        rows: vec![row("claude", "Continues conversation c3039ab9", "idle"), row("pi", "New conversation", ""), row("Custom...", "", "")],
+                        selected: Some(0),
+                        scroll: 0,
+                    }],
+                },
+                Section { label: "Model".into(), items: vec![chips(&["Default", "opus", "sonnet", "haiku", "Custom..."], 1)] },
+                Section {
+                    label: String::new(),
+                    items: vec![
+                        Item::Toggle { label: "Clear context first".into(), detail: String::new(), on: true },
+                        Item::Text { text: "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7".into(), face: Face::Code },
+                    ],
+                },
+            ],
+            buttons: vec![
+                PanelButton { label: "Cancel".into(), hint: String::new(), primary: false },
+                PanelButton { label: "Send".into(), hint: "RET".into(), primary: true },
+            ],
+            footer: "Esc to cancel".into(),
+            focus: Some(0),
+        }
+    }
+
+    fn near(p: u32, c: u32, tol: i32) -> bool {
+        (0..3).all(|k| (((p >> (8 * k)) & 0xff) as i32 - ((c >> (8 * k)) & 0xff) as i32).abs() <= tol)
+    }
+
+    /// The center of the world box B of the first part SPOT of the last frame.
+    fn center(s: &Scene, spot: Spot) -> (f64, f64) {
+        let (_, hits) = s.chrome.panel_map.as_ref().unwrap();
+        let b = hits.iter().find(|h| h.0 == spot).unwrap().1;
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    }
+
+    #[test]
+    fn panel_draws_its_parts_and_hits_them() {
+        let (w, h) = (900, 700);
+        let mut s = Scene::default();
+        s.put_node(Node { id: "n".into(), x: 0.0, y: 0.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        let plain = render(&mut s, w, h);
+        s.chrome.set_panel(Some(send_panel(None)));
+        let px = render(&mut s, w, h);
+        let t = s.theme.clone();
+        let at = |x: f64, y: f64| px[y as usize * w as usize + x as usize];
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        // 480 wide, centered.
+        assert_eq!((b[0], b[2] - b[0]), (210.0, 480.0));
+        // The scrim dims the scene out of the panel.
+        let (p, q) = (plain[5 * 900 + 5], at(5.0, 5.0));
+        assert!((q & 0xff) < (p & 0xff) && (q >> 8 & 0xff) < (p >> 8 & 0xff), "{p:x} {q:x}");
+        // The panel fill near its top left inside corner.
+        assert!(near(at(b[0] + 14.0, b[1] + 6.0), t.fill, 1), "{:x}", at(b[0] + 14.0, b[1] + 6.0));
+        // The selected row: a light fill of the selection color and its radio disc.
+        let (rx, ry) = center(&s, (Part::Row, 0, 0));
+        assert!(near(at(rx + 60.0, ry - 18.0), mix(t.fill, t.selection, 0.09), 2), "{:x}", at(rx + 60.0, ry - 18.0));
+        assert!(near(at(b[0] + 20.0 + 10.0 + 8.0 + 5.0, ry), t.selection, 30));
+        // The focus ring on the selected row: the selection color on its left edge.
+        assert!(near(at(b[0] + 21.0, ry), t.selection, 40), "{:x}", at(b[0] + 21.0, ry));
+        // The other rows have the panel fill.
+        let (_, r1) = center(&s, (Part::Row, 0, 1));
+        assert!(near(at(rx + 60.0, r1 - 15.0), t.fill, 1));
+        // The toggle is on: the selection color in its track.
+        let (tx, ty) = center(&s, (Part::Toggle, 2, 0));
+        assert!(near(at(b[2] - 20.0 - 24.0, ty), t.selection, 30), "{:x} {tx}", at(b[2] - 20.0 - 24.0, ty));
+        // The primary button: the selection color.
+        let (bx, by) = center(&s, (Part::Button, 1, 0));
+        assert!(near(at(bx - 20.0, by - 12.0), t.selection, 2));
+        // The hits: rows, chips, the toggle, the buttons, the body, and the outside.
+        assert_eq!(s.panel_hit(rx, r1), Some(Some((Part::Row, 0, 1))));
+        let (cx, cy) = center(&s, (Part::Chip, 1, 3));
+        assert_eq!(s.panel_hit(cx, cy), Some(Some((Part::Chip, 1, 3))));
+        assert_eq!(s.panel_hit(tx, ty), Some(Some((Part::Toggle, 2, 0))));
+        assert_eq!(s.panel_hit(bx, by), Some(Some((Part::Button, 1, 0))));
+        assert_eq!(s.panel_hit(b[0] + 5.0, b[1] + 5.0), Some(Some((Part::Body, 0, 0))));
+        assert_eq!(s.panel_hit(5.0, 5.0), Some(None));
+        // A hover gives a row a fill.
+        s.chrome.hover = Some((Part::Row, 0, 1));
+        let hov = render(&mut s, w, h);
+        assert!(near(hov[(r1 - 15.0) as usize * 900 + (rx + 60.0) as usize], mix(t.fill, t.title, 0.05), 2));
+        // No panel: no scrim, no hit.
+        s.chrome.set_panel(None);
+        assert_eq!(render(&mut s, w, h), plain);
+        assert_eq!(s.panel_hit(5.0, 5.0), None);
+    }
+
+    /// Draws S twice in full, then for each change: applies it, draws a partial frame in the
+    /// same pixels and compares it with a full frame. Returns the dirty boxes of each frame.
+    fn partial_equals_full(s: &mut Scene, changes: Vec<Box<dyn Fn(&mut Scene)>>) -> Vec<Option<Vec<[i32; 4]>>> {
+        let (w, h, v) = (1400, 1000, View { x: -10.0, y: -20.0, zoom: 1.0 });
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut out = Vec::new();
+        for (n, change) in changes.iter().enumerate() {
+            unsafe { s.render(px.as_mut_ptr(), w, h, v) }.unwrap();
+            unsafe { s.render(px.as_mut_ptr(), w, h, v) }.unwrap();
+            change(s);
+            unsafe { s.render_partial(px.as_mut_ptr(), w, h, v) }.unwrap();
+            out.push(s.dirty.clone());
+            let mut full = vec![0u32; (w * h) as usize];
+            unsafe { s.render(full.as_mut_ptr(), w, h, v) }.unwrap();
+            let bad = (0..px.len()).filter(|&i| px[i] != full[i]).count();
+            assert_eq!(bad, 0, "step {n}: {bad} pixels differ, dirty {:?}", out.last());
+        }
+        out
+    }
+
+    #[test]
+    fn panel_title_and_hint_changes_leave_no_trace() {
+        let mut s = Scene::default();
+        for k in 0..12 {
+            let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+        }
+        type Step = Box<dyn Fn(&mut Scene)>;
+        let changes: Vec<Step> = vec![
+            // An anchored panel opens, fades, gets a hover and a new focus, and closes.
+            Box::new(|s| {
+                s.chrome.alpha = 0.3;
+                s.chrome.rise = 5.0;
+                s.chrome.set_panel(Some(send_panel(Some("n5"))));
+            }),
+            Box::new(|s| {
+                s.chrome.alpha = 1.0;
+                s.chrome.rise = 0.0;
+            }),
+            Box::new(|s| s.chrome.hover = Some((Part::Row, 0, 1))),
+            Box::new(|s| {
+                let mut p = send_panel(Some("n5"));
+                p.focus = Some(2);
+                s.chrome.set_panel(Some(p));
+            }),
+            Box::new(|s| s.chrome.set_panel(None)),
+            // A centered panel: its hover and its change after the scrim is in place.
+            Box::new(|s| s.chrome.set_panel(Some(send_panel(None)))),
+            Box::new(|s| s.chrome.hover = Some((Part::Chip, 1, 2))),
+            Box::new(|s| {
+                let mut p = send_panel(None);
+                p.sections.truncate(2);
+                s.chrome.set_panel(Some(p));
+            }),
+            Box::new(|s| s.chrome.set_panel(None)),
+            // The title pill and the empty hint.
+            Box::new(|s| s.chrome.title = Some(BoardTitle { title: "Board".into(), subtitle: "12 cards".into(), icon: None, hover: false })),
+            Box::new(|s| s.chrome.title.as_mut().unwrap().hover = true),
+            Box::new(|s| s.chrome.title = None),
+            Box::new(|s| s.chrome.hint = Some(EmptyHint { title: "Empty".into(), text: "Add a card.".into(), keys: vec![("n".into(), "New".into())], alpha: 0.4 })),
+            Box::new(|s| s.chrome.hint.as_mut().unwrap().alpha = 1.0),
+            Box::new(|s| s.chrome.hint = None),
+        ];
+        let d = partial_equals_full(&mut s, changes);
+        // The anchored panel and the chrome draw partial frames; the scrim draws in full.
+        for k in [0, 1, 2, 3, 4, 9, 10, 11, 12, 13, 14] {
+            assert!(d[k].is_some(), "step {k}");
+        }
+        assert!(d[5].is_none() && d[8].is_none());
+        // With the scrim in place, a hover is a partial frame.
+        assert!(d[6].is_some() && d[7].is_some());
+    }
+
+    #[test]
+    fn anchored_panel_has_no_scrim_and_fades() {
+        let mut s = Scene::default();
+        s.put_node(Node { id: "a".into(), x: 300.0, y: 500.0, w: 200.0, h: 100.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        let plain = render(&mut s, 900, 700);
+        let mut p = send_panel(Some("a"));
+        p.sections.truncate(1);
+        s.chrome.set_panel(Some(p));
+        let px = render(&mut s, 900, 700);
+        assert_eq!(px[5 * 900 + 5], plain[5 * 900 + 5]);
+        // Above the node, centered on it.
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        assert_eq!(b[3], 490.0);
+        assert_eq!(b[0], 400.0 - 240.0);
+        // Half opacity: the panel fill mixes with the background; the rise moves it down.
+        s.chrome.alpha = 0.5;
+        s.chrome.rise = 8.0;
+        let half = render(&mut s, 900, 700);
+        assert_eq!(s.chrome.panel_map.as_ref().unwrap().0[3], 498.0);
+        let (x, y) = (b[0] as usize + 100, b[1] as usize + 12);
+        assert!(half[y * 900 + x] != px[y * 900 + x] && half[y * 900 + x] != plain[y * 900 + x]);
+        // Opacity 0: no draw. An unknown node: no panel.
+        s.chrome.alpha = 0.0;
+        assert_eq!(render(&mut s, 900, 700), plain);
+        s.chrome.alpha = 1.0;
+        s.chrome.set_panel(Some(send_panel(Some("zz"))));
+        assert_eq!(render(&mut s, 900, 700), plain);
+    }
+
+    #[test]
+    fn long_choice_scrolls_and_dark_theme_draws() {
+        let mut s = Scene::default();
+        s.set_theme(Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() });
+        let rows = (0..30).map(|i| row(&format!("Row {i}"), "", "")).collect();
+        let mut p = send_panel(None);
+        p.sections = vec![Section { label: String::new(), items: vec![Item::Choice { rows, selected: Some(20), scroll: 15 }] }];
+        s.chrome.set_panel(Some(p));
+        render(&mut s, 900, 900);
+        let (_, hits) = s.chrome.panel_map.clone().unwrap();
+        let shown: Vec<usize> = hits.iter().filter(|h| h.0 .0 == Part::Row).map(|h| h.0 .2).collect();
+        assert_eq!(shown, (15..27).collect::<Vec<_>>());
+        // A scroll past the end shows the last 12 rows.
+        if let Some(Item::Choice { scroll, .. }) = s.chrome.panel.as_mut().unwrap().sections[0].items.get_mut(0) {
+            *scroll = 99;
+        }
+        s.chrome.generation += 1;
+        render(&mut s, 900, 900);
+        let (_, hits) = s.chrome.panel_map.clone().unwrap();
+        assert_eq!(hits.iter().find(|h| h.0 .0 == Part::Row).unwrap().0 .2, 18);
+    }
+
+    #[test]
+    fn keys_and_text_items_draw() {
+        let mut s = Scene::default();
+        let plain = render(&mut s, 700, 600);
+        let mut p = send_panel(None);
+        p.buttons.clear();
+        p.footer.clear();
+        p.sections = vec![Section {
+            label: "Keys".into(),
+            items: vec![Item::Keys { rows: vec![("RET".into(), "Send".into()), ("C-g".into(), "Cancel".into())] }, Item::Text { text: "A dim paragraph that wraps.".into(), face: Face::Dim }],
+        }];
+        s.chrome.set_panel(Some(p));
+        let px = render(&mut s, 700, 600);
+        let (b, hits) = s.chrome.panel_map.clone().unwrap();
+        assert!(hits.is_empty());
+        // The keycaps have a light fill different from the panel fill at their left.
+        let col = (b[0] + 20.0 + 3.0) as usize;
+        let ink = (b[1] as usize..b[3] as usize).filter(|&y| px[y * 700 + col] != 0xff000000 | s.theme.fill).count();
+        assert!(ink > 30, "{ink}");
+        assert_ne!(px, plain);
+    }
+
+    #[test]
+    fn title_pill_places_hits_and_hovers() {
+        let mut s = Scene::default();
+        let plain = render(&mut s, 800, 400);
+        s.chrome.title = Some(BoardTitle { title: "Board of the week".into(), subtitle: "12 cards".into(), icon: None, hover: false });
+        let px = render(&mut s, 800, 400);
+        let t = s.theme.clone();
+        let [x0, y0, x1, y1] = s.chrome.title_map.unwrap();
+        assert_eq!((x0, y0, y1 - y0), (8.0, 8.0, 44.0));
+        assert!(near(px[30 * 800 + 12], t.fill, 1));
+        assert!(s.title_hit(20.0, 20.0) && !s.title_hit(x1 + 2.0, 20.0));
+        // The subtitle is dim, after the title: some pixels of the text color at the right.
+        assert!((x1 as usize - 60..x1 as usize - 16).any(|x| (20..40).any(|y| near(px[y * 800 + x], t.text, 40))));
+        // A hover darkens the fill.
+        s.chrome.title.as_mut().unwrap().hover = true;
+        let hov = render(&mut s, 800, 400);
+        assert!(near(hov[30 * 800 + 12], mix(t.fill, t.title, 0.05), 1));
+        // A toolbar at the top left: the pill goes to its right. A toolbar at the top right
+        // limits a long title.
+        s.toolbar = Some(Toolbar { anchor: (0.0, 0.0), vertical: false, buttons: vec![ToolButton { key: "a".into(), icon: None, tip: String::new(), state: ButtonState::Normal, badge: String::new(), progress: None }] });
+        render(&mut s, 800, 400);
+        assert_eq!(s.chrome.title_map.unwrap()[0], 8.0 + 44.0 + 8.0);
+        s.toolbar.as_mut().unwrap().anchor = (1.0, 0.0);
+        s.chrome.title.as_mut().unwrap().title = "A very long title ".repeat(10);
+        render(&mut s, 300, 400);
+        let [_, _, x1, _] = s.chrome.title_map.unwrap();
+        assert!(x1 <= 300.0 - 8.0 - 44.0 - 8.0, "{x1}");
+        // Out of the panel scrim: a centered panel covers the pill with its scrim.
+        s.chrome.title = None;
+        s.toolbar = None;
+        assert_eq!(render(&mut s, 800, 400), plain);
+    }
+
+    #[test]
+    fn empty_hint_draws_centered_and_fades() {
+        let mut s = Scene::default();
+        let plain = render(&mut s, 800, 600);
+        s.chrome.hint = Some(EmptyHint { title: "An empty board".into(), text: "Add a card to start.".into(), keys: vec![("n".into(), "New card".into()), ("C-y".into(), "Paste".into())], alpha: 1.0 });
+        let px = render(&mut s, 800, 600);
+        let changed: Vec<usize> = (0..px.len()).filter(|&i| px[i] != plain[i]).collect();
+        let xs: Vec<usize> = changed.iter().map(|i| i % 800).collect();
+        let ys: Vec<usize> = changed.iter().map(|i| i / 800).collect();
+        let (x0, x1) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
+        let (y0, y1) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
+        // Centered in x, a little above the middle in y.
+        assert!(((x0 + x1) as i32 / 2 - 400).abs() <= 6, "{x0} {x1}");
+        assert!((y0 + y1) / 2 < 300 && y1 > 280, "{y0} {y1}");
+        // The title is dark: the title color at some pixel.
+        assert!(changed.iter().any(|&i| near(px[i], s.theme.title, 30)));
+        // Half opacity: lighter ink. Opacity 0: nothing.
+        s.chrome.hint.as_mut().unwrap().alpha = 0.5;
+        let half = render(&mut s, 800, 600);
+        let dark = |v: &[u32]| changed.iter().map(|&i| 255 - (v[i] & 0xff) as i64).sum::<i64>();
+        assert!(dark(&half) < dark(&px) && dark(&half) > 0);
+        s.chrome.hint.as_mut().unwrap().alpha = 0.0;
+        assert_eq!(render(&mut s, 800, 600), plain);
+    }
+}

@@ -24,6 +24,9 @@ pub use toolbar::{ActionBar, ButtonState, ToolButton, Toolbar};
 #[path = "dirty.rs"]
 mod dirty;
 
+#[path = "panel.rs"]
+pub mod panel;
+
 #[path = "style.rs"]
 pub mod style;
 
@@ -501,6 +504,8 @@ pub struct Scene {
     pub actions: Option<ActionBar>,
     /// Action bar of the last frame, None when it was not drawn.
     actions_map: Option<toolbar::ActionMap>,
+    /// The panel (above all), the board title pill and the empty hint.
+    pub chrome: panel::Chrome,
     theme: Theme,
     font: pango::FontDescription,
     bold: pango::FontDescription,
@@ -1475,6 +1480,7 @@ impl Default for Scene {
             toolbar_map: None,
             actions: None,
             actions_map: None,
+            chrome: panel::Chrome::default(),
             theme,
             font,
             bold,
@@ -3187,10 +3193,12 @@ impl Scene {
         self.draw_popover(cr, width, height, view)?;
         self.draw_actions(cr, width, height, view)?;
         self.draw_hud(cr, width, height)?;
+        self.draw_chrome(cr, width, height, view)?;
         if self.minimap && self.cull.as_ref().is_none_or(|c| c.minimap) {
             self.draw_minimap(cr, width, height, view)?;
         }
         self.draw_toolbar(cr, width, height, view)?;
+        self.draw_panel(cr, width, height, view)?;
         // A partial frame does not use all the halos of the view: keep them.
         if self.cull.is_none() {
             for h in &mut self.halos {

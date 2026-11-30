@@ -151,6 +151,18 @@ impl Scene {
         Some(m.buttons.iter().find(|b| on(b.1)).map_or("", |b| &b.0).to_string())
     }
 
+    /// The box [X0 Y0 X1 Y1] in pixels of the toolbar on a canvas of WIDTH x HEIGHT, as
+    /// `draw_toolbar` places it, or None without a toolbar.
+    pub(super) fn toolbar_box(&self, width: f64, height: f64) -> Option<[f64; 4]> {
+        let tb = self.toolbar.as_ref().filter(|tb| !tb.buttons.is_empty())?;
+        let s = self.pixel_scale;
+        let (w, h) = extent(tb, &TOOLBAR, s);
+        let m = TB_MARGIN * s;
+        let x = (m + tb.anchor.0 * (width - 2.0 * m - w)).round();
+        let y = (m + tb.anchor.1 * (height - 2.0 * m - h)).round();
+        Some([x, y, x + w, y + h])
+    }
+
     /// Draws the toolbar and the tip of the hovered button in pixels. CR has the identity matrix.
     pub(super) fn draw_toolbar(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         self.toolbar_map = None;

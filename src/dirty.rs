@@ -49,6 +49,8 @@ pub(super) struct Global {
     flow_pulse: bool,
     minimap: bool,
     crossfade: bool,
+    /// The opacity of the scrim of a centered panel: it covers the canvas.
+    scrim: u64,
 }
 
 /// The state of a node that its look depends on, besides the `Node` fields.
@@ -108,7 +110,7 @@ pub(super) struct Last {
     decor: Vec<Decor>,
     hud: Vec<HudItem>,
     /// The ink boxes of the toolbar, the action bar, the popover, the link preview, the
-    /// selection frame and the edge in creation.
+    /// selection frame, the edge in creation, the panel, the title pill and the empty hint.
     overlays: Vec<Px>,
     minimap: Option<Px>,
     /// The boxes that the debug look painted: the next frame draws them again.
@@ -391,6 +393,9 @@ impl Scene {
                 sc.draw_link(cr, view, px)
             })?);
         }
+        for [x0, y0, x1, y1] in self.chrome_boxes(fw, fh, view) {
+            out.push([(x0 - PAD_PX).floor() as i32, (y0 - PAD_PX).floor() as i32, (x1 + PAD_PX).ceil() as i32, (y1 + PAD_PX).ceil() as i32]);
+        }
         if let Some([x, y, rw, rh]) = self.overlay_rect {
             out.push(to_px([x.min(x + rw), y.min(y + rh), x.max(x + rw), y.max(y + rh)], view, s + PAD_PX));
         }
@@ -436,6 +441,7 @@ impl Scene {
             flow_pulse: self.flow_pulse,
             minimap: self.minimap,
             crossfade: self.crossfade.is_some(),
+            scrim: self.scrim().to_bits(),
         };
         let old = self.last.take();
         // A new view (a pan, a zoom) or look: a full frame, and most likely another one next.

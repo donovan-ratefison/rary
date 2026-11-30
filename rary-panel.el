@@ -1,0 +1,771 @@
+;;; rary-panel.el --- Panels, the board title and the empty hint  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; A panel is a dialog on the canvas of a board: a title, sections of
+;; items (a choice list, a segmented control, a switch, a paragraph,
+;; key hints) and buttons.  The module draws it above all, with a scrim
+;; when it is centered.  While it shows, the keys and the mouse of the
+;; board go to the panel.  Entry points: `rary-show-panel',
+;; `rary-panel-update' and `rary-hide-panel'.
+;;
+;; The board title is a pill at the top left of the canvas
+;; (`rary-set-board-title'), and the empty hint a centered text that
+;; shows while the board has no node (`rary-set-empty-hint').
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'rary)
+
+(declare-function rary-core-set-panel "rary-core" (board panel))
+(declare-function rary-core-set-panel-hover "rary-core" (board hover))
+(declare-function rary-core-set-panel-fade "rary-core" (board alpha rise))
+(declare-function rary-core-set-board-title "rary-core" (board title))
+(declare-function rary-core-set-empty-hint "rary-core" (board hint))
+(declare-function rary-core-hit "rary-core" (board x y tolerance))
+
+(defconst rary-panel--open-time 0.16 "Seconds of the open motion of a panel.")
+(defconst rary-panel--close-time 0.12 "Seconds of the close motion of a panel.")
+(defconst rary-panel--rise 8.0 "Logical pixels of the rise of a panel that opens.")
+(defconst rary-panel--max-rows 12 "Rows that a choice list shows before it scrolls.")
+(defconst rary-panel--hint-in 0.18 "Seconds of the fade in of the empty hint.")
+(defconst rary-panel--hint-out 0.14 "Seconds of the fade out of the empty hint.")
+
+(defvar-local rary-panel--spec nil "SPEC of the panel that shows, or nil.")
+(defvar-local rary-panel--callback nil "CALLBACK of the panel that shows.")
+(defvar-local rary-panel--items nil
+  "The items of the panel, all sections in order, a list of plists.")
+(defvar-local rary-panel--values nil "Alist (KEY . VALUE) of the panel items.")
+(defvar-local rary-panel--scroll nil "Alist (KEY . FIRST-ROW) of the choice lists.")
+(defvar-local rary-panel--focus nil "Key of the focused item, or nil.")
+(defvar-local rary-panel--hover nil "The hovered part [PART N I] in the module, or nil.")
+(defvar-local rary-panel--alpha 0.0 "Opacity of the panel in the module.")
+(defvar-local rary-panel--title nil "List (TITLE SUBTITLE ICON) of the board title, or nil.")
+(defvar-local rary-panel--title-hover nil "Non-nil when the pointer is on the board title.")
+(defvar-local rary-panel--hint nil "List (TITLE TEXT KEYS) of the empty hint, or nil.")
+(defvar-local rary-panel--hint-alpha 0.0 "Opacity of the empty hint in the module.")
+(defvar-local rary-panel--hint-on nil
+  "Non-nil when the empty hint shows or fades in, nil when it fades out or is off.")
+
+;;; Spec
+
+(defun rary-panel--plist (plist keys what)
+  "Signal an error unless PLIST is a plist with keys in KEYS.
+WHAT names the plist in the message."
+  (unless (and (proper-list-p plist) (cl-evenp (length plist))
+               (cl-loop for k in plist by #'cddr always (memq k keys)))
+    (error "Bad panel %s, the keys are %S: %S" what keys plist)))
+
+(defun rary-panel--need (ok what value)
+  "Signal an error about WHAT and VALUE unless OK."
+  (unless ok
+    (error "Bad panel %s: %S" what value)))
+
+(defun rary-panel--check-item (item)
+  "Signal an error unless ITEM is a good panel item."
+  (unless (and (proper-list-p item) (plist-get item :type))
+    (error "Bad panel item, it needs a :type: %S" item))
+  (let ((type (plist-get item :type)))
+    (pcase type
+      ((or 'choice 'chips)
+       (let* ((choice (eq type 'choice))
+              (list-key (if choice :rows :options))
+              (list (plist-get item list-key)))
+         (rary-panel--plist item (list :type :key list-key :value) "item")
+         (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
+         (dolist (r list)
+           (rary-panel--plist r (if choice '(:value :title :detail :icon :badge :disabled)
+                                  '(:value :label :disabled))
+                              (if choice "row" "option"))
+           (rary-panel--need (stringp (plist-get r (if choice :title :label)))
+                             (if choice "row :title" "option :label") r)
+           (when choice
+             (dolist (k '(:detail :icon :badge))
+               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r))))
+         (rary-panel--need (or (null (plist-get item :value))
+                               (cl-member (plist-get item :value) list
+                                          :key (lambda (r) (plist-get r :value)) :test #'equal))
+                           (format "%s :value (not in %s)" type list-key) item)))
+      ('toggle
+       (rary-panel--plist item '(:type :key :label :detail :value) "item")
+       (rary-panel--need (stringp (plist-get item :label)) "toggle :label" item)
+       (rary-panel--need (string-or-null-p (plist-get item :detail)) "toggle :detail" item)
+       (rary-panel--need (memq (plist-get item :value) '(nil t)) "toggle :value (t or nil)" item))
+      ('text
+       (rary-panel--plist item '(:type :text :face) "item")
+       (rary-panel--need (stringp (plist-get item :text)) "text :text" item)
+       (rary-panel--need (memq (plist-get item :face) '(nil dim normal code)) "text :face" item))
+      ('keys
+       (rary-panel--plist item '(:type :rows) "item")
+       (rary-panel--need (and (proper-list-p (plist-get item :rows))
+                              (cl-every (lambda (r) (and (consp r) (stringp (car r)) (stringp (cdr r))))
+                                        (plist-get item :rows)))
+                         "keys :rows, need ((KEY . DESCRIPTION) ...)" item))
+      (_ (error "Bad panel item :type %S, need choice, chips, toggle, text or keys" type)))
+    (when (memq type '(choice chips toggle))
+      (rary-panel--need (and (plist-get item :key) (symbolp (plist-get item :key))) "item :key" item))))
+
+(defun rary-panel--check (spec)
+  "Signal an error unless SPEC is a good panel spec.  Return its items.
+The items are those of all sections, in order."
+  (rary-panel--plist spec '(:title :subtitle :icon :width :anchor :sections :buttons :footer :focus)
+                     "spec")
+  (rary-panel--need (stringp (plist-get spec :title)) ":title" (plist-get spec :title))
+  (dolist (k '(:subtitle :icon :footer))
+    (rary-panel--need (string-or-null-p (plist-get spec k)) k (plist-get spec k)))
+  (let ((w (plist-get spec :width)))
+    (rary-panel--need (or (null w) (and (numberp w) (<= 120 w 2000))) ":width (120 to 2000)" w))
+  (let ((a (plist-get spec :anchor)))
+    (rary-panel--need (or (null a) (and (rary--id-p a) (gethash a rary--nodes)))
+                      ":anchor (a node ID of the board)" a))
+  (rary-panel--need (proper-list-p (plist-get spec :sections)) ":sections" (plist-get spec :sections))
+  (let ((items nil) (keys nil))
+    (dolist (sec (plist-get spec :sections))
+      (rary-panel--plist sec '(:label :items) "section")
+      (rary-panel--need (string-or-null-p (plist-get sec :label)) "section :label" sec)
+      (rary-panel--need (proper-list-p (plist-get sec :items)) "section :items" sec)
+      (dolist (item (plist-get sec :items))
+        (rary-panel--check-item item)
+        (when-let* ((k (plist-get item :key)))
+          (rary-panel--need (not (memq k keys)) "item :key (two items have it)" k)
+          (push k keys))
+        (push item items)))
+    (let ((buttons (plist-get spec :buttons)) (bkeys nil))
+      (rary-panel--need (proper-list-p buttons) ":buttons" buttons)
+      (dolist (b buttons)
+        (rary-panel--plist b '(:key :label :primary :hint) "button")
+        (let ((k (plist-get b :key)))
+          (rary-panel--need (and k (symbolp k) (not (memq k '(cancel change))) (not (memq k bkeys)))
+                            "button :key (a new symbol, not cancel or change)" b)
+          (push k bkeys))
+        (rary-panel--need (stringp (plist-get b :label)) "button :label" b)
+        (rary-panel--need (string-or-null-p (plist-get b :hint)) "button :hint" b))
+      (rary-panel--need (<= (cl-count-if (lambda (b) (plist-get b :primary)) buttons) 1)
+                        ":buttons (one primary button at most)" buttons))
+    (let ((f (plist-get spec :focus)))
+      (rary-panel--need (or (null f) (memq f keys)) ":focus (the key of an item)" f))
+    (nreverse items)))
+
+;;; State
+
+(defun rary-panel--item (key)
+  "Return the item KEY of the panel, or nil."
+  (cl-find key rary-panel--items :key (lambda (i) (plist-get i :key))))
+
+(defun rary-panel--choices (item)
+  "Return the rows or the options of ITEM."
+  (plist-get item (if (eq (plist-get item :type) 'choice) :rows :options)))
+
+(defun rary-panel--index (item)
+  "Return the index of the selected row or option of ITEM, or nil."
+  (let ((v (alist-get (plist-get item :key) rary-panel--values)))
+    (and v (cl-position v (rary-panel--choices item)
+                        :key (lambda (r) (plist-get r :value)) :test #'equal))))
+
+(defun rary-panel--focusable ()
+  "Return the keys of the items that take the focus, in order."
+  (cl-loop for i in rary-panel--items
+           when (memq (plist-get i :type) '(choice chips toggle)) collect (plist-get i :key)))
+
+(defun rary-panel--values ()
+  "Return the alist (KEY . VALUE) of all items with a value, in order."
+  (cl-loop for k in (rary-panel--focusable) collect (cons k (alist-get k rary-panel--values))))
+
+(defun rary-panel--vector ()
+  "Return the module vector of the panel."
+  (let ((spec rary-panel--spec)
+        (s (lambda (v) (or v ""))))
+    (vector
+     (plist-get spec :title) (funcall s (plist-get spec :subtitle)) (plist-get spec :icon)
+     (float (or (plist-get spec :width) 480)) (plist-get spec :anchor)
+     (vconcat
+      (mapcar
+       (lambda (sec)
+         (vector
+          (funcall s (plist-get sec :label))
+          (vconcat
+           (mapcar
+            (lambda (item)
+              (pcase (plist-get item :type)
+                ('choice (vector "choice"
+                                 (vconcat (mapcar (lambda (r)
+                                                    (vector (plist-get r :title)
+                                                            (funcall s (plist-get r :detail))
+                                                            (plist-get r :icon)
+                                                            (funcall s (plist-get r :badge))
+                                                            (and (plist-get r :disabled) t)))
+                                                  (plist-get item :rows)))
+                                 (rary-panel--index item)
+                                 (alist-get (plist-get item :key) rary-panel--scroll 0)))
+                ('chips (vector "chips"
+                                (vconcat (mapcar (lambda (o)
+                                                   (vector (plist-get o :label)
+                                                           (and (plist-get o :disabled) t)))
+                                                 (plist-get item :options)))
+                                (rary-panel--index item)))
+                ('toggle (vector "toggle" (plist-get item :label)
+                                 (funcall s (plist-get item :detail))
+                                 (alist-get (plist-get item :key) rary-panel--values)))
+                ('text (vector "text" (plist-get item :text)
+                               (symbol-name (or (plist-get item :face) 'normal))))
+                ('keys (vector "keys" (vconcat (mapcar (lambda (r) (vector (car r) (cdr r)))
+                                                       (plist-get item :rows)))))))
+            (plist-get sec :items)))))
+       (plist-get spec :sections)))
+     (vconcat (mapcar (lambda (b) (vector (plist-get b :label) (funcall s (plist-get b :hint))
+                                          (and (plist-get b :primary) t)))
+                      (plist-get spec :buttons)))
+     (funcall s (plist-get spec :footer))
+     (and rary-panel--focus
+          (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key)))))))
+
+(defun rary-panel--send ()
+  "Send the panel to the module and redraw.
+Return nil when an icon file cannot be read, else t."
+  (prog1 (rary-core-set-panel rary--board (rary-panel--vector))
+    (rary--schedule)))
+
+(defun rary-panel--scroll-to (item i)
+  "Scroll the choice ITEM so that its row I shows."
+  (let* ((key (plist-get item :key))
+         (first (alist-get key rary-panel--scroll 0))
+         (n (length (plist-get item :rows)))
+         (first (max 0 (min (- n rary-panel--max-rows)
+                            (cond ((< i first) i)
+                                  ((>= i (+ first rary-panel--max-rows)) (- i rary-panel--max-rows -1))
+                                  (t first))))))
+    (setf (alist-get key rary-panel--scroll) first)))
+
+(defun rary-panel--set (key value)
+  "Set the value of the item KEY to VALUE.
+When the value changes, send the panel, call the callback with
+`change' and return non-nil."
+  (unless (equal (alist-get key rary-panel--values) value)
+    (setf (alist-get key rary-panel--values) value)
+    (let ((item (rary-panel--item key)))
+      (when (eq (plist-get item :type) 'choice)
+        (rary-panel--scroll-to item (rary-panel--index item))))
+    (rary-panel--send)
+    (funcall rary-panel--callback 'change (rary-panel--values))
+    t))
+
+(defun rary-panel--finish (action)
+  "Close the panel, then call its callback with ACTION and the values."
+  (let ((callback rary-panel--callback)
+        (values (rary-panel--values)))
+    (rary-panel--close)
+    (funcall callback action values)))
+
+(defun rary-panel--press (key)
+  "Press the button KEY."
+  (rary-panel--finish key))
+
+(defun rary-panel--primary ()
+  "Return the key of the primary button, or nil."
+  (plist-get (cl-find-if (lambda (b) (plist-get b :primary)) (plist-get rary-panel--spec :buttons))
+             :key))
+
+;;; Motion
+
+(defun rary-panel--motion (open)
+  "Fade the panel in (OPEN non-nil) or out on the animation clock.
+At the end of the fade out, remove the panel from the module and
+turn off `rary-panel--mode'."
+  (let ((board rary--board)
+        (buffer (current-buffer))
+        (start (float-time))
+        (from rary-panel--alpha)
+        (time (if open rary-panel--open-time rary-panel--close-time)))
+    (when open
+      (setq rary-panel--alpha 0.0)
+      (rary-core-set-panel-fade board 0.0 rary-panel--rise))
+    (rary--animate
+     'rary-panel
+     (lambda (now)
+       (when now
+         (let* ((u (if (= now 1.0e+INF) 1.0 (min 1.0 (/ (- now start) time))))
+                (p (rary--ease-out u)))
+           (with-current-buffer buffer
+             (if open
+                 (rary-core-set-panel-fade board (setq rary-panel--alpha p)
+                                           (* rary-panel--rise (- 1.0 p)))
+               (rary-core-set-panel-fade board (setq rary-panel--alpha (* from (- 1.0 p))) 0.0)
+               (when (>= u 1.0)
+                 (rary-core-set-panel board nil)
+                 (rary-core-set-panel-hover board nil)
+                 (rary-core-set-panel-fade board 1.0 0.0)
+                 (setq rary-panel--alpha 0.0 rary-panel--hover nil)
+                 (rary-panel--mode -1)))
+             (rary--schedule))
+           (< u 1.0)))))))
+
+(defun rary-panel--close ()
+  "Forget the panel and fade it out.
+The keys and the mouse stay with the panel until the end of the fade."
+  (setq rary-panel--spec nil rary-panel--callback nil rary-panel--items nil
+        rary-panel--values nil rary-panel--scroll nil rary-panel--focus nil)
+  (rary-panel--motion nil))
+
+;;; Public API
+
+(defun rary-show-panel (spec callback)
+  "Show a panel on the current board and call CALLBACK on its actions.
+SPEC is a plist:
+
+- :title (a string), :subtitle (a string or nil), :icon (an absolute
+  SVG or PNG file name or nil), :width (logical pixels, 120 to 2000,
+  default 480), :footer (a short dim text at the bottom left or nil).
+- :anchor: nil (the panel is centered on the canvas and a scrim dims
+  the board), or a node ID (the panel is next to the node, with no
+  scrim).
+- :sections: a list of plists (:label STRING-OR-NIL :items ITEMS).
+  An item is one of:
+  (:type choice :key K :rows ROWS :value V): selectable rows.  A row
+    is a plist (:value V :title S :detail S :icon FILE :badge S
+    :disabled BOOL).  A list of more than 12 rows scrolls.
+  (:type chips :key K :options OPTIONS :value V): a segmented control.
+    An option is a plist (:value V :label S :disabled BOOL).
+  (:type toggle :key K :label S :detail S :value BOOL): a switch.
+  (:type text :text S :face dim|normal|code): a paragraph.  `code' is
+    in a mono font with a fill, 6 lines at most.
+  (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
+- :buttons: a list of plists (:key SYM :label S :primary BOOL :hint S)
+  at the bottom right.  One button at most is primary.  :hint is shown
+  dim after the label; a :hint of one character is also a key that
+  presses the button.
+- :focus: the key of the item that has the focus first (default: the
+  first choice, chips or toggle item).
+
+CALLBACK is called with ACTION and VALUES.  ACTION is the key of a
+pressed button, `cancel' (`<escape>', \\`C-g', a click out of the
+panel), or `change' after each change of a value.  VALUES is the
+alist (KEY . VALUE) of the choice, chips and toggle items.  A button
+or a cancel closes the panel before the call.  A value such as
+`custom' is a normal value: the client decides what to do with it.
+
+While the panel shows, the keys and the mouse of the board go to it:
+`TAB' and `S-TAB' move the focus, `<up>' and `<down>' move in a
+choice list, `<left>' and `<right>' in a segmented control, `SPC'
+turns a switch, `RET' presses the primary button, a digit 1 to 9
+selects that row of the focused choice list.  A double click on a row
+presses the primary button.  The keys of Emacs that the board does not
+bind still work.
+
+A bad SPEC signals an error and changes nothing.  A new panel replaces
+the panel that shows, with no call of its callback.  Return nil when
+an icon file cannot be read, else t."
+  (rary--check)
+  (cl-check-type callback function)
+  (let ((items (rary-panel--check spec)))
+    (setq rary-panel--spec spec
+          rary-panel--callback callback
+          rary-panel--items items
+          rary-panel--scroll nil
+          rary-panel--values (cl-loop for i in items
+                                      when (plist-get i :key)
+                                      collect (cons (plist-get i :key) (plist-get i :value)))
+          rary-panel--focus (or (plist-get spec :focus) (car (rary-panel--focusable))))
+    (dolist (i items)
+      (when (and (eq (plist-get i :type) 'choice) (rary-panel--index i))
+        (rary-panel--scroll-to i (rary-panel--index i))))
+    (setq rary-panel--hover nil)
+    (rary-core-set-panel-hover rary--board nil)
+    (rary-panel--mode 1)
+    (prog1 (rary-panel--send)
+      (rary-panel--motion t))))
+
+(defun rary-panel-update (spec)
+  "Change the panel that shows to SPEC, in place, with no motion.
+SPEC is as in `rary-show-panel'.  An item with a :value key takes that
+value; an item without it keeps its value when it is still good.  The
+focus stays on its item when that item still exists.  A bad SPEC
+signals an error and changes nothing.  Signal an error when no panel
+shows.  Return nil when an icon file cannot be read, else t."
+  (rary--check)
+  (unless rary-panel--spec
+    (error "No panel shows"))
+  (let* ((items (rary-panel--check spec))
+         (keys (delq nil (mapcar (lambda (i) (plist-get i :key)) items))))
+    (setq rary-panel--values
+          (cl-loop for i in items
+                   for k = (plist-get i :key)
+                   when k
+                   collect (cons k (cond ((plist-member i :value) (plist-get i :value))
+                                         ((and (assq k rary-panel--values)
+                                               (eq (plist-get (rary-panel--item k) :type) (plist-get i :type))
+                                               (or (eq (plist-get i :type) 'toggle)
+                                                   (cl-member (alist-get k rary-panel--values)
+                                                              (rary-panel--choices i)
+                                                              :key (lambda (r) (plist-get r :value))
+                                                              :test #'equal)))
+                                          (alist-get k rary-panel--values)))))
+          rary-panel--spec spec
+          rary-panel--items items
+          rary-panel--scroll (cl-remove-if-not (lambda (c) (memq (car c) keys)) rary-panel--scroll)
+          rary-panel--focus (if (memq rary-panel--focus (rary-panel--focusable))
+                                rary-panel--focus
+                              (or (plist-get spec :focus) (car (rary-panel--focusable)))))
+    (dolist (i items)
+      (when (and (eq (plist-get i :type) 'choice) (rary-panel--index i))
+        (rary-panel--scroll-to i (rary-panel--index i))))
+    ;; The one-character hints of the buttons can change.
+    (rary-panel--mode 1)
+    (rary-panel--send)))
+
+(defun rary-hide-panel ()
+  "Close the panel with its fade out, and do not call its callback.
+Do nothing when no panel shows."
+  (rary--check)
+  (when rary-panel--spec
+    (rary-panel--close)))
+
+(defun rary-panel ()
+  "Return the SPEC of the panel that shows, or nil."
+  (rary--check)
+  rary-panel--spec)
+
+(defun rary-panel-values ()
+  "Return the alist (KEY . VALUE) of the panel that shows, or nil."
+  (rary--check)
+  (and rary-panel--spec (rary-panel--values)))
+
+;;; Pointer
+
+(defun rary-panel--spot (px py)
+  "Return the part of the panel at canvas pixel PX, PY as (PART N I).
+PART is \"row\", \"chip\", \"toggle\", \"button\", \"\" (the rest
+of the panel) or \"outside\".  Return nil when the last frame drew no
+panel."
+  (let* ((w (rary-pixel-to-world px py))
+         (hit (rary-core-hit rary--board (car w) (cdr w) 0)))
+    (and hit (equal (aref hit 0) "panel")
+         (list (aref hit 1) (aref hit 2) (aref hit 3)))))
+
+(defun rary-panel--element (part n i)
+  "Return the element of `rary-hit' for the module hit PART N I.
+See `rary-hit'."
+  (let ((item (nth n rary-panel--items)))
+    (cond ((or (not rary-panel--spec) (equal part "outside")) nil)
+          ((equal part "") (list 'panel nil))
+          ((equal part "button")
+           (list 'panel 'button (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))
+          ((equal part "toggle") (list 'panel 'toggle (plist-get item :key)))
+          (t (list 'panel (plist-get item :type) (plist-get item :key)
+                   (plist-get (nth i (rary-panel--choices item)) :value))))))
+
+(defun rary-panel--hover-fn (hit px py)
+  "Show the hover look of the panel part or of the board title at PX, PY.
+HIT is the element of `rary-hit'.  This is in `rary-hover-functions'."
+  (let* ((spot (and rary-panel--spec px (rary-panel--spot px py)))
+         (v (and spot (member (car spot) '("row" "chip" "toggle" "button")) (vconcat spot))))
+    (unless (equal v rary-panel--hover)
+      (setq rary-panel--hover v)
+      (rary-core-set-panel-hover rary--board v)
+      (rary--schedule)))
+  (let ((on (equal hit '(title))))
+    (unless (eq on rary-panel--title-hover)
+      (setq rary-panel--title-hover on)
+      (rary-panel--send-title))))
+
+(add-hook 'rary-hover-functions #'rary-panel--hover-fn)
+
+(defun rary-panel--act (spot double)
+  "Act on a click on the panel part SPOT, a list (PART N I).
+DOUBLE non-nil: a double click; on a row it presses the primary button."
+  (pcase spot
+    ('nil nil)
+    (`("outside" . ,_) (rary-panel--finish 'cancel))
+    (`("row" ,n ,i)
+     (let ((item (nth n rary-panel--items)))
+       (setq rary-panel--focus (plist-get item :key))
+       (unless (rary-panel--set (plist-get item :key) (plist-get (nth i (plist-get item :rows)) :value))
+         (rary-panel--send))
+       (when (and double rary-panel--spec (rary-panel--primary))
+         (rary-panel--press (rary-panel--primary)))))
+    (`("chip" ,n ,i)
+     (let ((item (nth n rary-panel--items)))
+       (setq rary-panel--focus (plist-get item :key))
+       (unless (rary-panel--set (plist-get item :key) (plist-get (nth i (plist-get item :options)) :value))
+         (rary-panel--send))))
+    (`("toggle" ,n ,_)
+     (let ((key (plist-get (nth n rary-panel--items) :key)))
+       (setq rary-panel--focus key)
+       (rary-panel--set key (not (alist-get key rary-panel--values)))))
+    (`("button" ,n ,_)
+     (rary-panel--press (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))))
+
+(defun rary-panel-click (event)
+  "Act on the panel part under the mouse press EVENT, after its release.
+A click out of the panel cancels it."
+  (interactive "e")
+  (let* ((xy (rary--event-xy event))
+         (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy)))))
+    ;; The release of the press.  It must not reach the board.
+    (while (let ((ev (read-event)))
+             (and ev (or (mouse-movement-p ev)
+                         (memq 'down (event-modifiers ev))))))
+    (rary-panel--act spot (memq 'double (event-modifiers event)))))
+
+(defun rary-panel-wheel (event)
+  "Scroll the choice list under the wheel EVENT by one row."
+  (interactive "e")
+  (let* ((xy (rary--event-xy event))
+         (spot (and rary-panel--spec (rary-panel--spot (car xy) (cdr xy))))
+         (item (and (equal (car spot) "row") (nth (nth 1 spot) rary-panel--items))))
+    (when item
+      (let* ((key (plist-get item :key))
+             (n (length (plist-get item :rows)))
+             (up (memq (event-basic-type event) '(wheel-up mouse-4)))
+             (first (alist-get key rary-panel--scroll 0))
+             (new (max 0 (min (- n rary-panel--max-rows) (+ first (if up -1 1))))))
+        (unless (= new first)
+          (setf (alist-get key rary-panel--scroll) new)
+          (rary-panel--send))))))
+
+;;; Keys
+
+(defun rary-panel--focused ()
+  "Return the focused item, or nil."
+  (and rary-panel--focus (rary-panel--item rary-panel--focus)))
+
+(defun rary-panel-next-item (&optional back)
+  "Move the focus to the next item that takes the focus, or back with BACK."
+  (interactive)
+  (let* ((keys (rary-panel--focusable))
+         (k (length keys)))
+    (when keys
+      (let ((pos (or (cl-position rary-panel--focus keys) -1)))
+        (setq rary-panel--focus (nth (mod (+ pos (if back -1 1)) k) keys))
+        (rary-panel--send)))))
+
+(defun rary-panel-previous-item ()
+  "Move the focus to the previous item that takes the focus."
+  (interactive)
+  (rary-panel-next-item t))
+
+(defun rary-panel--step (item delta)
+  "Select the next enabled row or option of ITEM, DELTA away.
+DELTA is 1 or -1.  Without a selection, select the first enabled one."
+  (let* ((rows (rary-panel--choices item))
+         (n (length rows))
+         (i (rary-panel--index item))
+         (j (if i (+ i delta) 0)))
+    (while (and (>= j 0) (< j n) (plist-get (nth j rows) :disabled))
+      (setq j (+ j (if i delta 1))))
+    (when (and (>= j 0) (< j n))
+      (rary-panel--set (plist-get item :key) (plist-get (nth j rows) :value)))))
+
+(defun rary-panel-down (&optional up)
+  "Select the next row of the focused choice list, or the previous with UP.
+On another item, move the focus to the next or previous item."
+  (interactive)
+  (let ((item (rary-panel--focused)))
+    (if (eq (plist-get item :type) 'choice)
+        (rary-panel--step item (if up -1 1))
+      (rary-panel-next-item up))))
+
+(defun rary-panel-up ()
+  "Select the previous row of the focused choice list."
+  (interactive)
+  (rary-panel-down t))
+
+(defun rary-panel-right (&optional left)
+  "Select the next option of the focused segmented control.
+With LEFT, select the previous option."
+  (interactive)
+  (let ((item (rary-panel--focused)))
+    (when (eq (plist-get item :type) 'chips)
+      (rary-panel--step item (if left -1 1)))))
+
+(defun rary-panel-left ()
+  "Select the previous option of the focused segmented control."
+  (interactive)
+  (rary-panel-right t))
+
+(defun rary-panel-toggle ()
+  "Turn the focused switch on or off."
+  (interactive)
+  (let ((item (rary-panel--focused)))
+    (when (eq (plist-get item :type) 'toggle)
+      (rary-panel--set rary-panel--focus (not (alist-get rary-panel--focus rary-panel--values))))))
+
+(defun rary-panel-digit ()
+  "Select the row of the focused choice list that the digit key names."
+  (interactive)
+  (let* ((item (rary-panel--focused))
+         (row (and (eq (plist-get item :type) 'choice)
+                   (nth (- last-command-event ?1) (plist-get item :rows)))))
+    (when (and row (not (plist-get row :disabled)))
+      (rary-panel--set rary-panel--focus (plist-get row :value)))))
+
+(defun rary-panel-accept ()
+  "Press the primary button of the panel."
+  (interactive)
+  (when-let* ((key (and rary-panel--spec (rary-panel--primary))))
+    (rary-panel--press key)))
+
+(defun rary-panel-cancel ()
+  "Close the panel and call its callback with `cancel'."
+  (interactive)
+  (when rary-panel--spec
+    (rary-panel--finish 'cancel)))
+
+(defun rary-panel-hint-key ()
+  "Press the button whose one-character :hint is the key typed."
+  (interactive)
+  (when-let* ((b (cl-find-if (lambda (b) (equal (plist-get b :hint) (string last-command-event)))
+                             (plist-get rary-panel--spec :buttons))))
+    (rary-panel--press (plist-get b :key))))
+
+(defvar-keymap rary-panel-map
+  :doc "Keys of a board while a panel shows.
+`rary-panel--mode' adds the keys of the board to it, bound to `ignore'."
+  "<down-mouse-1>" #'rary-panel-click
+  "<double-down-mouse-1>" #'rary-panel-click
+  "<triple-down-mouse-1>" #'rary-panel-click
+  "<mouse-1>" #'ignore
+  "<double-mouse-1>" #'ignore
+  "<triple-mouse-1>" #'ignore
+  "<wheel-up>" #'rary-panel-wheel
+  "<wheel-down>" #'rary-panel-wheel
+  "<mouse-4>" #'rary-panel-wheel
+  "<mouse-5>" #'rary-panel-wheel
+  "TAB" #'rary-panel-next-item
+  "<backtab>" #'rary-panel-previous-item
+  "<down>" #'rary-panel-down
+  "<up>" #'rary-panel-up
+  "C-n" #'rary-panel-down
+  "C-p" #'rary-panel-up
+  "<right>" #'rary-panel-right
+  "<left>" #'rary-panel-left
+  "C-f" #'rary-panel-right
+  "C-b" #'rary-panel-left
+  "SPC" #'rary-panel-toggle
+  "RET" #'rary-panel-accept
+  "<return>" #'rary-panel-accept
+  "<escape>" #'rary-panel-cancel
+  "C-g" #'rary-panel-cancel
+  "1" #'rary-panel-digit "2" #'rary-panel-digit "3" #'rary-panel-digit
+  "4" #'rary-panel-digit "5" #'rary-panel-digit "6" #'rary-panel-digit
+  "7" #'rary-panel-digit "8" #'rary-panel-digit "9" #'rary-panel-digit)
+
+(defun rary-panel--shadow (map keymap &optional prefix)
+  "Bind in MAP to `ignore' each key of KEYMAP that MAP does not bind.
+PREFIX is the key of KEYMAP.  Prefix keys go down to their keys, so
+that the other keys of a prefix (for example \\`C-x b') still work."
+  (map-keymap
+   (lambda (ev def)
+     (unless (or (consp ev) (memq ev '(menu-bar tool-bar tab-bar)))
+       (let ((key (vconcat prefix (vector ev))))
+         (cond ((keymapp def) (rary-panel--shadow map def key))
+               ;; A number: a prefix of KEY is not bound yet, or is a key
+               ;; of the panel (then `define-key' signals an error).
+               ((let ((b (lookup-key map key))) (or (null b) (numberp b)))
+                (ignore-errors (define-key map key #'ignore)))))))
+   keymap))
+
+(define-minor-mode rary-panel--mode
+  "Give the keys and the mouse of the board to the panel.
+It is on while a panel shows and during its fade out.  The keys of the
+board are bound to `ignore'; the other keys of Emacs still work."
+  :lighter nil
+  (setq-local minor-mode-overriding-map-alist
+              (assq-delete-all 'rary-panel--mode minor-mode-overriding-map-alist))
+  (when rary-panel--mode
+    (let ((map (make-sparse-keymap)))
+      (set-keymap-parent map rary-panel-map)
+      ;; One-character hints of the buttons.
+      (dolist (b (plist-get rary-panel--spec :buttons))
+        (let ((h (plist-get b :hint)))
+          (when (and h (= (length h) 1))
+            (define-key map h #'rary-panel-hint-key))))
+      (when (current-local-map)
+        (rary-panel--shadow map (current-local-map)))
+      (push (cons 'rary-panel--mode map) minor-mode-overriding-map-alist))))
+
+;;; Board title
+
+(defun rary-panel--send-title ()
+  "Send the board title and its hover look to the module, and redraw."
+  (when rary--board
+    (pcase-let ((`(,title ,subtitle ,icon) rary-panel--title))
+      (prog1 (rary-core-set-board-title
+              rary--board (and title (vector title (or subtitle "") icon rary-panel--title-hover)))
+        (rary--schedule)))))
+
+(defun rary-set-board-title (title &optional subtitle icon)
+  "Show a pill with TITLE at the top left of the canvas.
+SUBTITLE is a dim text after the title, for example \"12 cards\", or
+nil.  ICON is an absolute SVG or PNG file name, drawn in the title
+color, or nil.  The title has an ellipsis after 360 logical pixels.
+The pill has the look of the toolbar.  A toolbar at the top left puts
+the pill at its right, and the pill never covers a toolbar at the top
+right.  A click on the pill runs `rary-board-title-functions' with the
+event; `rary-hit' gives (title) on it.  Nil TITLE removes the pill.
+Return nil when ICON cannot be read, else t."
+  (rary--check)
+  (unless (and (string-or-null-p title) (string-or-null-p subtitle) (string-or-null-p icon))
+    (error "Bad board title, need TITLE SUBTITLE ICON as strings or nil: %S"
+           (list title subtitle icon)))
+  (setq rary-panel--title (and title (list title subtitle icon)))
+  (rary-panel--send-title))
+
+;;; Empty hint
+
+(defun rary-panel--send-hint ()
+  "Send the empty hint at its opacity to the module, and redraw."
+  (pcase-let ((`(,title ,text ,keys) rary-panel--hint))
+    (rary-core-set-empty-hint
+     rary--board
+     (and rary-panel--hint (> rary-panel--hint-alpha 0)
+          (vector title (or text "")
+                  (vconcat (mapcar (lambda (k) (vector (car k) (cdr k))) keys))
+                  rary-panel--hint-alpha)))
+    (rary--schedule)))
+
+(defun rary-panel--hint-sync ()
+  "Fade the empty hint in when the board has no node, else out.
+This is in `rary--before-redraw-hook'.  It starts a fade only when the
+state changes."
+  (let ((on (and rary-panel--hint (zerop (hash-table-count rary--nodes)) t)))
+    (unless (eq on rary-panel--hint-on)
+      (setq rary-panel--hint-on on)
+      (let ((buffer (current-buffer))
+            (start (float-time))
+            (from rary-panel--hint-alpha)
+            (time (if on rary-panel--hint-in rary-panel--hint-out)))
+        (rary--animate
+         'rary-panel-hint
+         (lambda (now)
+           (when now
+             (let* ((u (if (= now 1.0e+INF) 1.0 (min 1.0 (/ (- now start) time))))
+                    (p (rary--ease-out u)))
+               (with-current-buffer buffer
+                 (setq rary-panel--hint-alpha (if on (+ from (* (- 1.0 from) p)) (* from (- 1.0 p))))
+                 (rary-panel--send-hint))
+               (< u 1.0)))))))))
+
+(defun rary-set-empty-hint (title text keys)
+  "Show a centered hint on the canvas while the board has no node.
+TITLE is a string (semibold, 20 points), TEXT a string (dim, it wraps
+at 420 logical pixels) or nil, KEYS a list of (KEY . LABEL) strings,
+shown as key caps in one row.  The hint fades in when the board has
+no node and out when a node comes (0.18 s and 0.14 s).  Nil TITLE
+removes the hint."
+  (rary--check)
+  (unless (and (string-or-null-p title) (string-or-null-p text) (proper-list-p keys)
+               (cl-every (lambda (k) (and (consp k) (stringp (car k)) (stringp (cdr k)))) keys))
+    (error "Bad empty hint, need TITLE TEXT ((KEY . LABEL) ...): %S" (list title text keys)))
+  (setq rary-panel--hint (and title (list title text keys)))
+  (if (not title)
+      (progn (rary-stop-animation 'rary-panel-hint)
+             (setq rary-panel--hint-on nil rary-panel--hint-alpha 0.0))
+    (add-hook 'rary--before-redraw-hook #'rary-panel--hint-sync nil t))
+  (rary-panel--send-hint)
+  (rary-panel--hint-sync))
+
+(provide 'rary-panel)
+;;; rary-panel.el ends here

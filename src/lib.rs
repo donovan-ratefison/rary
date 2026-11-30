@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use emacs::{defun, Env, Error, IntoLisp, Result, Value, Vector};
 use render::route::Link;
+use render::panel;
 use render::{Backdrop, ButtonState, Decor, Edge, EdgeKind, Fill, HudItem, ImageLabel, Ink, Node, NodeKind, Popover, Scene, Shape, Side, Theme, ToolButton, Toolbar, View};
 
 emacs::plugin_is_GPL_compatible!();
@@ -246,6 +247,137 @@ fn toolbar(v: Vector<'_>) -> Result<(Toolbar, bool)> {
     let buttons = (0..b.len()).map(|i| tool_button(b.get(i)?)).collect::<Result<Vec<_>>>()?;
     let ok = buttons.iter().all(|b| b.1);
     Ok((Toolbar { anchor, vertical, buttons: buttons.into_iter().map(|b| b.0).collect() }, ok))
+}
+
+/// The icon of the file name V (a string or nil), and false when the file cannot be read.
+fn icon(v: Value<'_>) -> Result<(Option<std::rc::Rc<image::Image>>, bool)> {
+    let file = v.into_rust::<Option<String>>()?;
+    let icon = file.as_ref().and_then(|f| image::load(std::path::Path::new(f)));
+    Ok((icon.clone(), file.is_none() || icon.is_some()))
+}
+
+/// The index V (nil or an integer below LEN).
+fn index(v: Value<'_>, len: usize, what: &str) -> Result<Option<usize>> {
+    match v.into_rust::<Option<i64>>()? {
+        None => Ok(None),
+        Some(i) if i >= 0 && (i as usize) < len => Ok(Some(i as usize)),
+        Some(i) => Err(Error::msg(format!("Bad {what} index {i}"))),
+    }
+}
+
+/// An item of a panel section (see `rary-core-set-panel`), and false when an icon file
+/// cannot be read.
+fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
+    let kind: String = v.get(0)?;
+    let mut ok = true;
+    let item = match kind.as_str() {
+        "choice" => {
+            let v = sized(v, 4, "Choice item")?;
+            let r: Vector = v.get(1)?;
+            let rows = (0..r.len())
+                .map(|i| {
+                    let r = sized(r.get(i)?, 5, "Choice row")?;
+                    let (icon, read) = icon(r.get(2)?)?;
+                    ok &= read;
+                    Ok(panel::Row { title: r.get(0)?, detail: r.get(1)?, icon, badge: r.get(3)?, disabled: r.get::<Value>(4)?.is_not_nil() })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if rows.is_empty() {
+                return Err(Error::msg("A choice item needs rows"));
+            }
+            let selected = index(v.get(2)?, rows.len(), "choice row")?;
+            let scroll = v.get::<i64>(3)?.max(0) as usize;
+            panel::Item::Choice { rows, selected, scroll }
+        }
+        "chips" => {
+            let v = sized(v, 3, "Chips item")?;
+            let o: Vector = v.get(1)?;
+            let options = (0..o.len())
+                .map(|i| {
+                    let o = sized(o.get(i)?, 2, "Chip")?;
+                    Ok(panel::Chip { label: o.get(0)?, disabled: o.get::<Value>(1)?.is_not_nil() })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if options.is_empty() {
+                return Err(Error::msg("A chips item needs options"));
+            }
+            let selected = index(v.get(2)?, options.len(), "chip")?;
+            panel::Item::Chips { options, selected }
+        }
+        "toggle" => {
+            let v = sized(v, 4, "Toggle item")?;
+            panel::Item::Toggle { label: v.get(1)?, detail: v.get(2)?, on: v.get::<Value>(3)?.is_not_nil() }
+        }
+        "text" => {
+            let v = sized(v, 3, "Text item")?;
+            let face = match v.get::<String>(2)?.as_str() {
+                "dim" => panel::Face::Dim,
+                "normal" => panel::Face::Normal,
+                "code" => panel::Face::Code,
+                f => return Err(Error::msg(format!("Bad text face {f}"))),
+            };
+            panel::Item::Text { text: v.get(1)?, face }
+        }
+        "keys" => {
+            let v = sized(v, 2, "Keys item")?;
+            let r: Vector = v.get(1)?;
+            let rows = (0..r.len())
+                .map(|i| {
+                    let r = sized(r.get(i)?, 2, "Key row")?;
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            panel::Item::Keys { rows }
+        }
+        k => return Err(Error::msg(format!("Bad panel item kind {k}"))),
+    };
+    Ok((item, ok))
+}
+
+/// [TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS] (see
+/// `rary-core-set-panel`), and false when an icon file cannot be read.
+fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
+    let v = sized(v, 9, "Panel")?;
+    let (icon, mut ok) = icon(v.get(2)?)?;
+    let width = num(v.get(3)?)?;
+    if !(120.0..=2000.0).contains(&width) {
+        return Err(Error::msg(format!("Bad panel width {width}")));
+    }
+    let anchor = v.get::<Option<Value>>(4)?.map(id).transpose()?;
+    let sv: Vector = v.get(5)?;
+    let mut sections = Vec::with_capacity(sv.len());
+    for i in 0..sv.len() {
+        let sec = sized(sv.get(i)?, 2, "Panel section")?;
+        let iv: Vector = sec.get(1)?;
+        let mut items = Vec::with_capacity(iv.len());
+        for k in 0..iv.len() {
+            let (item, read) = panel_item(iv.get(k)?)?;
+            ok &= read;
+            items.push(item);
+        }
+        sections.push(panel::Section { label: sec.get::<Option<String>>(0)?.unwrap_or_default(), items });
+    }
+    let bv: Vector = v.get(6)?;
+    let buttons = (0..bv.len())
+        .map(|i| {
+            let b = sized(bv.get(i)?, 3, "Panel button")?;
+            Ok(panel::PanelButton { label: b.get(0)?, hint: b.get::<Option<String>>(1)?.unwrap_or_default(), primary: b.get::<Value>(2)?.is_not_nil() })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let count = sections.iter().map(|s| s.items.len()).sum();
+    let focus = index(v.get(8)?, count, "focus item")?;
+    let p = panel::Panel {
+        title: v.get(0)?,
+        subtitle: v.get::<Option<String>>(1)?.unwrap_or_default(),
+        icon,
+        width,
+        anchor,
+        sections,
+        buttons,
+        footer: v.get::<Option<String>>(7)?.unwrap_or_default(),
+        focus,
+    };
+    Ok((p, ok))
 }
 
 fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
@@ -490,13 +622,21 @@ fn draw(board: i64, canvas: Value<'_>, width: i64, height: i64, view_x: Value<'_
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The toolbar is on top
-/// (["toolbar" KEY]), then the action bar (["actions" NODE-ID KEY]), then the popover.
+/// Return [TYPE ID PART] for the top element at world X, Y, or nil. The panel is on top
+/// (["panel" PART N I], PART "outside" out of it), then the toolbar (["toolbar" KEY]), the
+/// board title (["title"]), the action bar (["actions" NODE-ID KEY]) and the popover.
 #[defun]
 fn hit<'e>(env: &'e Env, board: i64, x: Value<'e>, y: Value<'e>, tolerance: Value<'e>) -> Result<Option<Value<'e>>> {
     let (x, y, tol) = (num(x)?, num(y)?, num(tolerance)?);
+    if let Some(spot) = with_board(board, |s| Ok(s.panel_hit(x, y)))? {
+        let (part, n, i) = spot.map_or(("outside", 0, 0), |(p, n, i)| (p.name(), n, i));
+        return env.vector(("panel", part, n as i64, i as i64)).map(Some);
+    }
     if let Some(key) = with_board(board, |s| Ok(s.toolbar_hit(x, y)))? {
         return env.vector(("toolbar", key)).map(Some);
+    }
+    if with_board(board, |s| Ok(s.title_hit(x, y)))? {
+        return env.vector(("title",)).map(Some);
     }
     if let Some((id, key)) = with_board(board, |s| Ok(s.actions_hit(x, y)))? {
         return env.vector(("actions", id, key)).map(Some);
@@ -654,6 +794,101 @@ fn set_toolbar(board: i64, toolbar: Option<Vector<'_>>) -> Result<bool> {
     with_board(board, |s| {
         s.toolbar = tb.map(|t| t.0);
         Ok(ok)
+    })
+}
+
+/// Set the panel [TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS], or remove
+/// it with nil. See docs/module-api.md, "Panel". Return nil when an icon file cannot be read,
+/// else t.
+#[defun]
+fn set_panel(board: i64, panel: Option<Vector<'_>>) -> Result<bool> {
+    let p = panel.map(self::panel).transpose()?;
+    let ok = p.as_ref().is_none_or(|p| p.1);
+    with_board(board, |s| {
+        s.chrome.set_panel(p.map(|p| p.0));
+        Ok(ok)
+    })
+}
+
+/// Set the part of the panel under the pointer: [PART N I] as `hit` gives it, or nil.
+#[defun]
+fn set_panel_hover(board: i64, hover: Option<Vector<'_>>) -> Result<()> {
+    let spot = hover
+        .map(|v| {
+            let v = sized(v, 3, "Panel hover")?;
+            let name: String = v.get(0)?;
+            let part = panel::Part::parse(&name).ok_or_else(|| Error::msg(format!("Bad panel part {name}")))?;
+            let (n, i) = (v.get::<i64>(1)?, v.get::<i64>(2)?);
+            if n < 0 || i < 0 {
+                return Err(Error::msg(format!("Bad panel hover {n} {i}")));
+            }
+            Ok((part, n as usize, i as usize))
+        })
+        .transpose()?;
+    with_board(board, |s| {
+        s.chrome.hover = spot;
+        Ok(())
+    })
+}
+
+/// Set the opacity ALPHA (0 to 1) of the panel and the scrim, and the RISE of the panel in
+/// logical pixels (it draws RISE pixels below its place).
+#[defun]
+fn set_panel_fade(board: i64, alpha: Value<'_>, rise: Value<'_>) -> Result<()> {
+    let (a, r) = (num(alpha)?, num(rise)?);
+    if !((0.0..=1.0).contains(&a) && r.is_finite() && r.abs() <= 100.0) {
+        return Err(Error::msg(format!("Bad panel fade {a} {r}")));
+    }
+    with_board(board, |s| {
+        s.chrome.alpha = a;
+        s.chrome.rise = r;
+        Ok(())
+    })
+}
+
+/// Set the board title pill [TITLE SUBTITLE ICON HOVER], or remove it with nil. Return nil
+/// when the icon file cannot be read, else t.
+#[defun]
+fn set_board_title(board: i64, title: Option<Vector<'_>>) -> Result<bool> {
+    let t = title
+        .map(|v| {
+            let v = sized(v, 4, "Board title")?;
+            let (icon, ok) = icon(v.get(2)?)?;
+            let t = render::panel::BoardTitle { title: v.get(0)?, subtitle: v.get::<Option<String>>(1)?.unwrap_or_default(), icon, hover: v.get::<Value>(3)?.is_not_nil() };
+            Ok::<_, Error>((t, ok))
+        })
+        .transpose()?;
+    let ok = t.as_ref().is_none_or(|t| t.1);
+    with_board(board, |s| {
+        s.chrome.title = t.map(|t| t.0);
+        Ok(ok)
+    })
+}
+
+/// Set the empty hint [TITLE TEXT KEYS ALPHA], KEYS a vector of [KEY LABEL], or remove it
+/// with nil.
+#[defun]
+fn set_empty_hint(board: i64, hint: Option<Vector<'_>>) -> Result<()> {
+    let h = hint
+        .map(|v| {
+            let v = sized(v, 4, "Empty hint")?;
+            let kv: Vector = v.get(2)?;
+            let keys = (0..kv.len())
+                .map(|i| {
+                    let k = sized(kv.get(i)?, 2, "Empty hint key")?;
+                    Ok((k.get(0)?, k.get(1)?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let alpha = num(v.get(3)?)?;
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err(Error::msg(format!("Bad empty hint alpha {alpha}")));
+            }
+            Ok(render::panel::EmptyHint { title: v.get(0)?, text: v.get(1)?, keys, alpha })
+        })
+        .transpose()?;
+    with_board(board, |s| {
+        s.chrome.hint = h;
+        Ok(())
     })
 }
 
