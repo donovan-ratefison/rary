@@ -36,6 +36,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The animation clock waits at least 2 ms before its next frame. A frame longer than 1/60 s made a timer that was due at once: Emacs did not paint or read keys until the animation ended (a frozen screen of about 1 s at the start of a long animation).
+
 - `rary-fx` makes no ghost for a node that `rary-fade-node` faded to 0 or for its edges (the node came back at full opacity, then faded out), and no ghost under `rary-inhibit-change-hooks`.
 - A decor rectangle with round corners that the view cuts keeps its corner radius near the canvas edges.
 - Animated image nodes: the node keys `:frames` (a list of image files), `:fps` and `:phase`. The module picks the frame from the board clock (`rary-core-set-node-frames`). Board files, undo, copy and `rary-add-nodes` keep the keys.

@@ -2180,8 +2180,11 @@ animations at their end state and stop the clock."
                            ((and focus (rary--ambient-p))
                             (when-let* ((rate (rary--ambient-rate))) (/ 1.0 rate))))))
             (when dt
+              ;; At least 2 ms: a frame longer than DT would else make a
+              ;; timer that is due at once, and Emacs would not paint the
+              ;; frame or read the keys until the animation ends.
               (setq rary--anim-timer
-                    (run-with-timer (max 0 (- (+ now dt) (float-time))) nil
+                    (run-with-timer (max 0.002 (- (+ now dt) (float-time))) nil
                                     #'rary--tick buffer)))))))))
 
 (defun rary--animate (key fn)
