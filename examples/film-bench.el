@@ -32,7 +32,8 @@
 (defvar rary-film-bench--times nil "Start times of the module renders, the last first.")
 
 (defun rary-film-bench--count (&rest _)
-  "Count one module render.  This is an advice on `rary-core-render'."
+  "Count one module render.
+This is an advice on `rary-core-render' and `rary-core-render-partial'."
   (push (float-time) rary-film-bench--times)
   (setq rary-film-bench--renders (1+ rary-film-bench--renders)))
 
@@ -109,13 +110,15 @@ with the frames per second of the clock and the count of renders."
   (setq rary-film-bench--renders 0 rary-film-bench--times nil)
   (let ((start (float-time)) (ticks 0) (gc gc-elapsed) (gcs gcs-done))
     (advice-add 'rary-core-render :before #'rary-film-bench--count)
+    (advice-add 'rary-core-render-partial :before #'rary-film-bench--count)
     (unwind-protect
         (progn
           (funcall start-fn)
           (while (assoc key rary--anims)
             (sit-for 0.001)
             (setq ticks (1+ ticks))))
-      (advice-remove 'rary-core-render #'rary-film-bench--count))
+      (advice-remove 'rary-core-render #'rary-film-bench--count)
+      (advice-remove 'rary-core-render-partial #'rary-film-bench--count))
     (let* ((total (- (float-time) start))
            (times (reverse rary-film-bench--times))
            ;; Gaps between two renders in time order, in ms.

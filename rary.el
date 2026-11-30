@@ -58,6 +58,8 @@
 (declare-function rary-core-set-overlay "rary-core" (board rect line))
 (declare-function rary-core-set-theme "rary-core" (board theme))
 (declare-function rary-core-render "rary-core" (board canvas width height view-x view-y zoom))
+(declare-function rary-core-render-partial "rary-core" (board canvas width height view-x view-y zoom))
+(declare-function rary-core-set-dirty-overlay "rary-core" (board flag))
 (declare-function rary-core-hit "rary-core" (board x y tolerance))
 (declare-function rary-core-text-height "rary-core" (board id))
 (declare-function rary-core-text-index-at "rary-core" (board id x y))
@@ -453,6 +455,21 @@ same hue with a contrast of 3 to 6.5.  The stored color does not
 change.  Set it before the board shows, or reload the theme."
   :type 'boolean)
 
+(defcustom rary-full-redraw nil
+  "Non-nil means that each frame draws the whole board.
+Nil means that a frame with the same view and canvas size as the last
+frame draws only the parts of the board that changed (the module
+finds them), and the other pixels stay.  Set it to t to compare the
+two ways."
+  :type 'boolean)
+
+(defcustom rary-show-dirty nil
+  "Non-nil means that each frame shows the parts of the board that it drew.
+A frame that draws only some parts paints them in a translucent color.
+A frame that draws the whole board paints a border around the canvas.
+This is a debug aid: see `rary-full-redraw'."
+  :type 'boolean)
+
 (defcustom rary-appearance-button t
   "Non-nil means that boards show the appearance button.
 The button is a round button with a sun or a moon at the top right of
@@ -592,6 +609,11 @@ A step is a list of entries, the newest first.  An entry is a list
 (defvar-local rary--anims nil
   "Running animations, an alist (KEY . FUNCTION).  See `rary--animate'.")
 (defvar-local rary--anim-timer nil "Timer of the next animation frame, or nil.")
+(defvar-local rary--last-render nil
+  "The canvas size and the view (WIDTH HEIGHT X Y ZOOM) of the last draw.
+A draw with the same values can be partial: see `rary-full-redraw'.")
+(defvar-local rary--dirty-overlay nil
+  "The value of `rary-show-dirty' that the module has.")
 (defvar-local rary--view-goal nil
   "Target view (X Y ZOOM) of the last view animation.
 `rary-set-view' sets it to nil.")
@@ -2065,8 +2087,15 @@ stays dirty: `rary--shown' draws it when a window shows it again."
     (when win
       (setq rary--dirty nil))
     (when (and win (display-graphic-p (window-frame win)))
-      (prog1 (rary-core-render rary--board rary--canvas (rary--width) (rary--height)
-                               rary--view-x rary--view-y (* rary--zoom rary--scale))
+      (unless (eq rary-show-dirty rary--dirty-overlay)
+        (setq rary--dirty-overlay rary-show-dirty)
+        (rary-core-set-dirty-overlay rary--board rary-show-dirty))
+      (prog1 (let* ((key (list (rary--width) (rary--height) rary--view-x rary--view-y
+                               (* rary--zoom rary--scale)))
+                    (partial (and (not rary-full-redraw) (equal key rary--last-render))))
+               (setq rary--last-render key)
+               (apply (if partial #'rary-core-render-partial #'rary-core-render)
+                      rary--board rary--canvas key))
         (canvas-refresh rary--canvas)
         ;; An animated image came into the view: start the clock.
         (unless (or rary--anim-timer (eq rary--in-tick (current-buffer)))
