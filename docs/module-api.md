@@ -607,8 +607,13 @@ Look (all colors come from the theme, so light and dark themes both work):
   image label look, the text threshold, the dark tones, the flow style or
   the minimap switch changed, during a theme crossfade, when two nodes or
   two edges changed their order, when more than 32 edges of the draw groups
-  changed, and when the dirty region covers more than 40 % of the canvas
-  (for example the focus fade of all other elements).
+  changed, when more than 96 nodes and edges changed, and when the dirty
+  region covers more than 40 % of the canvas (for example the focus fade
+  of all other elements). The first draw after a change of the view or
+  the look is full too: the draw of a new view keeps only the view, so
+  that the frames of a pan or a zoom do not pay for the copy, and the next
+  draw makes the copy. The boxes of the copy are made only when a partial
+  frame needs them.
 - How: the frame draws into a copy of the canvas (one more buffer of the
   canvas size) without a clip, the nodes and edges out of the region
   skipped, then copies the region to the canvas. The background, the
