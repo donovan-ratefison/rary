@@ -46,6 +46,10 @@ bench-film: build
 	  -l film-bench --eval "(run-with-timer 1 nil (lambda () (rary-film-bench) (kill-emacs 0)))"; \
 	  rm -f rary.elc rary-text.elc rary-showcase.elc examples/film-bench.elc
 
+# A send dialog, a help panel, a board title and an empty hint.
+panel-demo: build
+	$(EMACS) -Q -L . -l examples/panel-demo.el -f rary-panel-demo
+
 live-demo: build
 	$(EMACS) -Q -L . -l rary-live -f rary-live-demo
 

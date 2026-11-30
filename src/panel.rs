@@ -200,8 +200,14 @@ const RING_W: f64 = 2.0;
 const RING_GAP: f64 = 2.0;
 const MARGIN: f64 = 16.0;
 const ANCHOR_GAP: f64 = 10.0;
-/// The panel shadow: (y offset, spread, opacity). It reaches SHADOW_PX out of the panel.
-const PANEL_SHADOW: [(f64, f64, f64); 4] = [(1.0, 1.0, 0.06), (4.0, 4.0, 0.05), (12.0, 12.0, 0.04), (24.0, 22.0, 0.03)];
+/// The panel shadow: a tight contact layer, then STEPS layers that grow by 2 logical pixels
+/// and go down by 1.25, each with a small opacity, so that the edge is soft. It reaches
+/// SHADOW_PX out of the panel.
+pub(super) fn panel_shadow(s: f64) -> Vec<(f64, f64, f64)> {
+    let mut v = vec![(s.round(), s.round(), 0.05)];
+    v.extend((1..=14).map(|i| ((i as f64 * 1.25 * s).round(), (i as f64 * 2.0 * s).round(), 0.009)));
+    v
+}
 const SHADOW_PX: f64 = 48.0;
 /// Opacity of the scrim in a light and a dark theme.
 const SCRIM_LIGHT: f64 = 0.24;
@@ -259,6 +265,17 @@ fn scaled(font: &pango::FontDescription, k: f64) -> pango::FontDescription {
     f
 }
 
+/// What the look of the chrome depends on, besides the theme and the scale (see
+/// `Scene::chrome_key`).
+#[derive(PartialEq)]
+pub(super) struct ChromeKey {
+    generation: u64,
+    hover: Option<Spot>,
+    fade: (u64, u64),
+    title: Option<(String, String, Option<u64>, bool)>,
+    hint: Option<(String, String, Vec<(String, String)>, u64)>,
+}
+
 /// The fonts of the chrome: normal, semibold, the panel title, small, small semibold, mono.
 struct Fonts {
     normal: pango::FontDescription,
@@ -270,16 +287,22 @@ struct Fonts {
 }
 
 impl Scene {
+    /// The fonts of the chrome: the family "Sans" (the user interface font of the system) at
+    /// the size of the theme font, and "Monospace" for the code and the keys.
     fn chrome_fonts(&self) -> Fonts {
-        let mut mono = scaled(&self.font, 0.92);
-        mono.set_family("Monospace");
+        let family = |f: &pango::FontDescription, name: &str| {
+            let mut f = f.clone();
+            f.set_family(name);
+            f
+        };
+        let (normal, bold) = (family(&self.font, "Sans"), family(&self.bold, "Sans"));
         Fonts {
-            normal: self.font.clone(),
-            bold: self.bold.clone(),
-            title: scaled(&self.bold, 1.15),
-            small: scaled(&self.font, 0.85),
-            small_bold: scaled(&self.bold, 0.85),
-            mono,
+            title: scaled(&bold, 1.15),
+            small: scaled(&normal, 0.88),
+            small_bold: scaled(&bold, 0.88),
+            mono: family(&scaled(&self.font, 0.92), "Monospace"),
+            normal,
+            bold,
         }
     }
 
@@ -614,15 +637,18 @@ impl Scene {
                     return None;
                 }
                 let gap = ANCHOR_GAP * s;
-                let x = if width - w > 2.0 * m { ((nx0 + nx1 - w) / 2.0).clamp(m, width - m - w) } else { (width - w) / 2.0 };
-                let y = if ny0 - gap - h >= m {
-                    ny0 - gap - h
-                } else if ny1 + gap + h <= height - m || height - h <= 2.0 * m {
-                    ny1 + gap
+                let fit = |lo: f64, hi: f64, v: f64| if hi - lo > 0.0 { v.clamp(lo, hi) } else { lo.max(0.0) };
+                let x = fit(m, width - m - w, (nx0 + nx1 - w) / 2.0);
+                if ny0 - gap - h >= m {
+                    (x, ny0 - gap - h)
+                } else if ny1 + gap + h <= height - m {
+                    (x, ny1 + gap)
                 } else {
-                    height - m - h
-                };
-                (x, y)
+                    // No room above or below: at the right of the node, else at its left.
+                    let y = fit(m, height - m - h, (ny0 + ny1 - h) / 2.0);
+                    let side = if nx1 + gap + w <= width - m { nx1 + gap } else if nx0 - gap - w >= m { nx0 - gap - w } else { x };
+                    (side, y)
+                }
             }
         };
         let rise = (self.chrome.rise * s).round();
@@ -634,24 +660,35 @@ impl Scene {
         self.chrome.panel_map = None;
         let scrim = self.scrim();
         if scrim > 0.0 {
+            // A fill of whole pixels: the clip to the region of a partial frame keeps its pixels.
+            cr.save()?;
+            self.clip_to_region(cr);
             cr.rectangle(0.0, 0.0, width, height);
             rgba(cr, 0x000000, scrim);
             cr.fill()?;
+            cr.restore()?;
         }
         let Some(([x, y, w, h], list)) = self.panel_place(width, height, view) else { return Ok(()) };
-        let (s, t) = (self.pixel_scale, self.theme.clone());
+        let s = self.pixel_scale;
+        let at = |v: f64, o: f64| o + v * s;
+        let z = view.zoom;
+        let world = |[bx, by, bw, bh]: [f64; 4]| [at(bx, x) / z + view.x, at(by, y) / z + view.y, (at(bx, x) + bw * s) / z + view.x, (at(by, y) + bh * s) / z + view.y];
+        let hits = list.hits.iter().map(|(spot, b)| (*spot, world(*b))).collect();
+        self.chrome.panel_map = Some((world([0.0, 0.0, list.w, list.h]), hits));
+        // A partial frame out of the panel and its shadow does not draw it.
+        let m = SHADOW_PX * s;
+        if !self.in_region([x - m, y - m, x + w + m, y + h + m]) {
+            return Ok(());
+        }
+        let t = self.theme.clone();
         let alpha = self.chrome.alpha.min(1.0);
         if alpha < 1.0 {
             cr.push_group();
         }
         let k = if tone::dark(t.background) { 2.5 } else { 1.0 };
         let r = RADIUS * s;
-        for &(dy, spread, a) in &PANEL_SHADOW {
-            let (d, sp) = (dy * s, spread * s);
-            rounded(cr, x - sp, y - sp + d, w + 2.0 * sp, h + 2.0 * sp, r + sp);
-            rgba(cr, 0x000000, a * k);
-            cr.fill()?;
-        }
+        let frame = self.frame;
+        self.halo(r.round(), 3)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
         let lw = s.round().max(1.0);
         rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, r - lw / 2.0);
         rgb(cr, t.fill);
@@ -659,7 +696,6 @@ impl Scene {
         rgba(cr, t.border, if tone::dark(t.background) { 1.0 } else { 0.8 });
         cr.set_line_width(lw);
         cr.stroke()?;
-        let at = |v: f64, o: f64| o + v * s;
         for op in &list.ops {
             match op {
                 Op::Fill([bx, by, bw, bh], br, c, a) => {
@@ -702,10 +738,6 @@ impl Scene {
             cr.pop_group_to_source()?;
             cr.paint_with_alpha(alpha)?;
         }
-        let z = view.zoom;
-        let world = |[bx, by, bw, bh]: [f64; 4]| [at(bx, x) / z + view.x, at(by, y) / z + view.y, (at(bx, x) + bw * s) / z + view.x, (at(by, y) + bh * s) / z + view.y];
-        let hits = list.hits.iter().map(|(spot, b)| (*spot, world(*b))).collect();
-        self.chrome.panel_map = Some((world([0.0, 0.0, list.w, list.h]), hits));
         Ok(())
     }
 
@@ -811,7 +843,7 @@ impl Scene {
         let hint = self.chrome.hint.as_ref().filter(|h| h.alpha > 0.0)?;
         let (s, t) = (self.pixel_scale, &self.theme);
         let f = self.chrome_fonts();
-        let mut big = self.bold.clone();
+        let mut big = f.bold.clone();
         big.set_size((HINT_TITLE_PT * pango::SCALE as f64) as i32);
         let mut texts = Vec::new();
         let (tl, tw, th) = self.line(&big, &hint.title, HINT_TEXT_W + 120.0, false);
@@ -881,6 +913,19 @@ impl Scene {
             cr.paint_with_alpha(alpha)?;
         }
         Ok(())
+    }
+
+    /// The state of the chrome that its look depends on: a frame with the same key and the
+    /// same boxes does not draw the chrome again.
+    pub(super) fn chrome_key(&self) -> ChromeKey {
+        let c = &self.chrome;
+        ChromeKey {
+            generation: c.generation,
+            hover: c.hover,
+            fade: (c.alpha.to_bits(), c.rise.to_bits()),
+            title: c.title.as_ref().map(|t| (t.title.clone(), t.subtitle.clone(), t.icon.as_ref().map(|i| i.id()), t.hover)),
+            hint: c.hint.as_ref().map(|h| (h.title.clone(), h.text.clone(), h.keys.clone(), h.alpha.to_bits())),
+        }
     }
 
     /// The canvas boxes [X0 Y0 X1 Y1] of the chrome for the partial redraw: the panel with its
@@ -1094,6 +1139,10 @@ mod tests {
         assert!(d[5].is_none() && d[8].is_none());
         // With the scrim in place, a hover is a partial frame.
         assert!(d[6].is_some() && d[7].is_some());
+        // An open panel that does not change draws nothing.
+        s.chrome.set_panel(Some(send_panel(None)));
+        let d = partial_equals_full(&mut s, vec![Box::new(|_| {})]);
+        assert_eq!(d[0], Some(Vec::new()));
     }
 
     #[test]
@@ -1110,6 +1159,14 @@ mod tests {
         let (b, _) = s.chrome.panel_map.clone().unwrap();
         assert_eq!(b[3], 490.0);
         assert_eq!(b[0], 400.0 - 240.0);
+        // A node in the middle of a short canvas: at its right side, or its left side.
+        for (x, side) in [(100.0, 310.0), (600.0, 600.0 - 10.0 - 480.0)] {
+            let mut t = Scene::default();
+            t.put_node(Node { id: "a".into(), x, y: 150.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+            t.chrome.set_panel(Some(send_panel(Some("a"))));
+            render(&mut t, 900, 400);
+            assert_eq!(t.chrome.panel_map.as_ref().unwrap().0[0], side);
+        }
         // Half opacity: the panel fill mixes with the background; the rise moves it down.
         s.chrome.alpha = 0.5;
         s.chrome.rise = 8.0;

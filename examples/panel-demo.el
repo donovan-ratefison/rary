@@ -1,0 +1,174 @@
+;;; panel-demo.el --- A send dialog, a help panel, a board title and an empty hint  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run with `make panel-demo', or:
+;;
+;;   emacs -Q -L . -l examples/panel-demo.el -f rary-panel-demo
+;;
+;; A board with some cards, a title pill at the top left and a send
+;; dialog in the look of the Toko client.  On the board: `s' shows the
+;; send dialog, `a' shows it next to the selected card, `?' (or a click
+;; on the title) shows the help panel, `E' empties the board to show
+;; the empty hint, `n' adds a card.  The dialog changes its preview
+;; when the context changes.
+
+;;; Code:
+
+(require 'rary)
+(require 'rary-panel)
+
+(defconst rary-panel-demo--icons
+  (expand-file-name "../icons/" (file-name-directory (or load-file-name buffer-file-name)))
+  "Directory of the icons of rary.")
+
+(defun rary-panel-demo--preview (context)
+  "Return the prompt preview for the CONTEXT value."
+  (pcase context
+    ('card "Refactor the parser of the board files.\nKeep the format of version 1.")
+    ('last "Refactor the parser of the board files.\nKeep the format of version 1.\n\nLast exchange:\n> The reader fails on a node without :w.\n< I added a default width of 220.")
+    (_ "Refactor the parser of the board files.\nKeep the format of version 1.\n\nWhole chain (4 cards):\n1. Read the spec of the board files\n2. List the keys of a node\n3. Add the default width\n4. Test the reader on old files")))
+
+(defun rary-panel-demo--send-spec (&optional context anchor)
+  "Return the spec of the send dialog with CONTEXT, next to ANCHOR or centered."
+  (let ((context (or context 'card)))
+    (list
+     :title "Send \"Refactor the parser\""
+     :subtitle "The agent gets the card and the context that you pick."
+     :icon (expand-file-name "send.svg" rary-panel-demo--icons)
+     :anchor anchor
+     :width 500
+     :sections
+     `((:label "Agent"
+        :items ((:type choice :key agent :value claude
+                 :rows ((:value claude :title "claude" :detail "Continues conversation c3039ab9" :badge "idle")
+                        (:value pi :title "pi" :detail "New conversation" :badge "2 queued")
+                        (:value custom :title "Custom..." :detail "Type a command")))))
+       (:label "Model"
+        :items ((:type chips :key model :value default
+                 :options ((:value default :label "Default") (:value opus :label "opus")
+                           (:value sonnet :label "sonnet") (:value haiku :label "haiku")
+                           (:value custom :label "Custom...")))))
+       (:label "Context"
+        :items ((:type chips :key context :value ,context
+                 :options ((:value card :label "This card") (:value last :label "Last exchange")
+                           (:value chain :label "Whole chain")))
+                (:type toggle :key clear :label "Clear context first"
+                 :detail "The agent forgets the conversation before this prompt.")))
+       (:label "When"
+        :items ((:type chips :key when :value now
+                 :options ((:value now :label "Now") (:value hour :label "In 1 hour")
+                           (:value tomorrow :label "Tomorrow 9:00") (:value pick :label "Pick a time...")))))
+       (:label "Prompt"
+        :items ((:type text :face code :text ,(rary-panel-demo--preview context)))))
+     :buttons '((:key cancel-button :label "Cancel" :hint "Esc")
+                (:key send :label "Send" :hint "RET" :primary t))
+     :footer "Tab moves between the fields")))
+
+(defun rary-panel-demo--send-callback (action values)
+  "Answer the send dialog: ACTION and VALUES as `rary-show-panel' gives them."
+  (pcase action
+    ('change (let ((spec (copy-tree (rary-panel-demo--send-spec (alist-get 'context values)
+                                                                (plist-get (rary-panel) :anchor)))))
+               ;; Keep the values of the user: drop the :value keys of the spec.
+               (dolist (sec (plist-get spec :sections))
+                 (dolist (item (plist-get sec :items))
+                   (cl-remf item :value)))
+               (rary-panel-update spec)))
+    ('send (message "Send to %s, model %s, context %s, %s"
+                    (alist-get 'agent values) (alist-get 'model values)
+                    (alist-get 'context values) (alist-get 'when values)))
+    (_ (message "Canceled"))))
+
+(defun rary-panel-demo-send (&optional anchored)
+  "Show the send dialog: centered, or next to the selected card with ANCHORED."
+  (interactive "P")
+  (let ((anchor (and anchored (car (rary-selected-nodes)))))
+    (rary-show-panel (rary-panel-demo--send-spec nil anchor) #'rary-panel-demo--send-callback)))
+
+(defun rary-panel-demo-send-here ()
+  "Show the send dialog next to the selected card (or the first card)."
+  (interactive)
+  (unless (rary-selected-nodes)
+    (rary-select (list (rary-node-id (car (rary-nodes))))))
+  (rary-panel-demo-send t))
+
+(defun rary-panel-demo-help (&rest _)
+  "Show the help panel with the keys of the demo."
+  (interactive)
+  (rary-show-panel
+   (list :title "Keys of this board"
+         :subtitle "rary panel demo"
+         :width 440
+         :sections '((:label "Panels"
+                      :items ((:type keys :rows (("s" . "Send dialog, centered")
+                                                 ("a" . "Send dialog next to the selected card")
+                                                 ("?" . "This help")
+                                                 ("E" . "Empty the board")))))
+                     (:label "In a panel"
+                      :items ((:type keys :rows (("TAB" . "Next field")
+                                                 ("Up Down" . "Move in a list")
+                                                 ("Left Right" . "Move in a segmented control")
+                                                 ("SPC" . "Turn a switch")
+                                                 ("RET" . "Primary button")
+                                                 ("Esc" . "Close"))))))
+         :buttons '((:key close :label "Close" :hint "RET" :primary t)))
+   #'ignore))
+
+(defun rary-panel-demo-empty ()
+  "Delete all cards: the empty hint shows."
+  (interactive)
+  (rary-clear)
+  (rary-set-board-title "Refactor sprint" "0 cards" (expand-file-name "board.svg" rary-panel-demo--icons)))
+
+(defun rary-panel-demo--count (&rest _)
+  "Show the card count in the board title."
+  (rary-set-board-title "Refactor sprint" (format "%d cards" (length (rary-nodes)))
+                        (expand-file-name "board.svg" rary-panel-demo--icons)))
+
+(defvar-keymap rary-panel-demo-mode-map
+  :doc "Keys of the panel demo."
+  "s" #'rary-panel-demo-send
+  "a" #'rary-panel-demo-send-here
+  "?" #'rary-panel-demo-help
+  "E" #'rary-panel-demo-empty)
+
+(define-minor-mode rary-panel-demo-mode
+  "Keys of the panel demo board."
+  :lighter " Demo")
+
+(defun rary-panel-demo ()
+  "Show a board with a title pill, an empty hint and the send dialog."
+  (interactive)
+  (when-let* ((old (get-buffer "*rary panel demo*")))
+    (kill-buffer old))
+  (let ((buf (rary-board-create "*rary panel demo*")))
+    (switch-to-buffer buf)
+    (with-current-buffer buf
+      (rary-panel-demo-mode 1)
+      (let ((titles '("Read the spec of the board files" "List the keys of a node"
+                      "Add the default width" "Test the reader on old files"
+                      "Refactor the parser" "Write the changelog")))
+        (dotimes (i (length titles))
+          (rary-add-node :x (* (% i 3) 300) :y (* (/ i 3) 190) :title (nth i titles)
+                         :text "A step of the refactor sprint."))
+        (dotimes (i (1- (length titles)))
+          (unless (= (% (1+ i) 3) 0)
+            (rary-add-edge (rary-node-id (nth i (rary-nodes))) (rary-node-id (nth (1+ i) (rary-nodes))))))))
+    (with-current-buffer buf
+      (rary-set-empty-hint "An empty board"
+                           "Add a card to start. Paste text from another program to make a card of it."
+                           '(("n" . "New card") ("C-y" . "Paste") ("?" . "Help")))
+      (rary-panel-demo--count)
+      (add-hook 'rary-change-functions #'rary-panel-demo--count nil t)
+      (add-hook 'rary-board-title-functions #'rary-panel-demo-help nil t)
+      (rary--fit (selected-window))
+      (apply #'rary-set-view (rary-fit-target 120 1.0))
+      (run-with-timer 0.5 nil (lambda () (when (buffer-live-p buf)
+                                          (with-current-buffer buf (rary-panel-demo-send))))))
+    buf))
+
+(provide 'panel-demo)
+;;; panel-demo.el ends here

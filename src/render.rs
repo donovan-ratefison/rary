@@ -2109,8 +2109,8 @@ impl Scene {
         Ok(())
     }
 
-    /// The shadow (KIND 0), the glow (KIND 1) or the lift shadow (KIND 2) for the corner
-    /// radius R in pixels.
+    /// The shadow (KIND 0), the glow (KIND 1), the lift shadow (KIND 2) or the panel shadow
+    /// (KIND 3) for the corner radius R in pixels.
     fn halo(&mut self, r: f64, kind: u8) -> Result<&mut Halo, cairo::Error> {
         let s = self.pixel_scale;
         let t = &self.theme;
@@ -2126,6 +2126,7 @@ impl Scene {
         let layers: Vec<_> = match kind {
             1 => GLOW.iter().map(|&(w, a)| (0.0, whole(w), a)).collect(),
             0 => SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
+            3 => panel::panel_shadow(s),
             _ => LIFT_SHADOW.iter().map(|&(dy, w, a)| (whole(dy), whole(w), a)).collect(),
         };
         // ponytail: a small cache that drops all sprites when it is full; a zoom makes at most
