@@ -2796,7 +2796,13 @@ impl Scene {
             };
             // An image fades with its opacity: it has no theme colors.
             let alpha = self.slots[i].alpha * fx.alpha * if kind == NodeKind::Image { 1.0 - d } else { 1.0 };
-            let alpha = st.as_ref().map_or(alpha, |s| alpha * s.alpha());
+            // A faded card mixes its colors toward the background, as the focus does: the look
+            // of an opacity on a plain background, without a group. Its mark keeps its color.
+            let df = d;
+            let d = match &st {
+                Some(s) if s.presence == Some(style::Presence::Faded) => d.max(1.0 - style::FADED),
+                _ => d,
+            };
             let y = if fx.lift != 0.0 { y - fx.lift * LIFT_PX * px } else { y };
             // The box of the node and its text: a frame title is above the frame, the label
             // of an image is below it.
@@ -2865,7 +2871,7 @@ impl Scene {
                 Some(ft) if d > 0.0 => ft,
                 _ => &t,
             };
-            let sc = if d > 0.0 { mix(sc, t.background, d) } else { sc };
+            let (sc, mark_c) = (mix(sc, t.background, d), mix(sc, t.background, df));
             let (x0, y0) = (snap_x(x), snap_y(y));
             let (x1, y1) = (snap_x(x + w).max(x0 + dev), snap_y(y + h).max(y0 + dev));
             // Corner radius in whole screen pixels. Under 2 pixels or the border width, the corners are square.
@@ -3110,7 +3116,9 @@ impl Scene {
                     }
                     _ => None,
                 };
-                self.style_over(cr, s, k, view, (fill, border, title_c, sc, mix(sc, title_c, 0.28)), title_box, draw_text)?;
+                // The mark of a faded card stays sharp: it draws after the group.
+                self.style_over(cr, s, k, view, (fill, title_c, mix(sc, title_c, 0.28)), title_box, draw_text)?;
+                self.style_mark(cr, s, k, view, (fill, border, title_c, mark_c, mix(mark_c, title_c, 0.28)), draw_text)?;
             }
             // The ports of a selected node, or the port hint of a card that is not selected.
             let port = match tools {

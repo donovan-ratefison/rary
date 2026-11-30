@@ -3,6 +3,7 @@
 //! module of `render`: it uses its private fields and helpers. Sizes are world units at a
 //! zoom of 1, lines are logical pixels (as the card border).
 
+use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 
 use super::*;
@@ -135,7 +136,7 @@ const RAIL_PX: f64 = 3.0;
 /// Dash and gap of a dashed outline, in logical pixels.
 const DASH_PX: [f64; 2] = [4.0, 3.0];
 const STICKER: f64 = 24.0;
-const STAMP: f64 = 36.0;
+const STAMP: f64 = 44.0;
 const BADGE_H: f64 = 18.0;
 /// Size of the label text of a badge and a tab, a part of the theme font.
 const SMALL_TEXT: f64 = 0.8;
@@ -144,8 +145,8 @@ const SHEETS: [f64; 2] = [8.0, 4.0];
 /// The halo, as the CSS of the mockup: a ring of 1 logical pixel with the opacity GLOW_RING,
 /// and a glow that fades from GLOW_A with a Gaussian of width GLOW_SIGMA logical pixels, out
 /// to GLOW_REACH_PX.
-const GLOW_RING: f64 = 0.4;
-const GLOW_A: f64 = 0.28;
+const GLOW_RING: f64 = 0.35;
+const GLOW_A: f64 = 0.24;
 const GLOW_SIGMA: f64 = 10.0;
 const GLOW_REACH_PX: f64 = 22.0;
 
@@ -161,11 +162,6 @@ pub(super) struct Card {
 }
 
 impl Style {
-    /// The opacity factor of the card.
-    pub fn alpha(&self) -> f64 {
-        if self.presence == Some(Presence::Faded) { FADED } else { 1.0 }
-    }
-
     /// True when the card has its normal shadow.
     pub fn shadow(&self) -> bool {
         !matches!(self.presence, Some(Presence::Flat)) && !(self.silhouette == Some(Silhouette::Note) && self.presence != Some(Presence::Raised))
@@ -218,6 +214,52 @@ impl Style {
 /// screen, at ZOOM with the pixel scale S: 1 when the mark is large enough.
 fn mark_scale(zoom: f64, s: f64, size: f64, min: f64) -> f64 {
     zoom.max(min / size * s) / zoom
+}
+
+thread_local! {
+    /// Tiles of the line textures by (hatched, side, line width x 100, color, opacity x 1000).
+    static TILES: RefCell<HashMap<(bool, i32, i32, u32, i32), SurfacePattern>> = RefCell::new(HashMap::new());
+}
+
+/// A repeating tile of N x N pixels with a line at 45 degrees of width LW pixels (along x)
+/// in the color INK: "/" when HATCHED, else "\". One period of the lines is N pixels along x.
+fn lines_tile(hatched: bool, n: i32, lw: f64, (c, a): (u32, f64)) -> Result<SurfacePattern, cairo::Error> {
+    let key = (hatched, n, (lw * 100.0).round() as i32, c, (a * 1000.0).round() as i32);
+    if let Some(p) = TILES.with(|t| t.borrow().get(&key).cloned()) {
+        return Ok(p);
+    }
+    let s = ImageSurface::create(Format::ARgb32, n, n)?;
+    let cr = Context::new(&s)?;
+    let f = n as f64;
+    // The line and its copies one period to each side, so that the tile wraps.
+    for k in [-f, 0.0, f] {
+        if hatched {
+            cr.move_to(k, f);
+            cr.line_to(k + f, 0.0);
+            cr.line_to(k + f + lw, 0.0);
+            cr.line_to(k + lw, f);
+        } else {
+            cr.move_to(k, 0.0);
+            cr.line_to(k + f, f);
+            cr.line_to(k + f + lw, f);
+            cr.line_to(k + lw, 0.0);
+        }
+        cr.close_path();
+    }
+    rgba(&cr, c, a);
+    cr.fill()?;
+    drop(cr);
+    let p = SurfacePattern::create(&s);
+    p.set_extend(cairo::Extend::Repeat);
+    TILES.with(|t| {
+        let mut t = t.borrow_mut();
+        // ponytail: a small cache that drops all tiles when it is full; a zoom makes one tile for each pixel of period.
+        if t.len() >= 64 {
+            t.clear();
+        }
+        t.insert(key, p.clone());
+    });
+    Ok(p)
 }
 
 /// Adds a rounded rectangle with the radii R (top left, top right, bottom right, bottom left).
@@ -432,6 +474,8 @@ impl Scene {
                     cr.fill()?;
                 }
             }
+            // A card with its normal shape: the fast draw of a card without a style.
+            _ if k.sil.is_none() && k.r.iter().all(|&r| r == k.r[0]) && (k.r[0] == 0.0 || k.r[0] >= bw) => card(cr, k.b, k.r[0], bw, fill, border)?,
             _ => {
                 k.path(cr, 0.0);
                 rgb(cr, border);
@@ -451,6 +495,11 @@ impl Scene {
             cr.restore()?;
         }
         // The inside of the card: the details, the surface and the watermark.
+        let texture = near && matches!(st.surface, Some(Surface::Lined | Surface::Grid | Surface::Hatched | Surface::Striped));
+        let watermark = near && st.mark == Some(Mark::Watermark) && st.icon.is_some();
+        if !(texture || watermark || matches!(k.sil, Some(Silhouette::Note | Silhouette::Letter))) {
+            return Ok(());
+        }
         cr.save()?;
         k.path(cr, bw);
         cr.clip();
@@ -517,34 +566,16 @@ impl Scene {
                 cr.fill()?;
             }
             Some(Surface::Hatched | Surface::Striped) if near => {
-                // Lines at 45 degrees: "/" for hatched (1.5 wide every 8), "\" for striped (1 every 6).
+                // Lines at 45 degrees: "/" for hatched (1.5 wide every 8), "\" for striped (1
+                // every 6), from a tile of whole pixels that repeats from the card corner.
                 let hatched = st.surface == Some(Surface::Hatched);
-                let (lw, step) = if hatched { (1.5, 8.0 * SQRT_2) } else { (1.0, 6.0 * SQRT_2) };
-                let (w, h) = (x1 - x0, y1 - y0);
-                let lw = lw * SQRT_2;
-                let mut u = -h;
-                while u < w + h {
-                    if hatched {
-                        // From the bottom side up to the right.
-                        cr.move_to(x0 + u, y1);
-                        cr.line_to(x0 + u + h, y0);
-                        cr.line_to(x0 + u + h + lw, y0);
-                        cr.line_to(x0 + u + lw, y1);
-                    } else {
-                        cr.move_to(x0 + u, y0);
-                        cr.line_to(x0 + u + h, y1);
-                        cr.line_to(x0 + u + h + lw, y1);
-                        cr.line_to(x0 + u + lw, y0);
-                    }
-                    cr.close_path();
-                    u += step;
-                }
-                if hatched {
-                    rgba(cr, c, soft(0.24, 0.13));
-                } else {
-                    rgba(cr, title, 0.07);
-                }
-                cr.fill()?;
+                let (lw, step) = if hatched { (1.5, 8.0) } else { (1.0, 6.0) };
+                let ink = if hatched { (c, soft(0.24, 0.13)) } else { (title, 0.07) };
+                let p = lines_tile(hatched, (step * SQRT_2 * z).round().max(3.0) as i32, lw * SQRT_2 * z, ink)?;
+                let (ax, ay) = (((x0 - view.x) * z).round(), ((y0 - view.y) * z).round());
+                p.set_matrix(Matrix::new(z, 0.0, 0.0, z, -view.x * z - ax, -view.y * z - ay));
+                cr.set_source(&p)?;
+                cr.paint()?;
             }
             _ => {}
         }
@@ -554,22 +585,20 @@ impl Scene {
             if n >= 4.0 {
                 let side = n / z;
                 let (wx, wy) = (((x1 - side - 8.0 - view.x) * z).round() / z + view.x, ((y1 - side - 6.0 - view.y) * z).round() / z + view.y);
-                image::draw_mask(cr, &icon.0, [wx, wy, side, side], n as i32, (ink, soft(0.09, 0.12)), 0.0)?;
+                image::draw_mask(cr, &icon.0, [wx, wy, side, side], n as i32, Some((ink, soft(0.09, 0.12))), 0.0)?;
             }
         }
         cr.restore()
     }
 
-    /// Draws what is above the text: the line through the title, the tab label and the mark.
-    /// TITLE_BOX is the box [X Y W H] of the title when the text shows as text.
+    /// Draws what is above the text: the line through the title and the tab label. TITLE_BOX is the box [X Y W H] of the title when the text shows as text.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn style_over(&mut self, cr: &Context, st: &Style, k: &Card, view: View, (fill, border, title, c, ink): (u32, u32, u32, u32, u32), title_box: Option<[f64; 4]>, draw_text: bool) -> Result<(), cairo::Error> {
+    pub(super) fn style_over(&mut self, cr: &Context, st: &Style, k: &Card, view: View, (fill, title, ink): (u32, u32, u32), title_box: Option<[f64; 4]>, draw_text: bool) -> Result<(), cairo::Error> {
         let (z, s) = (view.zoom, self.pixel_scale);
         let world = cr.matrix();
         let whole = |n: f64| (n * s).round().max(1.0) / z;
         let snap = |v: f64, o: f64| ((v - o) * z).round() / z + o;
-        let dark = tone::dark(self.theme.background);
-        let [x0, y0, x1, _] = k.b;
+        let [x0, y0, ..] = k.b;
         let zt = text_zoom(z, s);
         if let (Some(Presence::Struck), Some([tx, ty, tw, th])) = (st.presence, title_box) {
             let lw = whole(1.5);
@@ -586,7 +615,22 @@ impl Scene {
             pangocairo::functions::show_layout(cr, &l);
             cr.set_matrix(world);
         }
+        Ok(())
+    }
+
+    /// Draws the mark of STYLE on the card K, above the text. The colors are FILL, BORDER,
+    /// TITLE, the style color C and its INK.
+    pub(super) fn style_mark(&mut self, cr: &Context, st: &Style, k: &Card, view: View, (fill, border, title, c, ink): (u32, u32, u32, u32, u32), draw_text: bool) -> Result<(), cairo::Error> {
+        let (z, s) = (view.zoom, self.pixel_scale);
+        let world = cr.matrix();
+        let whole = |n: f64| (n * s).round().max(1.0) / z;
+        let snap = |v: f64, o: f64| ((v - o) * z).round() / z + o;
+        let dark = tone::dark(self.theme.background);
+        let [x0, y0, x1, _] = k.b;
+        let zt = text_zoom(z, s);
         let Some(mark) = st.mark else { return Ok(()) };
+        // A text draw leaves a current point: the first arc must not join it.
+        cr.new_path();
         // A mark keeps at least a size on the screen: KM world units per mark unit.
         let km = match mark {
             Mark::Sticker => mark_scale(z, s, STICKER, STICKER_MIN_PX),
@@ -606,7 +650,7 @@ impl Scene {
             cr.save()?;
             cr.translate(cx, cy);
             cr.rotate(angle);
-            image::draw_mask(cr, img, [-side / 2.0, -side / 2.0, side, side], n as i32, col, bold)?;
+            image::draw_mask(cr, img, [-side / 2.0, -side / 2.0, side, side], n as i32, Some(col), bold)?;
             cr.restore()
         };
         match mark {
@@ -633,27 +677,32 @@ impl Scene {
                 let (cx, cy) = (x1 - d / 2.0 - 8.0 * km, (y0 + d / 2.0 + 6.0 * km).min((y0 + k.b[3]) / 2.0));
                 let alpha = if dark { 0.66 } else { 0.6 };
                 let ink = mix(c, title, 0.22);
-                cr.save()?;
-                cr.rectangle(cx - d, cy - d, 2.0 * d, 2.0 * d);
-                cr.clip();
-                cr.push_group();
+                // The source is a gradient of the ink with an uneven opacity, along 105
+                // degrees in CSS: to the right and a bit down.
+                let (ux, uy) = (105f64.to_radians().sin() * d / 2.0, -105f64.to_radians().cos() * d / 2.0);
+                let g = cairo::LinearGradient::new(cx - ux, cy - uy, cx + ux, cy + uy);
+                let f = |s: u32| ((ink >> s) & 0xff) as f64 / 255.0;
+                for (o, a) in [(0.0, 1.0), (0.35, 1.0), (0.52, 0.72), (0.7, 1.0), (1.0, 0.85)] {
+                    g.add_color_stop_rgba(o, f(16), f(8), f(0), a * alpha);
+                }
                 cr.arc(cx, cy, d / 2.0 - 1.25 * km, 0.0, 2.0 * PI);
-                rgb(cr, ink);
+                cr.set_source(&g)?;
                 cr.set_line_width(2.5 * km);
                 cr.stroke()?;
                 cr.arc(cx, cy, d / 2.0 - 4.5 * km, 0.0, 2.0 * PI);
                 cr.set_line_width(km);
                 cr.stroke()?;
-                draw_icon(cx, cy, d * 0.5, (ink, 1.0), d * 0.5 * 0.05, -8f64.to_radians())?;
-                cr.pop_group_to_source()?;
-                // 105 degrees in CSS: to the right and a bit down.
-                let (ux, uy) = (105f64.to_radians().sin() * d / 2.0, -105f64.to_radians().cos() * d / 2.0);
-                let g = cairo::LinearGradient::new(cx - ux, cy - uy, cx + ux, cy + uy);
-                for (o, a) in [(0.0, 1.0), (0.35, 1.0), (0.52, 0.72), (0.7, 1.0), (1.0, 0.85)] {
-                    g.add_color_stop_rgba(o, 0.0, 0.0, 0.0, a * alpha);
+                if let Some(img) = &icon {
+                    let n = (d * 0.5 * z).round();
+                    if n >= 3.0 {
+                        let side = n / z;
+                        cr.save()?;
+                        cr.translate(cx, cy);
+                        cr.rotate(-8f64.to_radians());
+                        image::draw_mask(cr, img, [-side / 2.0, -side / 2.0, side, side], n as i32, Some((ink, 0.9 * alpha)), side * 0.05)?;
+                        cr.restore()?;
+                    }
                 }
-                cr.mask(&g)?;
-                cr.restore()?;
             }
             Mark::Badge => {
                 // A pill on the top border at the left: the label or the icon.

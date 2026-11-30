@@ -197,7 +197,7 @@ fn keep(key: (u64, i32, i32), s: ImageSurface) -> ImageSurface {
             c.rasters.clear();
             c.pixels = 0;
         }
-        c.pixels += key.1 as i64 * key.2 as i64;
+        c.pixels += (key.1 as i64).abs() * s.height() as i64;
         c.rasters.insert(key, s.clone());
     });
     s
@@ -217,26 +217,36 @@ pub fn draw_box(cr: &Context, img: &Image, [x, y, w, h]: [f64; 4], alpha: f64) -
     cr.restore()
 }
 
-/// Paints the alpha of IMG in the color C with the opacity A on the box [X Y W H] in user
-/// units of CR (a raster of PX x PX pixels). BOLD over 0 thickens the lines: the raster
+/// Paints the alpha of IMG in the color C with the opacity A (None: the source of CR) on the
+/// box [X Y W H] in user units of CR (a raster of PX x PX pixels). BOLD over 0 thickens the lines: the raster
 /// also paints moved by BOLD units in four directions. For the marks of the card styles.
-pub fn draw_mask(cr: &Context, img: &Image, [x, y, w, h]: [f64; 4], px: i32, (c, a): (u32, f64), bold: f64) -> Result<(), cairo::Error> {
+pub fn draw_mask(cr: &Context, img: &Image, [x, y, w, h]: [f64; 4], px: i32, ink: Option<(u32, f64)>, bold: f64) -> Result<(), cairo::Error> {
     let s = raster(img, px.max(1), px.max(1))?;
-    let f = |s: u32| ((c >> s) & 0xff) as f64 / 255.0;
     cr.save()?;
-    cr.set_source_rgba(f(16), f(8), f(0), a);
+    if let Some((c, a)) = ink {
+        let f = |s: u32| ((c >> s) & 0xff) as f64 / 255.0;
+        cr.set_source_rgba(f(16), f(8), f(0), a);
+    }
     cr.translate(x, y);
     cr.scale(w / s.width() as f64, h / s.height() as f64);
     let b = bold * s.width() as f64 / w;
     if b > 0.0 {
-        // One mask of the five copies, so that the opacity stays even.
-        let m = ImageSurface::create(Format::ARgb32, s.width(), s.height())?;
-        let mc = Context::new(&m)?;
-        for (dx, dy) in [(0.0, 0.0), (-b, 0.0), (b, 0.0), (0.0, -b), (0.0, b)] {
-            mc.set_source_surface(&s, dx, dy)?;
-            mc.paint()?;
-        }
-        drop(mc);
+        // One mask of the five copies, so that the opacity stays even. The raster cache
+        // keeps it with a negative width.
+        let key = (img.id, -s.width(), (b * 1000.0).round() as i32);
+        let m = match CACHE.with(|c| c.borrow().rasters.get(&key).cloned()) {
+            Some(m) => m,
+            None => {
+                let m = ImageSurface::create(Format::ARgb32, s.width(), s.height())?;
+                let mc = Context::new(&m)?;
+                for (dx, dy) in [(0.0, 0.0), (-b, 0.0), (b, 0.0), (0.0, -b), (0.0, b)] {
+                    mc.set_source_surface(&s, dx, dy)?;
+                    mc.paint()?;
+                }
+                drop(mc);
+                keep(key, m)
+            }
+        };
         cr.mask_surface(&m, 0.0, 0.0)?;
     } else {
         cr.mask_surface(&s, 0.0, 0.0)?;

@@ -374,6 +374,10 @@ fn main() {
         decor_profile();
         return;
     }
+    if std::env::args().any(|a| a == "styles") {
+        styles_profile();
+        return;
+    }
     let mut scene = demo_scene();
     let mut px = vec![0u32; (W * H) as usize];
     let mut frame = |scene: &mut Scene, view: View| {
@@ -594,5 +598,72 @@ fn layout_frames() {
             };
             println!("{name:<9} {part:<9} {:>8.2} {:>8.2}", med(1..16), med(60..81));
         }
+    }
+}
+
+/// `bench styles`: the demo scene without styles, then with a style on half of the 500
+/// cards (a mix of all slots): a pan, a zoom ramp, a far zoom and the drag of a styled card
+/// (partial frames). CPU ms of the thread, median (p95).
+fn styles_profile() {
+    use rary_core::render::style::{Icon, Mark, Outline, Presence, Silhouette, Style, Surface};
+    let icon = |n: &str| rary_core::image::load(std::path::Path::new(&format!("icons/marks/{n}.svg"))).map(Icon);
+    let s = |c: u32| Style { color: Some(c), ..Style::default() };
+    let mix = [
+        Style { silhouette: Some(Silhouette::Note), surface: Some(Surface::Lined), ..s(0xf59e0b) },
+        Style { silhouette: Some(Silhouette::BubbleLeft), mark: Some(Mark::Badge), icon: icon("bot"), ..s(0x8b5cf6) },
+        Style { silhouette: Some(Silhouette::Letter), ..s(0x3b82f6) },
+        Style { silhouette: Some(Silhouette::Ticket), ..s(0x14b8a6) },
+        Style { silhouette: Some(Silhouette::Tab), outline: Some(Outline::Double), label: "ref".into(), ..s(0xf97316) },
+        Style { mark: Some(Mark::Stamp), icon: icon("check"), presence: Some(Presence::Faded), ..s(0x10b981) },
+        Style { mark: Some(Mark::Sticker), icon: icon("lock"), surface: Some(Surface::Hatched), ..s(0xa1a1aa) },
+        Style { outline: Some(Outline::Dashed), mark: Some(Mark::Sticker), icon: icon("hourglass"), ..s(0xf59e0b) },
+        Style { outline: Some(Outline::Rail), halo: true, mark: Some(Mark::Sticker), icon: icon("exclamation"), ..s(0xf43f5e) },
+        Style { outline: Some(Outline::Dashed), mark: Some(Mark::Watermark), icon: icon("lightbulb"), ..s(0x8b5cf6) },
+        Style { stack: 7, mark: Some(Mark::Badge), label: "7 cards".into(), presence: Some(Presence::Raised), ..s(0x3b82f6) },
+        Style { surface: Some(Surface::Grid), presence: Some(Presence::Struck), ..s(0x3b82f6) },
+        Style { surface: Some(Surface::Striped), presence: Some(Presence::Flat), ..s(0xa1a1aa) },
+        Style { surface: Some(Surface::Tint), ..s(0x14b8a6) },
+    ];
+    let mut px = vec![0u32; (W * H) as usize];
+    println!("{W}x{H}, {FRAMES} frames per case, CPU ms, median (p95)");
+    for styled in [false, true] {
+        let mut scene = demo_scene();
+        if styled {
+            for n in (0..500).step_by(2) {
+                scene.set_node_style(&format!("n{n}"), Some(mix[(n / 2) % mix.len()].clone()));
+            }
+        }
+        let cases: [(&str, fn(usize) -> View); 3] = [
+            ("pan zoom 1.0", |i| View { x: 8.0 * i as f64, y: 0.0, zoom: 1.0 }),
+            ("zoom ramp 0.15-2.0", |i| centered(ramp(i, FRAMES))),
+            ("static zoom 0.35", |_| centered(0.35)),
+        ];
+        println!("{}", if styled { "half of the cards styled" } else { "no style" });
+        for (name, view) in cases {
+            unsafe { scene.render(px.as_mut_ptr(), W, H, view(0)) }.expect("render");
+            let mut ms: Vec<f64> = (0..FRAMES)
+                .map(|i| {
+                    let t = cpu_ms();
+                    unsafe { scene.render(px.as_mut_ptr(), W, H, view(i)) }.expect("render");
+                    cpu_ms() - t
+                })
+                .collect();
+            let (med, p95) = stats(&mut ms);
+            println!("  {name:<20} {med:>7.2} ({p95:>5.2})");
+        }
+        // Drag of a styled card (n156 has the halo of the urgent mix) in partial frames.
+        let view = View { x: 1300.0, y: 600.0, zoom: 1.0 };
+        unsafe { scene.render(px.as_mut_ptr(), W, H, view) }.expect("render");
+        unsafe { scene.render(px.as_mut_ptr(), W, H, view) }.expect("render");
+        let mut ms: Vec<f64> = (0..FRAMES)
+            .map(|i| {
+                scene.move_node("n156", 6.0 * 260.0 + 2.0 * i as f64, 6.0 * 150.0 + i as f64);
+                let t = cpu_ms();
+                unsafe { scene.render_partial(px.as_mut_ptr(), W, H, view) }.expect("render");
+                cpu_ms() - t
+            })
+            .collect();
+        let (med, p95) = stats(&mut ms);
+        println!("  {:<20} {med:>7.2} ({p95:>5.2})", "drag one card");
     }
 }
