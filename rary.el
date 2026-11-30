@@ -77,6 +77,8 @@
 (declare-function rary-core-set-hud "rary-core" (board items))
 (declare-function rary-core-set-decor "rary-core" (board items))
 (declare-function rary-core-set-popover "rary-core" (board popover))
+(declare-function rary-core-set-popover-hover "rary-core" (board key))
+(declare-function rary-core-set-caption-style "rary-core" (board style))
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
 (declare-function rary-core-set-text-min-px "rary-core" (board px))
@@ -622,11 +624,13 @@ A draw with the same values can be partial: see `rary-full-redraw'.")
 (defvar-local rary--hud nil "Texts of `rary-set-hud'.")
 (defvar-local rary--hud-style nil "List (OUTLINE WIDTH) of `rary-set-hud-style', or nil.")
 (defvar-local rary--image-label-style nil "Plist of `rary-set-image-label-style', or nil.")
+(defvar-local rary--caption-style nil "Plist of `rary-set-caption-style', or nil.")
 (defvar-local rary--text-min-px nil "Value of `rary-set-text-min-px', or nil.")
 (defvar-local rary--decor nil "Items of `rary-set-decor'.")
 (defvar-local rary--opacity nil
   "Hash table from node ID to the end opacity of its last `rary-fade-node', or nil.")
 (defvar-local rary--popover nil "Node ID of the popover, or nil.")
+(defvar-local rary--popover-hover nil "Key of the hovered popover button, or nil.")
 (defvar-local rary--toolbar nil "List (PLACE BUTTONS) of `rary-set-toolbar', or nil.")
 (defvar-local rary--toolbar-hover nil "Key of the hovered toolbar button, or nil.")
 (defvar-local rary--hovered nil "Element under the pointer.  See `rary-hovered'.")
@@ -1620,6 +1624,10 @@ PLIST keys:
   outline.
 - :size, the font size in points (more than 0), or nil for the size of
   the theme font.  The label follows the zoom.
+- :screen, non-nil for a label with a constant size on the screen: the
+  size is in points on the screen, the zoom does not change it, and
+  the label always shows as text.  Nil (default): the label follows the
+  zoom.
 :color, :outline and :size apply only to the `text' mode.  A missing
 key has its default.  The style is not an undo step and is not saved."
   (rary--check)
@@ -1627,13 +1635,34 @@ key has its default.  The style is not an undo step and is not saved."
            do (unless (pcase key
                         (:mode (memq val '(pill text)))
                         ((or :color :outline) (rary--color-p val))
-                        (:size (or (null val) (and (numberp val) (> val 0) (<= val 1000)))))
+                        (:size (or (null val) (and (numberp val) (> val 0) (<= val 1000))))
+                        (:screen t))
                 (error "Bad image label style %S: %S" key val)))
   (rary-core-set-image-label-style
    rary--board (vector (symbol-name (or (plist-get plist :mode) 'pill))
                        (plist-get plist :color) (plist-get plist :outline)
-                       (plist-get plist :size)))
+                       (plist-get plist :size) (and (plist-get plist :screen) t)))
   (setq rary--image-label-style (copy-sequence plist))
+  (rary--schedule))
+
+(defun rary-set-caption-style (&rest plist)
+  "Set the look of the nodes of kind `caption'.
+PLIST keys:
+- :screen, non-nil for a text with a constant size on the screen: the
+  text sizes of the markup are points on the screen, the zoom does not
+  change them, and the text always shows.  The text stays centered on
+  the box of the caption, and it wraps at the width W in logical
+  pixels.  Nil (default): the text follows the zoom.
+A missing key has its default.  The style is not an undo step and is
+not saved."
+  (rary--check)
+  (cl-loop for (key _val) on plist by #'cddr
+           do (unless (eq key :screen)
+                (error "Bad caption style %S" key)))
+  (when (cl-oddp (length plist))
+    (error "Bad caption style, need KEY VALUE pairs: %S" plist))
+  (rary-core-set-caption-style rary--board (vector (and (plist-get plist :screen) t)))
+  (setq rary--caption-style (copy-sequence plist))
   (rary--schedule))
 
 (defun rary-set-text-min-px (px)
@@ -1706,10 +1735,12 @@ saved.  `rary-clear' keeps it."
 The popover is a card with a bar in the color ACCENT (an integer
 #xRRGGBB), the bold TITLE, the SUBTITLE below it, and buttons at the
 right.  TITLE and SUBTITLE are strings or nil.  BUTTONS is a list of
-\(KEY . ICON-FILE): KEY is a symbol, ICON-FILE the absolute name of an
-SVG or PNG file, drawn in the text color of the theme.  The popover
-has a constant size on the screen.  When node ID does not exist, no
-popover shows.
+\(KEY . ICON-FILE) or (KEY ICON-FILE TIP): KEY is a symbol, ICON-FILE
+the absolute name of an SVG or PNG file, drawn in the text color of
+the theme.  TIP is a string: the button under the pointer gets a
+stronger fill and shows TIP below the popover (above it when there is
+no room below).  The popover has a constant size on the screen.  When
+node ID does not exist, no popover shows.
 
 A click on a button runs `rary-popover-functions' with ID and KEY.
 `rary-hit' and `rary-hover-functions' give (popover ID KEY) on the
@@ -1721,14 +1752,22 @@ Return nil when an icon file cannot be read, else t."
   (rary--check)
   (unless (and (rary--id-p id) (string-or-null-p title) (string-or-null-p subtitle)
                accent (rary--color-p accent) (proper-list-p buttons)
-               (cl-every (lambda (b) (and (consp b) (car b) (symbolp (car b)) (stringp (cdr b))))
+               (cl-every (lambda (b)
+                           (and (consp b) (car b) (symbolp (car b))
+                                (or (stringp (cdr b))
+                                    (and (proper-list-p b) (= (length b) 3)
+                                         (stringp (nth 1 b)) (stringp (nth 2 b))))))
                          buttons))
-    (error "Bad popover, need ID TITLE SUBTITLE ACCENT ((KEY . ICON-FILE)...): %S"
+    (error "Bad popover, need ID TITLE SUBTITLE ACCENT ((KEY . ICON-FILE) or (KEY ICON-FILE TIP)...): %S"
            (list id title subtitle accent buttons)))
   (prog1 (rary-core-set-popover
           rary--board
           (vector id (or title "") (or subtitle "") accent
-                  (vconcat (mapcar (lambda (b) (vector (symbol-name (car b)) (cdr b))) buttons))))
+                  (vconcat (mapcar (lambda (b)
+                                     (if (stringp (cdr b))
+                                         (vector (symbol-name (car b)) (cdr b))
+                                       (vector (symbol-name (car b)) (nth 1 b) (nth 2 b))))
+                                   buttons))))
     (setq rary--popover id)
     (rary--schedule)))
 
@@ -1737,7 +1776,8 @@ Return nil when an icon file cannot be read, else t."
   (rary--check)
   (when rary--popover
     (rary-core-set-popover rary--board nil)
-    (setq rary--popover nil)
+    (rary-core-set-popover-hover rary--board nil)
+    (setq rary--popover nil rary--popover-hover nil)
     (rary--schedule)))
 
 (defun rary-popover ()
@@ -2763,7 +2803,7 @@ map of the press: the box of the minimap changes with the view."
 (defun rary-hovered ()
   "Return the element under the pointer as `rary-hit' returns it, or nil.
 The value changes only when `rary-hover-functions' is not empty or the
-board has a toolbar."
+board has a toolbar or a popover."
   (rary--check)
   rary--hovered)
 
@@ -2782,15 +2822,20 @@ buffer."
   "Set the hovered element to the element at canvas pixel PX, PY.
 PX nil means that the pointer is not on the canvas.  When the element
 changes, run `rary-hover-functions'.  When the hovered toolbar button
-changes, send it to the module and redraw.  While an element is
-hovered, a timer checks the pointer."
+or popover button changes, send it to the module and redraw.  While an
+element is hovered, a timer checks the pointer."
   (let* ((at (and px (rary-hit px py)))
          ;; The toolbar is above the minimap.
          (hit (and (or (eq (car at) 'toolbar) (not (rary--minimap-map px py))) at))
-         (key (and (eq (car hit) 'toolbar) (cadr hit))))
+         (key (and (eq (car hit) 'toolbar) (cadr hit)))
+         (pop-key (and (eq (car hit) 'popover) (nth 2 hit))))
     (unless (eq key rary--toolbar-hover)
       (setq rary--toolbar-hover key)
       (rary-core-set-toolbar-hover rary--board (and key (symbol-name key)))
+      (rary--schedule))
+    (unless (eq pop-key rary--popover-hover)
+      (setq rary--popover-hover pop-key)
+      (rary-core-set-popover-hover rary--board (and pop-key (symbol-name pop-key)))
       (rary--schedule))
     (unless (equal hit rary--hovered)
       (setq rary--hovered hit)
@@ -2808,21 +2853,22 @@ hovered, a timer checks the pointer."
   "Update the hovered element of the board in BUFFER from the pointer."
   (when (and (buffer-live-p buffer) (not track-mouse))
     (with-current-buffer buffer
-      (let ((xy (and (or rary-hover-functions rary--toolbar) (rary--pointer-xy))))
+      (let ((xy (and (or rary-hover-functions rary--toolbar rary--popover) (rary--pointer-xy))))
         (rary--hover-update (car xy) (cdr xy))))))
 
 (defun rary--hover-echo (window _object _pos)
   "Update the pointer shape and the hovered element of the board in WINDOW.
 This is the `help-echo' function of the canvas.  It sets the shape of
 `rary--pointer-at' and runs `rary--hover-update' when
-`rary-hover-functions' is not empty or the board has a toolbar.
+`rary-hover-functions' is not empty or the board has a toolbar or a
+popover.
 Return nil: Emacs shows no help text."
   (with-current-buffer (window-buffer window)
     (unless track-mouse
       (let ((xy (rary--pointer-xy)))
         (when xy
           (rary--set-pointer (rary--pointer-at (car xy) (cdr xy))))
-        (when (or rary-hover-functions rary--toolbar)
+        (when (or rary-hover-functions rary--toolbar rary--popover)
           (rary--hover-update (car xy) (cdr xy)))
         (when (and xy rary-hover-functions)
           (run-hook-with-args 'rary-pointer-move-functions (car xy) (cdr xy))))))

@@ -75,12 +75,14 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-hud BOARD ITEMS)` | Replace the HUD texts. See "HUD" below. Return the count. |
 | `(rary-core-set-decor BOARD ITEMS)` | Replace the decor shapes. See "Decor" below. Return the count. |
 | `(rary-core-set-popover BOARD POPOVER)` | Set or remove the popover. See "Popover" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-popover-hover BOARD KEY)` | Set the key of the popover button under the pointer (a string), or nil for none. See "Popover" below. |
 | `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
 | `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, raster pixels), or nil when FILE cannot be read as an image (see `set-node-image` for the formats). It uses the image cache of `set-node-image`. |
 | `(rary-core-set-image-label-style BOARD STYLE)` | Set the look of the labels of `"image"` nodes. See "Image labels" below. |
+| `(rary-core-set-caption-style BOARD STYLE)` | Set the look of the `"caption"` nodes. See "Captions" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
 | `(rary-core-set-edge-side BOARD ID SIDE)` | Set the source side of edge ID: `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides. The target gets its side that faces the anchor of the source (see "Drawing"). `put-edge` keeps the side, `set-edges` sets all edges back to nil. An unknown ID or side is an error. |
@@ -250,7 +252,8 @@ no group and no extra surface.
 
 `(rary-core-set-image-label-style BOARD STYLE)`
 
-- STYLE: a vector `[MODE COLOR OUTLINE SIZE]`.
+- STYLE: a vector `[MODE COLOR OUTLINE SIZE]` or `[MODE COLOR OUTLINE SIZE
+  SCREEN]`.
 - `MODE`: `"pill"` (default) or `"text"`. `"pill"` is the look of an edge
   label (see "Look"). `"text"` is the TITLE in the semibold variant of the
   theme font, with no pill.
@@ -261,11 +264,33 @@ no group and no extra surface.
   the size of the theme font. The label follows the zoom, as in the
   `"pill"` mode, and shows as a bar under the size of
   `rary-core-set-text-min-px`.
+- `SCREEN`: nil (default) or another value for a label with a constant
+  size on the screen. SIZE (or the size of the theme font) is then in
+  points on the screen (logical points times the pixel scale): the zoom
+  does not change it, and the label always shows as text (the threshold of
+  `rary-core-set-text-min-px` does not apply). The label is centered below
+  the node, 4 + 2 logical pixels under its bottom, and it ends with an
+  ellipsis after max(W, 160) logical pixels. The pill of the `"pill"` mode
+  has the same constant size. SCREEN applies to the two modes.
 - COLOR, OUTLINE and SIZE apply only to the `"text"` mode.
 - In the `"text"` mode, the label of a selected node keeps COLOR: the halo
   on the ground shows the selection.
 - An error for an unknown MODE, a bad vector length or a bad SIZE. The
   style does not change then.
+
+## Captions
+
+`(rary-core-set-caption-style BOARD STYLE)`
+
+- STYLE: a vector `[SCREEN]`.
+- `SCREEN`: nil (default): the text of a caption follows the zoom. Another
+  value: the text sizes of the MARKUP of all `"caption"` nodes are in
+  points on the screen (logical points times the pixel scale), the zoom
+  does not change them, and the text always shows (the threshold of
+  `rary-core-set-text-min-px` does not apply). The MARKUP wraps at W
+  logical pixels. The text block stays centered on the middle of the box
+  of the node.
+- An error for a bad vector length. The style does not change then.
 
 ## Backdrop
 
@@ -377,11 +402,13 @@ no group and no extra surface.
 - POPOVER: nil (remove the popover) or `[NODE-ID TITLE SUBTITLE ACCENT BUTTONS]`.
 - `TITLE`, `SUBTITLE`: strings. An empty string shows no line.
 - `ACCENT`: a color (not nil), for the bar at the left.
-- `BUTTONS`: a vector of `[KEY ICON-FILE]`. KEY is a non-empty string.
-  ICON-FILE is the absolute name of an SVG or PNG file. It draws in the
-  text color of the theme (the cache of node images keeps it). A file that
-  cannot be read gives a button without an icon, and the function returns
-  nil.
+- `BUTTONS`: a vector of `[KEY ICON-FILE]` or `[KEY ICON-FILE TIP]`. KEY
+  is a non-empty string. ICON-FILE is the absolute name of an SVG or PNG
+  file. It draws in the text color of the theme (the cache of node images
+  keeps it). A file that cannot be read gives a button without an icon,
+  and the function returns nil. TIP is the text of the tip of the button,
+  `""` (and a button of 2 elements) shows no tip. Another length is an
+  error.
 - The popover has a constant size on the canvas (logical pixels times the
   pixel scale). It is a rounded card (radius 10) in the node fill color of
   the theme, with a soft shadow, a thin border, and a tip that points to the
@@ -396,6 +423,17 @@ no group and no extra surface.
 - The popover draws above the nodes, the front decor and the overlay, below
   the HUD and the minimap. No popover draws when NODE-ID is not a node, or
   when the node is not in the view.
+
+`(rary-core-set-popover-hover BOARD KEY)`
+
+- The button KEY gets a stronger fill (the node fill mixed 16 % toward the
+  title color, 7 % without the hover) and its TIP, in the tip look of the
+  toolbar (see `rary-core-set-toolbar-hover`). The tip is 8 logical pixels
+  below the popover and its point, centered on the button, or above the
+  popover when there is no room below it in the canvas. It stays in the
+  canvas. The tip is not a part of the popover for the hit test.
+- A KEY that is not a button, or nil, shows no hover look. The key stays
+  when `set-popover` changes the popover.
 
 ## Toolbar
 
@@ -435,9 +473,10 @@ no group and no extra surface.
   toward the title color, 26 % toward the selection color for a button
   `"on"`) and its TIP. The tip is a rounded card in the look of the popover,
   with the TIP on one line in the theme font (an ellipsis after 320 logical
-  pixels). It is 8 logical pixels below a bar at the top, above a bar at the
-  bottom, and at the side of a bar at the left or the right, centered on the
-  button, and it stays in the canvas.
+  pixels). It is 8 logical pixels below a bar at the top (above it when
+  there is no room below and room above), above a bar at the bottom, and
+  at the side of a bar at the left or the right, centered on the button,
+  and it stays in the canvas.
 - A KEY that is not a button, or nil, shows no hover look. The key stays
   when `set-toolbar` changes the buttons.
 
@@ -581,9 +620,17 @@ Look (all colors come from the theme, so light and dark themes both work):
 - Text smaller than 7 logical pixels (`rary-core-set-text-min-px`) shows
   as placeholder bars. An edge label does not show, an image label shows
   as one bar. The size of the theme font sets this for all text, except
-  an image label with its own SIZE. The text draws at
+  an image label with its own SIZE, and the text with a screen size (see
+  "Image labels" and "Captions"). The text draws at
   a zoom of sqrt(1.1)^k, the largest step that is not larger than ZOOM (at
   most 4.9 % smaller). The zoom steps of x 1.1 are exact.
+- Each text (node text, caption, edge label, image label, HUD, popover,
+  toolbar tip and badge, image caption) starts on a whole pixel: its
+  origin on the canvas is rounded, so it moves by 0.5 pixel or less. When
+  the view moves by a part of a pixel, the glyphs keep the same pixels and
+  do not shimmer. The pill and the box around a text keep their place.
+- The text uses slight hinting, hinted metrics and gray antialiasing. The
+  layout of a text does not depend on the zoom: the draw scales it.
 
 ### Partial redraw
 
@@ -604,7 +651,7 @@ Look (all colors come from the theme, so light and dark themes both work):
   dirty when a node or an edge changed.
 - A full draw happens when the view, the canvas size or the pixel buffer,
   the theme, the pattern, the backdrop, the pixel scale, the HUD style, the
-  image label look, the text threshold, the dark tones, the flow style or
+  image label look, the caption style, the text threshold, the dark tones, the flow style or
   the minimap switch changed, during a theme crossfade, when two nodes or
   two edges changed their order, when more than 32 edges of the draw groups
   changed, when more than 96 nodes and edges changed, and when the dirty

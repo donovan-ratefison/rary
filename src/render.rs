@@ -200,6 +200,8 @@ pub struct ImageLabel {
     pub outline: Option<u32>,
     /// Font size in points. None is the size of the theme font.
     pub size: Option<f64>,
+    /// True: the size is in points on the screen, the zoom does not change it.
+    pub screen: bool,
 }
 
 /// A color 0xRRGGBB and an opacity from 0 to 1.
@@ -324,8 +326,9 @@ pub struct Popover {
     pub subtitle: String,
     /// Color of the bar at the left.
     pub accent: u32,
-    /// Key and icon of each button. The icon is None when its file cannot be read.
-    pub buttons: Vec<(String, Option<Rc<Image>>)>,
+    /// Key, icon and tip of each button. The icon is None when its file cannot be read. An
+    /// empty tip shows no tip.
+    pub buttons: Vec<(String, Option<Rc<Image>>, String)>,
 }
 
 /// The popover of the last frame in world units: the card with the space to the node,
@@ -472,10 +475,15 @@ pub struct Scene {
     pub text_min_px: f64,
     /// The look of the labels of image nodes. `set_image_label` sets it.
     image_label: ImageLabel,
+    /// True: the text of a caption has its markup size on the screen, the zoom does not
+    /// change it. Its layout units are logical pixels, centered on the box.
+    pub caption_screen: bool,
     /// Shapes below the edges and above the nodes, in order.
     pub decor: Vec<Decor>,
     /// Bubble above a node, below the HUD.
     pub popover: Option<Popover>,
+    /// Key of the popover button under the pointer: it gets a stronger fill and its tip.
+    pub popover_hover: Option<String>,
     /// Popover of the last frame, None when it was not drawn.
     popover_map: Option<PopoverMap>,
     /// Bar of buttons above all, at a fixed place on the canvas.
@@ -707,6 +715,15 @@ fn text_zoom(z: f64, scale: f64) -> f64 {
 
 fn units(v: i32) -> f64 {
     v as f64 / pango::SCALE as f64
+}
+
+/// Set the matrix of CR for a layout with K pixels per layout unit, with its origin at the
+/// pixel point X, Y rounded to a whole pixel, and move to the origin. With a whole pixel
+/// origin, the glyphs of a text get the same pixels when the view moves by a part of a
+/// pixel: the text does not shimmer.
+pub(crate) fn text_origin(cr: &Context, k: f64, x: f64, y: f64) {
+    cr.set_matrix(Matrix::new(k, 0.0, 0.0, k, x.round(), y.round()));
+    cr.move_to(0.0, 0.0);
 }
 
 /// Show valid markup with its tags, and other text as plain text. Return the images of
@@ -1414,10 +1431,15 @@ fn edge_group(cr: &Context, mask: &mut Mask, g: &[&Visible], color: u32, alpha: 
 impl Default for Scene {
     fn default() -> Self {
         let pango = pangocairo::FontMap::new().create_context();
-        // Lay out without hinting, so that the text keeps its shape when Cairo scales it.
+        // Slight hinting, hinted metrics and gray antialias: at one pixel per layout unit (zoom 1,
+        // and the text with a screen size) the glyphs start on whole pixels and their stems
+        // fit the pixel grid, so the text is crisper (measured at zoom 1: 14 to 25 % fewer
+        // gray edge pixels). Other zooms keep the same crispness.
+        // The layout does not depend on the zoom: Cairo scales it, and the text keeps its shape.
         let mut opts = cairo::FontOptions::new().expect("cairo font options");
-        opts.set_hint_metrics(cairo::HintMetrics::Off);
-        opts.set_hint_style(cairo::HintStyle::None);
+        opts.set_hint_metrics(cairo::HintMetrics::On);
+        opts.set_hint_style(cairo::HintStyle::Slight);
+        opts.set_antialias(cairo::Antialias::Gray);
         pangocairo::functions::context_set_font_options(&pango, Some(&opts));
         pango.set_round_glyph_positions(false);
         let theme = Theme::default();
@@ -1438,8 +1460,10 @@ impl Default for Scene {
             hud_style: None,
             text_min_px: MIN_TEXT_PX,
             image_label: ImageLabel::default(),
+            caption_screen: false,
             decor: Vec::new(),
             popover: None,
+            popover_hover: None,
             popover_map: None,
             toolbar: None,
             toolbar_hover: None,
@@ -1811,6 +1835,17 @@ impl Scene {
         match self.image_label {
             ImageLabel { text: true, size: Some(pt), .. } => pt * PX_PER_PT,
             _ => self.font_px(),
+        }
+    }
+
+    /// The reach of the label of an image node of width W, in world units: the half width
+    /// from the middle of the node and the height below the node. PX is world units per
+    /// logical pixel. A label with a screen size has logical pixels in place of world units.
+    fn label_reach(&self, w: f64, px: f64) -> (f64, f64) {
+        let (half, below) = (w.max(IMAGE_LABEL_W) / 2.0 + 6.0, 3.0 * self.image_label_px() + 4.0);
+        match self.image_label.screen {
+            true => (half * px, below * px + IMAGE_LABEL_GAP_PX * px),
+            false => (half, below + IMAGE_LABEL_GAP_PX * px),
         }
     }
 
@@ -2264,8 +2299,7 @@ impl Scene {
             let (lw, lh) = (units(l.size().0) * s, units(l.size().1) * s);
             let x = item.fx * width - item.align * lw;
             let y = if item.py >= 0.0 { item.py * s } else { height + item.py * s - lh };
-            cr.set_matrix(cairo::Matrix::new(s, 0.0, 0.0, s, x, y));
-            cr.move_to(0.0, 0.0);
+            text_origin(cr, s, x, y);
             let (outline, lw) = self.hud_style.unwrap_or((Some(self.theme.background), HUD_OUTLINE_PX));
             if let Some(c) = outline.filter(|_| lw > 0.0) {
                 pangocairo::functions::layout_path(cr, &l);
@@ -2408,12 +2442,12 @@ impl Scene {
         let down = ny0 - gap - h >= 0.0;
         let y = if down { ny0 - gap - h } else { ny1 + gap }.round();
         let (node, accent) = (p.node.clone(), p.accent);
-        let buttons: Vec<_> = p.buttons.iter().map(|(k, i)| (k.clone(), i.clone())).collect();
+        let buttons: Vec<_> = p.buttons.iter().map(|(k, i, tip)| (k.clone(), i.clone(), tip.clone())).collect();
         let frame = self.frame;
         self.halo((POP_RADIUS * s).round(), 0)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
-        let (r, tip, lw) = (POP_RADIUS * s, POP_TIP * s, s.round().max(1.0));
-        let tx = cx.clamp(x + r + tip, x + w - r - tip);
-        bubble(cr, [x + lw / 2.0, y + lw / 2.0, w - lw, h - lw], r, tx, tip, down);
+        let (r, tip_h, lw) = (POP_RADIUS * s, POP_TIP * s, s.round().max(1.0));
+        let tx = cx.clamp(x + r + tip_h, x + w - r - tip_h);
+        bubble(cr, [x + lw / 2.0, y + lw / 2.0, w - lw, h - lw], r, tx, tip_h, down);
         rgb(cr, t.fill);
         cr.fill_preserve()?;
         rgba(cr, t.border, 0.6);
@@ -2424,8 +2458,7 @@ impl Scene {
         cr.fill()?;
         let ty = y + (h - text_h * s) / 2.0;
         for (l, ly, c) in [(&title, 0.0, t.title), (&sub, sub_y, t.text)] {
-            cr.set_matrix(Matrix::new(s, 0.0, 0.0, s, x + text_x * s, ty + ly * s));
-            cr.move_to(0.0, 0.0);
+            text_origin(cr, s, x + text_x * s, ty + ly * s);
             rgb(cr, c);
             pangocairo::functions::show_layout(cr, l);
         }
@@ -2433,16 +2466,27 @@ impl Scene {
         let world = |[x0, y0, x1, y1]: [f64; 4]| [x0 / z + view.x, y0 / z + view.y, x1 / z + view.x, y1 / z + view.y];
         let (bs, by) = (POP_BUTTON * s, (y + (h - POP_BUTTON * s) / 2.0).round());
         let mut map = Vec::with_capacity(buttons.len());
-        for (i, (key, icon)) in buttons.into_iter().enumerate() {
+        let mut tip = None;
+        for (i, (key, icon, text)) in buttons.into_iter().enumerate() {
             let bx = (x + w - (POP_PAD_X + buttons_w - 16.0 - i as f64 * (POP_BUTTON + POP_BUTTON_GAP)) * s).round();
+            let hover = self.popover_hover.as_ref() == Some(&key);
             rounded(cr, bx, by, bs, bs, 6.0 * s);
-            rgb(cr, mix(t.fill, t.title, 0.07));
+            rgb(cr, mix(t.fill, t.title, if hover { 0.16 } else { 0.07 }));
             cr.fill()?;
+            if hover && !text.is_empty() {
+                tip = Some((text, [bx, by, bx + bs, by + bs]));
+            }
             if let Some(image) = icon {
                 let o = ((POP_BUTTON - POP_ICON) / 2.0 * s).round();
                 image::draw(cr, &NodeImage { image, tint: Some(t.text), flip: false }, [bx + o, by + o, bs - 2.0 * o, bs - 2.0 * o])?;
             }
             map.push((key, world([bx, by, bx + bs, by + bs])));
+        }
+        // The tip of the hovered button: below the card and its point, or above it when
+        // there is no room below.
+        if let Some((text, button)) = tip {
+            let bar = if down { [x, y, x + w, y + h + tip_h] } else { [x, y - tip_h, x + w, y + h] };
+            self.draw_tip(cr, width, height, &text, bar, button, (false, (0.5, 0.0)))?;
         }
         // The card and the space to the node: the pointer goes from the node to the card on the popover.
         let card = if down { [x, y, x + w, ny0] } else { [x, ny1, x + w, y + h] };
@@ -2571,12 +2615,10 @@ impl Scene {
         cr.translate(-view.x * z, -view.y * z);
         cr.scale(z, z);
         let world = cr.matrix();
-        // Draw text from the world point X, Y at the text zoom. Set `world` back after it.
+        // Draw text from the world point X, Y at the text zoom, on a whole pixel. Set `world`
+        // back after it.
         let zt = text_zoom(z, scale);
-        let text_at = |x: f64, y: f64| {
-            cr.set_matrix(cairo::Matrix::new(zt, 0.0, 0.0, zt, (x - view.x) * z, (y - view.y) * z));
-            cr.move_to(0.0, 0.0);
-        };
+        let text_at = |x: f64, y: f64| text_origin(cr, zt, (x - view.x) * z, (y - view.y) * z);
         // Visible world rectangle.
         let (vx0, vy0, vx1, vy1) = (view.x, view.y, view.x + width / z, view.y + height / z);
         let outside = |x0: f64, y0: f64, x1: f64, y1: f64| x1 < vx0 || x0 > vx1 || y1 < vy0 || y0 > vy1;
@@ -2587,8 +2629,9 @@ impl Scene {
         let draw_text = font_px >= self.text_min_px;
         let draw_bars = !draw_text && font_px >= MIN_BAR_PX;
         // The labels of image nodes can have their own font size.
+        // A label with a screen size always shows as text.
         let (label, label_px) = (self.image_label, self.image_label_px());
-        let label_text = label_px / px >= self.text_min_px;
+        let label_text = label.screen || label_px / px >= self.text_min_px;
         let label_bars = !label_text && label_px / px >= MIN_BAR_PX;
         self.prepare_decor(width, height, view);
         self.draw_decor(cr, false, world, view, width, height)?;
@@ -2746,8 +2789,8 @@ impl Scene {
             let [bx0, by0, bx1, by1] = match kind {
                 NodeKind::Frame => [x, y - 4.0 * PAD, x + w, y + h],
                 NodeKind::Image => {
-                    let half = (w.max(IMAGE_LABEL_W) / 2.0 + 6.0).max(GROUND_HALO_W * w / 2.0);
-                    let bottom = y + h + (IMAGE_LABEL_GAP_PX * px + 3.0 * label_px + 4.0).max(GROUND_HALO_H * w / 2.0);
+                    let (half, below) = self.label_reach(w, px);
+                    let (half, bottom) = (half.max(GROUND_HALO_W * w / 2.0), y + h + below.max(GROUND_HALO_H * w / 2.0));
                     [x.min(x + w / 2.0 - half), y, (x + w).max(x + w / 2.0 + half), bottom]
                 }
                 _ => [x, y, x + w, y + h],
@@ -2897,46 +2940,60 @@ impl Scene {
                     None => self.placeholder(cr, [x0, y0, x1, y1], r, px)?,
                 }
                 if label_text || label_bars {
+                    // The label draws with the matrix LM: the world, or for a screen size a
+                    // matrix of SCALE pixels per unit with the middle of the bottom side of
+                    // the node at its place. LPX is units per logical pixel, LK the pixels
+                    // per layout unit.
+                    let (lm, lpx, lk) = match label.screen {
+                        true => {
+                            let (ax, ay, sx, sy) = (x + w / 2.0, y + h, (x + w / 2.0 - view.x) * z, (y + h - view.y) * z);
+                            (Matrix::new(scale, 0.0, 0.0, scale, sx - ax * scale, sy - ay * scale), 1.0, scale)
+                        }
+                        false => (world, px, zt),
+                    };
                     let text = self.text(i);
                     if text.title_h > 0.0 {
                         let (lw, lh) = (units(text.title.size().0), text.title_h);
-                        let (lx, ly) = (x + w / 2.0 - lw / 2.0, y + h + IMAGE_LABEL_GAP_PX * px + 2.0);
+                        let (lx, ly) = (x + w / 2.0 - lw / 2.0, y + h + IMAGE_LABEL_GAP_PX * lpx + 2.0);
+                        let (tx, ty) = lm.transform_point(lx, ly);
                         let ink = if label.text { label.color.unwrap_or(t.title) } else { t.text };
+                        cr.set_matrix(lm);
                         if label_bars {
                             rgba(cr, ink, 0.35);
                             cr.rectangle(lx, ly + lh * 0.3, lw, lh * 0.4);
                             cr.fill()?;
                         } else if label.text {
                             // Text with no pill. It keeps its color when the node is selected.
-                            text_at(lx, ly);
+                            text_origin(cr, lk, tx, ty);
                             if let Some(o) = label.outline {
                                 pangocairo::functions::layout_path(cr, &text.title);
                                 rgb(cr, o);
-                                cr.set_line_width(2.0 * IMAGE_LABEL_OUTLINE_PX * scale / zt);
+                                cr.set_line_width(2.0 * IMAGE_LABEL_OUTLINE_PX * scale / lk);
                                 cr.stroke()?;
                                 cr.move_to(0.0, 0.0);
                             }
                             rgb(cr, ink);
                             pangocairo::functions::show_layout(cr, &text.title);
-                            cr.set_matrix(world);
                         } else {
                             // The look of an edge label.
                             rounded(cr, lx - 6.0, ly - 2.0, lw + 12.0, lh + 4.0, (lh + 4.0) / 2.0);
                             rgb(cr, t.background);
                             cr.fill_preserve()?;
                             rgb(cr, if selected { t.selection } else { t.border });
-                            cr.set_line_width(px);
+                            cr.set_line_width(lpx);
                             cr.stroke()?;
                             rgb(cr, if selected { t.selection } else { t.text });
-                            text_at(lx, ly);
+                            text_origin(cr, lk, tx, ty);
                             pangocairo::functions::show_layout(cr, &text.title);
-                            cr.set_matrix(world);
                         }
+                        cr.set_matrix(world);
                     }
                 }
-            } else if draw_text || draw_bars {
+            } else if draw_text || draw_bars || (kind == NodeKind::Caption && self.caption_screen) {
+                // A caption with a screen size always shows as text.
+                let screen = kind == NodeKind::Caption && self.caption_screen;
                 let text = self.text(i);
-                if draw_bars {
+                if draw_bars && !screen {
                     for b in &text.bars {
                         let (bx, by) = (snap_x(x + b[0]), snap_y(y + b[1]));
                         let (bx1, by1) = (snap_x(x + b[0] + b[2]).max(bx + dev), snap_y(y + b[1] + b[3]).max(by + dev));
@@ -2947,13 +3004,19 @@ impl Scene {
                     rgba(cr, text_c, 0.35);
                     cr.fill()?;
                 } else if kind == NodeKind::Caption {
+                    // A screen size: SCALE pixels per layout unit, centered on the middle of
+                    // the box (the layout is centered in its box).
+                    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                    let (k, ox, oy) = match screen {
+                        true => (scale, (cx - view.x) * z - w / 2.0 * scale, (cy - view.y) * z + (text.body_top - h / 2.0) * scale),
+                        false => (zt, (x - view.x) * z, (y + text.body_top - view.y) * z),
+                    };
                     rgb(cr, text_c);
-                    text_at(x, y + text.body_top);
+                    text_origin(cr, k, ox, oy);
                     pangocairo::functions::show_layout(cr, &text.body);
                     if !text.images.is_empty() {
                         cr.identity_matrix();
-                        let o = ((x - view.x) * z, (y + text.body_top - view.y) * z);
-                        inline::draw(cr, &text.images, &text.body, o, zt, text_c, 1.0 - d)?;
+                        inline::draw(cr, &text.images, &text.body, (ox.round(), oy.round()), k, text_c, 1.0 - d)?;
                     }
                     cr.set_matrix(world);
                 } else if kind == NodeKind::Frame {
@@ -2969,18 +3032,19 @@ impl Scene {
                         cr.rectangle(x, y, w, h);
                         cr.clip();
                     }
-                    text_at(x + PAD, y + PAD);
                     if text.title_h > 0.0 {
+                        text_at(x + PAD, y + PAD);
                         rgb(cr, title_c);
                         pangocairo::functions::show_layout(cr, &text.title);
                     }
+                    // The body has its own whole pixel origin.
+                    let (ox, oy) = (((x + PAD - view.x) * z).round(), ((y + PAD - view.y) * z + (text.body_top - PAD) * zt).round());
+                    text_origin(cr, zt, ox, oy);
                     rgb(cr, text_c);
-                    cr.move_to(0.0, text.body_top - PAD);
                     pangocairo::functions::show_layout(cr, &text.body);
                     if !text.images.is_empty() {
                         cr.identity_matrix();
-                        let o = ((x + PAD - view.x) * z, (y + PAD - view.y) * z + (text.body_top - PAD) * zt);
-                        inline::draw(cr, &text.images, &text.body, o, zt, text_c, 1.0 - d)?;
+                        inline::draw(cr, &text.images, &text.body, (ox, oy), zt, text_c, 1.0 - d)?;
                     }
                     if text.fits {
                         cr.set_matrix(world);
@@ -3776,7 +3840,7 @@ mod tests {
         s.put_node(node("b", 400.0, 200.0));
         let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
         let plain = render(&mut s, 600, 400, v);
-        let buttons = ["done", "later", "open"].map(|k| (k.to_string(), None)).into();
+        let buttons = ["done", "later", "open"].map(|k| (k.to_string(), None, String::new())).into();
         s.popover = Some(Popover { node: "a".into(), title: "Migration".into(), subtitle: "10:00-12:00".into(), accent: 0xe8705e, buttons });
         let px = render(&mut s, 600, 400, v);
         let map = s.popover_map.as_ref().unwrap();
@@ -3858,7 +3922,7 @@ mod tests {
         let pill = render(&mut s, 300, 100, v);
         assert!(count(&pill, 300, 62, 100, bg, 2) > 50);
         // Text look: no pill, the text in COLOR, no outline.
-        s.set_image_label(ImageLabel { text: true, color: Some(0xff0000), outline: None, size: Some(12.0) });
+        s.set_image_label(ImageLabel { text: true, color: Some(0xff0000), outline: None, size: Some(12.0), screen: false });
         let px = render(&mut s, 300, 100, v);
         assert_eq!(count(&px, 300, 62, 100, bg, 8), 0);
         assert!(count(&px, 300, 62, 100, 0xff0000, 40) > 20);
@@ -3952,6 +4016,139 @@ mod tests {
         let card = minimap(vec![node("a", 0.0, 0.0)]);
         assert_eq!(minimap(vec![node("a", 0.0, 0.0), Node { id: "c".into(), x: 20.0, y: 10.0, w: 40.0, h: 20.0, ..cap.clone() }]), card);
         assert_ne!(minimap(vec![node("a", 0.0, 0.0), Node { kind: NodeKind::Card, x: 20.0, y: 10.0, w: 40.0, h: 20.0, ..cap }]), card);
+    }
+
+    /// True when a pixel of PX (W wide) in rows Y0..Y1 differs from the same pixel of PLAIN.
+    fn changed(px: &[u32], plain: &[u32], w: usize, y0: usize, y1: usize) -> bool {
+        (y0 * w..y1 * w).any(|i| px[i] != plain[i])
+    }
+
+    #[test]
+    fn popover_button_tip() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 100.0, 200.0));
+        let v = View { x: 0.0, y: 0.0, zoom: 1.0 };
+        let buttons = vec![("done".to_string(), None, "Marquer fait".to_string()), ("later".to_string(), None, String::new())];
+        s.popover = Some(Popover { node: "a".into(), title: "Migration".into(), subtitle: String::new(), accent: 0xe8705e, buttons });
+        let plain = render(&mut s, 600, 400, v);
+        let done = s.popover_map.as_ref().unwrap().buttons[0].1;
+        let center = ((done[0] + done[2]) / 2.0, (done[1] + done[3]) / 2.0);
+        let t = s.theme.clone();
+        // A hover on a button with a TIP: a stronger fill, and the tip below the bubble (the
+        // bubble ends 10 pixels above the node at y 200, its point 7 pixels lower).
+        s.popover_hover = Some("done".into());
+        let px = render(&mut s, 600, 400, v);
+        let corner = (done[1] as usize + 3) * 600 + done[0] as usize + 3;
+        assert!(near(plain[corner], mix(t.fill, t.title, 0.07), 2), "{:x}", plain[corner]);
+        assert!(near(px[corner], mix(t.fill, t.title, 0.16), 2), "{:x}", px[corner]);
+        assert!(changed(&px, &plain, 600, 205, 260));
+        assert!(!changed(&px, &plain, 600, 0, done[1] as usize - 12));
+        // The hit test does not change: the tip is not a part of the popover.
+        assert_eq!(s.popover_hit(center.0, center.1), Some(("a".into(), "done".into())));
+        assert_eq!(s.popover_hit(center.0, 225.0), None);
+        // A button without a TIP gets the fill only.
+        s.popover_hover = Some("later".into());
+        let px = render(&mut s, 600, 400, v);
+        assert!(!changed(&px, &plain, 600, 205, 400));
+        assert_ne!(px, plain);
+        // No room below the bubble: the tip is above it.
+        s.move_node("a", 100.0, 395.0);
+        s.popover_hover = None;
+        let plain = render(&mut s, 600, 400, v);
+        let top = s.popover_map.as_ref().unwrap().buttons[0].1[1] as usize - 10;
+        s.popover_hover = Some("done".into());
+        let px = render(&mut s, 600, 400, v);
+        assert!(changed(&px, &plain, 600, top - 50, top - 8));
+    }
+
+    /// The largest channel difference between the box [X0 Y0 X1 Y1] of A and the box of B
+    /// moved by 0 or -1 pixel on each axis, for the best move.
+    fn moved_diff(a: &[u32], b: &[u32], w: usize, [x0, y0, x1, y1]: [usize; 4]) -> i32 {
+        let ch = |p: u32, k: u32| ((p >> (8 * k)) & 0xff) as i32;
+        [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dy)| {
+            let mut m = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (p, q) = (a[y * w + x], b[(y - dy) * w + x - dx]);
+                    m = m.max((0..3).map(|k| (ch(p, k) - ch(q, k)).abs()).max().unwrap());
+                }
+            }
+            m
+        }).min().unwrap()
+    }
+
+    #[test]
+    fn text_is_on_whole_pixels_when_the_view_moves() {
+        let mut s = Scene { pattern: Pattern::None, ..Scene::default() };
+        s.set_nodes(vec![
+            Node { title: "Card title".into(), markup: "Body text here".into(), w: 140.0, h: 60.0, ..node("c", 20.3, 10.6) },
+            Node { kind: NodeKind::Image, title: "Dentiste".into(), w: 60.0, h: 40.0, ..node("i", 200.3, 10.6) },
+            Node { kind: NodeKind::Caption, title: String::new(), markup: "<span size=\"8pt\">9 h</span>".into(), color: Some(0xff0000), w: 200.0, h: 40.0, ..node("t", 20.3, 100.6) },
+        ]).unwrap();
+        s.set_image_label(ImageLabel { text: true, color: Some(0xff0000), outline: Some(0x0000ff), size: Some(12.0), screen: false });
+        // The boxes in world units: the card, the label rows below the image, the caption.
+        let boxes = [[18.0, 8.0, 166.0, 74.0], [172.0, 54.0, 290.0, 76.0], [18.0, 98.0, 224.0, 144.0]];
+        for zoom in [1.0, 0.8] {
+            let base = render(&mut s, 360, 200, View { x: 0.0, y: 0.0, zoom });
+            for k in 1..4 {
+                // The content moves up and left by a quarter, a half and three quarters of a pixel.
+                let off = k as f64 * 0.25 / zoom;
+                let px = render(&mut s, 360, 200, View { x: off, y: off, zoom });
+                for b in boxes {
+                    let b = b.map(|v| (v * zoom) as usize);
+                    let d = moved_diff(&base, &px, 360, [b[0] + 1, b[1] + 1, b[2], b[3]]);
+                    assert!(d <= 2, "zoom {zoom}, offset {k}/4, box {b:?}: {d}");
+                }
+            }
+        }
+    }
+
+    /// The columns X0..X1 and the rows Y0..Y1 of the pixels of PX (W wide) near the color C.
+    fn ink(px: &[u32], w: usize, c: u32) -> [usize; 4] {
+        let p: Vec<(usize, usize)> = (0..px.len()).filter(|&i| near(px[i], c, 90)).map(|i| (i % w, i / w)).collect();
+        assert!(p.len() > 10, "no ink of {c:x}");
+        [p.iter().map(|p| p.0).min().unwrap(), p.iter().map(|p| p.1).min().unwrap(), p.iter().map(|p| p.0).max().unwrap(), p.iter().map(|p| p.1).max().unwrap()]
+    }
+
+    #[test]
+    fn screen_size_labels_and_captions() {
+        let mut s = Scene { pattern: Pattern::None, ..Scene::default() };
+        s.set_nodes(vec![
+            Node { kind: NodeKind::Image, title: "Dentiste".into(), w: 60.0, h: 40.0, ..node("i", 100.0, 40.0) },
+            Node { kind: NodeKind::Caption, title: String::new(), markup: "<span size=\"12pt\" weight=\"bold\">10 h</span>".into(), color: Some(0x0000ff), w: 80.0, h: 20.0, ..node("t", 100.0, 120.0) },
+        ]).unwrap();
+        let label = ImageLabel { text: true, color: Some(0xff0000), outline: None, size: Some(12.0), screen: false };
+        s.set_image_label(label);
+        let widths = |s: &mut Scene| {
+            [0.6, 2.0].map(|zoom| {
+                let px = render(s, 800, 600, View { x: 0.0, y: 0.0, zoom });
+                let (l, c) = (ink(&px, 800, 0xff0000), ink(&px, 800, 0x0000ff));
+                // The caption stays centered on its box (the text zoom is at most 4.9 % smaller).
+                assert!(((c[0] + c[2]) as f64 / 2.0 - 140.0 * zoom).abs() <= 4.0, "{zoom} {c:?}");
+                assert!(((c[1] + c[3]) as f64 / 2.0 - 130.0 * zoom).abs() <= 3.0, "{zoom} {c:?}");
+                (l[2] - l[0], c[2] - c[0])
+            })
+        };
+        // The zoom scales the text.
+        let [(l0, c0), (l1, c1)] = widths(&mut s);
+        assert!(l1 > 5 * l0 / 2 && c1 > 5 * c0 / 2, "{l0} {l1} {c0} {c1}");
+        // With a screen size, the same width at zoom 0.6 and 2.
+        s.set_image_label(ImageLabel { screen: true, ..label });
+        s.caption_screen = true;
+        let [(l0, c0), (l1, c1)] = widths(&mut s);
+        assert!(l0.abs_diff(l1) <= 1 && c0.abs_diff(c1) <= 1, "{l0} {l1} {c0} {c1}");
+        // The text threshold does not apply: at zoom 0.05 the text shows.
+        let px = render(&mut s, 800, 600, View { x: 0.0, y: 0.0, zoom: 0.05 });
+        assert!(count(&px, 800, 0, 600, 0xff0000, 40) > 20 && count(&px, 800, 0, 600, 0x0000ff, 40) > 20);
+        // The partial draw covers the new boxes: it gives the pixels of a full draw.
+        let v = View { x: 0.0, y: 0.0, zoom: 0.5 };
+        let mut full = render(&mut s, 800, 600, v);
+        unsafe { s.render_partial(full.as_mut_ptr(), 800, 600, v) }.unwrap();
+        s.move_node("i", 300.0, 40.0);
+        s.move_node("t", 300.0, 120.0);
+        unsafe { s.render_partial(full.as_mut_ptr(), 800, 600, v) }.unwrap();
+        assert!(s.dirty.is_some());
+        assert_eq!(full, render(&mut s, 800, 600, v));
     }
 }
 

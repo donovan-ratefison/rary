@@ -200,14 +200,19 @@ fn decor(v: Vector<'_>) -> Result<Decor> {
     Ok(Decor { front, shape, fill: fill(v.get(3)?)?, parallax, saturation })
 }
 
-/// [NODE-ID TITLE SUBTITLE ACCENT BUTTONS], BUTTONS a vector of [KEY ICON-FILE].
+/// [NODE-ID TITLE SUBTITLE ACCENT BUTTONS], BUTTONS a vector of [KEY ICON-FILE] or
+/// [KEY ICON-FILE TIP].
 fn popover(v: Vector<'_>) -> Result<Popover> {
     let v = sized(v, 5, "Popover")?;
     let b: Vector = v.get(4)?;
     let buttons = (0..b.len())
         .map(|i| {
-            let b = sized(b.get(i)?, 2, "Popover button")?;
-            Ok((id(b.get(0)?)?, image::load(std::path::Path::new(&b.get::<String>(1)?))))
+            let b: Vector = b.get(i)?;
+            let tip = match b.len() {
+                2 => String::new(),
+                _ => sized(b, 3, "Popover button")?.get(2)?,
+            };
+            Ok((id(b.get(0)?)?, image::load(std::path::Path::new(&b.get::<String>(1)?)), tip))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Popover { node: id(v.get(0)?)?, title: v.get(1)?, subtitle: v.get(2)?, accent: color(v.get(3)?)?, buttons })
@@ -628,7 +633,8 @@ fn set_decor(board: i64, items: Vector<'_>) -> Result<usize> {
 }
 
 /// Set the popover [NODE-ID TITLE SUBTITLE ACCENT BUTTONS], or remove it with nil.
-/// BUTTONS is a vector of [KEY ICON-FILE]. Return nil when an icon file cannot be read, else t.
+/// BUTTONS is a vector of [KEY ICON-FILE] or [KEY ICON-FILE TIP]. Return nil when an icon
+/// file cannot be read, else t.
 #[defun]
 fn set_popover(board: i64, popover: Option<Vector<'_>>) -> Result<bool> {
     let p = popover.map(self::popover).transpose()?;
@@ -651,6 +657,15 @@ fn set_toolbar(board: i64, toolbar: Option<Vector<'_>>) -> Result<bool> {
     })
 }
 
+/// Set the key of the popover button under the pointer, or nil for none.
+#[defun]
+fn set_popover_hover(board: i64, key: Option<String>) -> Result<()> {
+    with_board(board, |s| {
+        s.popover_hover = key;
+        Ok(())
+    })
+}
+
 /// Set the key of the toolbar button under the pointer, or nil for none.
 #[defun]
 fn set_toolbar_hover(board: i64, key: Option<String>) -> Result<()> {
@@ -660,11 +675,12 @@ fn set_toolbar_hover(board: i64, key: Option<String>) -> Result<()> {
     })
 }
 
-/// Set the look of the labels of image nodes: STYLE [MODE COLOR OUTLINE SIZE].
-/// MODE is "pill" or "text". COLOR and OUTLINE are colors or nil, SIZE is points or nil.
+/// Set the look of the labels of image nodes: STYLE [MODE COLOR OUTLINE SIZE] or
+/// [MODE COLOR OUTLINE SIZE SCREEN]. MODE is "pill" or "text". COLOR and OUTLINE are colors
+/// or nil, SIZE is points or nil. SCREEN non-nil: the size is on the screen, not zoomed.
 #[defun]
 fn set_image_label_style(board: i64, style: Vector<'_>) -> Result<()> {
-    let v = sized(style, 4, "Image label style")?;
+    let v = if style.len() == 5 { style } else { sized(style, 4, "Image label style")? };
     let text = match v.get::<String>(0)?.as_str() {
         "pill" => false,
         "text" => true,
@@ -679,9 +695,21 @@ fn set_image_label_style(board: i64, style: Vector<'_>) -> Result<()> {
         color: v.get::<Option<Value>>(1)?.map(color).transpose()?,
         outline: v.get::<Option<Value>>(2)?.map(color).transpose()?,
         size,
+        screen: v.len() == 5 && v.get::<Value>(4)?.is_not_nil(),
     };
     with_board(board, |s| {
         s.set_image_label(label);
+        Ok(())
+    })
+}
+
+/// Set the look of the captions: STYLE [SCREEN]. SCREEN non-nil: the text sizes of the markup
+/// are on the screen, not zoomed.
+#[defun]
+fn set_caption_style(board: i64, style: Vector<'_>) -> Result<()> {
+    let screen = sized(style, 1, "Caption style")?.get::<Value>(0)?.is_not_nil();
+    with_board(board, |s| {
+        s.caption_screen = screen;
         Ok(())
     })
 }

@@ -13,6 +13,7 @@ use std::rc::Rc;
 use cairo::Context;
 
 use crate::image::{self, Image};
+use crate::render::text_origin;
 
 /// Space above and below the image in its line, in world units.
 const MARGIN: f64 = 6.0;
@@ -222,8 +223,7 @@ pub fn draw(cr: &Context, images: &[Inline], layout: &pango::Layout, (ox, oy): (
                 cr.stroke()?;
                 if let Some(l) = &image.label {
                     let lh = units(l.size().1);
-                    cr.set_matrix(cairo::Matrix::new(zt, 0.0, 0.0, zt, x0 + 8.0 * zt, y0 + (b[3] - lh * zt) / 2.0));
-                    cr.move_to(0.0, 0.0);
+                    text_origin(cr, zt, x0 + 8.0 * zt, y0 + (b[3] - lh * zt) / 2.0);
                     rgba(cr, ink, 0.6 * alpha);
                     pangocairo::functions::show_layout(cr, l);
                     cr.identity_matrix();
@@ -232,8 +232,7 @@ pub fn draw(cr: &Context, images: &[Inline], layout: &pango::Layout, (ox, oy): (
         }
         if let Some(c) = &image.caption {
             let p = layout.index_to_pos(image.byte);
-            cr.set_matrix(cairo::Matrix::new(zt, 0.0, 0.0, zt, ox + units(p.x()) * zt, oy + (by + bh + CAPTION_GAP) * zt));
-            cr.move_to(0.0, 0.0);
+            text_origin(cr, zt, ox + units(p.x()) * zt, oy + (by + bh + CAPTION_GAP) * zt);
             rgba(cr, ink, 0.7 * alpha);
             pangocairo::functions::show_layout(cr, c);
             cr.identity_matrix();

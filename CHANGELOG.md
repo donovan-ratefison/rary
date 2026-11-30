@@ -22,9 +22,13 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Module functions `rary-core-render-partial`, `rary-core-set-dirty-overlay` and `rary-core-dirty`.
 - Options `rary-full-redraw` (each frame draws the whole board) and `rary-show-dirty` (each frame paints the parts that it drew).
 - `cargo run --release --example bench -- partial` (also in `make bench-render`): module time of partial frames against full frames.
+- Tips of the popover buttons: `rary-show-popover` takes buttons `(KEY ICON-FILE TIP)` besides `(KEY . ICON-FILE)`. The button under the pointer gets a stronger fill and shows its tip below the popover (above it when there is no room below), in the look of the toolbar tips. Module: `[KEY ICON-FILE TIP]` buttons and `rary-core-set-popover-hover`.
+- Text with a constant size on the screen: `:screen` of `rary-set-image-label-style`, and the new `rary-set-caption-style` with `:screen`. The zoom does not change the size, and the text never shows as bars. Module: a fifth element SCREEN in the style of `rary-core-set-image-label-style`, and `rary-core-set-caption-style`.
 
 ### Changed
 
+- Crisp text when the view moves: each text (card, caption, edge label, image label, HUD, popover, toolbar tip and badge) starts on a whole pixel, so a pan by a part of a pixel gives the same glyph pixels (before: up to 113 of 255 of difference on a channel at a half pixel). The text uses slight hinting, hinted metrics and gray antialiasing: at zoom 1 and at a screen size, 14 to 25 % fewer gray pixels on the edges of the glyphs. The hinted metrics change the text sizes a little: a row with glyphs of other fonts (CJK, emoji) can have the height of the other rows.
+- A toolbar tip below its bar goes above the bar when there is no room below and room above.
 - A Markdown image `![alt](file)` shows the image, not a link to the file.
 - The action bar has 6 buttons at most (was 5).
 - The first save of a board with no file also changes the image links of the texts to the new assets directory; a paste of cards to a board in another directory changes their relative image names.

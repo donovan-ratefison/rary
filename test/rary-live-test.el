@@ -476,8 +476,11 @@ Return its value."
                     (should (<= (rary-core-text-height rary--board id) (+ (rary-node-h node) 0.5)))
                     (should (string-match-p "weight=\"bold\"" markup))
                     (should-not (string-match-p "size=" markup))
-                    ;; Rows were dropped, but the node shows more than half of them.
-                    (should (< 10 (length (split-string markup "\n")) 20))
+                    ;; The node shows more than half of the rows.  With
+                    ;; hinted metrics, a row with glyphs of other fonts
+                    ;; can have the height of the other rows: then all
+                    ;; 20 rows fit.  Else rows were dropped.
+                    (should (< 10 (length (split-string markup "\n")) 21))
                     (should (string-match-p (if (equal view "tail") "Body 19</tt>\\'" "\\`<tt>[^\n]*Heading 0")
                                             markup))))))))
       (set-face-attribute 'org-level-1 nil :height old))))

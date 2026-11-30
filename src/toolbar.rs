@@ -246,7 +246,7 @@ impl Scene {
             }
         }
         if let Some((text, bbox)) = tip {
-            self.draw_tip(cr, width, height, text, [x, y, x + w, y + h], bbox, tb)?;
+            self.draw_tip(cr, width, height, text, [x, y, x + w, y + h], bbox, (tb.vertical, tb.anchor))?;
         }
         Ok(ToolbarMap { bar: world([x, y, x + w, y + h]), buttons: map })
     }
@@ -271,19 +271,19 @@ impl Scene {
         rgb(cr, t.selection);
         cr.fill()?;
         let ink = if contrast(0xffffff, t.selection) >= 3.0 { 0xffffff } else { 0x111827 };
-        cr.set_matrix(Matrix::new(s, 0.0, 0.0, s, x0 + (bw - tw) / 2.0, y0 + (bh - th) / 2.0));
-        cr.move_to(0.0, 0.0);
+        text_origin(cr, s, x0 + (bw - tw) / 2.0, y0 + (bh - th) / 2.0);
         rgb(cr, ink);
         pangocairo::functions::show_layout(cr, &l);
         cr.identity_matrix();
         Ok(())
     }
 
-    /// The tip TEXT of the button BUTTON [X0 Y0 X1 Y1] of the bar BAR, in pixels: below a bar
-    /// at the top, above a bar at the bottom, at the side of a bar at the left or the right.
-    /// It stays in the canvas.
+    /// The tip TEXT of the button BUTTON [X0 Y0 X1 Y1] of the bar BAR, in pixels, for a bar
+    /// with the direction VERTICAL and the anchor ANCHOR (see `Toolbar`): below a bar at the
+    /// top (above it when there is room above and no room below), above a bar at the bottom,
+    /// at the side of a bar at the left or the right. It stays in the canvas.
     #[allow(clippy::too_many_arguments)]
-    fn draw_tip(&self, cr: &Context, width: f64, height: f64, text: &str, bar: [f64; 4], button: [f64; 4], tb: &Toolbar) -> Result<(), cairo::Error> {
+    pub(super) fn draw_tip(&self, cr: &Context, width: f64, height: f64, text: &str, bar: [f64; 4], button: [f64; 4], (vertical, anchor): (bool, (f64, f64))) -> Result<(), cairo::Error> {
         let (s, t) = (self.pixel_scale, &self.theme);
         let l = new_layout(&self.pango, &self.font, TIP_W);
         l.set_ellipsize(pango::EllipsizeMode::End);
@@ -293,17 +293,17 @@ impl Scene {
         let (w, h) = (((tw + 2.0 * TIP_PAD_X) * s).round(), ((th + 2.0 * TIP_PAD_Y) * s).round());
         let (gap, m) = (TIP_GAP * s, TB_MARGIN * s);
         let (cx, cy) = ((button[0] + button[2]) / 2.0, (button[1] + button[3]) / 2.0);
-        let (x, y) = match (tb.vertical, tb.anchor) {
+        let below = bar[3] + gap + h <= height - m || bar[1] - gap - h < m;
+        let (x, y) = match (vertical, anchor) {
             (true, (ax, _)) if ax < 0.5 => (bar[2] + gap, cy - h / 2.0),
             (true, _) => (bar[0] - gap - w, cy - h / 2.0),
-            (false, (_, ay)) if ay < 1.0 => (cx - w / 2.0, bar[3] + gap),
+            (false, (_, ay)) if ay < 1.0 && below => (cx - w / 2.0, bar[3] + gap),
             (false, _) => (cx - w / 2.0, bar[1] - gap - h),
         };
         let x = x.min(width - m - w).max(m).round();
         let y = y.min(height - m - h).max(m).round();
         panel(cr, t, [x, y, w, h], TIP_RADIUS * s, s, s.round().max(1.0))?;
-        cr.set_matrix(Matrix::new(s, 0.0, 0.0, s, x + TIP_PAD_X * s, y + (h - th * s) / 2.0));
-        cr.move_to(0.0, 0.0);
+        text_origin(cr, s, x + TIP_PAD_X * s, y + (h - th * s) / 2.0);
         rgb(cr, t.title);
         pangocairo::functions::show_layout(cr, &l);
         cr.identity_matrix();

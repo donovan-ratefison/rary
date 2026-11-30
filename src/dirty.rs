@@ -43,6 +43,7 @@ pub(super) struct Global {
     backdrop: Vec<Backdrop>,
     hud_style: Option<(Option<u32>, f64)>,
     image_label: ImageLabel,
+    caption_screen: bool,
     text_min_px: f64,
     exact_colors: bool,
     flow_pulse: bool,
@@ -215,15 +216,14 @@ impl Scene {
     /// title of a frame.
     fn node_world_box(&self, n: &Node, fx: Fx, view: View) -> [f64; 4] {
         let px = self.pixel_scale / view.zoom;
-        let label_px = self.image_label_px();
         let (x, w_, h_, kind) = (n.x, n.w, n.h, n.kind);
         let y = n.y - fx.lift * LIFT_PX * px;
         // As the box of the draw, with the halo of a selected image on the ground.
         let mut b = match kind {
             NodeKind::Frame => [x, y - 4.0 * PAD, x + w_, y + h_],
             NodeKind::Image => {
-                let half = (w_.max(IMAGE_LABEL_W) / 2.0 + 6.0).max(GROUND_HALO_W * w_ / 2.0);
-                let bottom = y + h_ + (IMAGE_LABEL_GAP_PX * px + 3.0 * label_px + 4.0).max(GROUND_HALO_H * w_ / 2.0);
+                let (half, below) = self.label_reach(w_, px);
+                let (half, bottom) = (half.max(GROUND_HALO_W * w_ / 2.0), y + h_ + below.max(GROUND_HALO_H * w_ / 2.0));
                 [x.min(x + w_ / 2.0 - half), y.min(y + h_ - GROUND_HALO_H * w_ / 2.0), (x + w_).max(x + w_ / 2.0 + half), bottom]
             }
             _ => [x, y, x + w_, y + h_],
@@ -244,21 +244,23 @@ impl Scene {
     /// The canvas box of node I with all its effects, or None out of the canvas.
     fn node_box(&mut self, i: usize, view: View, w: i32, h: i32) -> Option<Px> {
         let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
-        let (x, y, kind) = (n.x, n.y - fx.lift * LIFT_PX * self.pixel_scale / view.zoom, n.kind);
+        let (x, y, w_, h_, kind) = (n.x, n.y - fx.lift * LIFT_PX * self.pixel_scale / view.zoom, n.w, n.h, n.kind);
         let mut b = self.node_world_box(n, fx, view);
         let margin = NODE_MARGIN_PX * self.pixel_scale + PAD_PX;
         let screen = cut(to_px(b, view, margin), w, h);
         // The text of a caption and the title of a frame can be out of the box.
         if screen.is_some() && matches!(kind, NodeKind::Caption | NodeKind::Frame) {
+            // F is world units per layout unit: a caption with a screen size has logical pixels.
+            let f = if kind == NodeKind::Caption && self.caption_screen { self.pixel_scale / view.zoom } else { 1.0 };
             let t = self.text(i);
             let (layout, ox, oy) = match kind {
-                NodeKind::Caption => (&t.body, x, y + t.body_top),
+                NodeKind::Caption => (&t.body, x + w_ / 2.0 * (1.0 - f), y + h_ / 2.0 + (t.body_top - h_ / 2.0) * f),
                 _ => (&t.title, x, y - t.title_h - GAP),
             };
             let (ink, log) = layout.extents();
             for r in [ink, log] {
-                let (rx, ry) = (ox + units(r.x()), oy + units(r.y()));
-                let rb = [rx, ry, rx + units(r.width()), ry + units(r.height())];
+                let (rx, ry) = (ox + units(r.x()) * f, oy + units(r.y()) * f);
+                let rb = [rx, ry, rx + units(r.width()) * f, ry + units(r.height()) * f];
                 b = [b[0].min(rb[0]), b[1].min(rb[1]), b[2].max(rb[2]), b[3].max(rb[3])];
             }
             return cut(to_px(b, view, margin), w, h);
@@ -320,8 +322,9 @@ impl Scene {
         l.set_font_description(Some(&font));
         l.set_text(&item.text);
         let (lw, lh) = (units(l.size().0) * s, units(l.size().1) * s);
-        let x = item.fx * w - item.align * lw;
-        let y = if item.py >= 0.0 { item.py * s } else { h + item.py * s - lh };
+        // As the draw: the origin on a whole pixel.
+        let x = (item.fx * w - item.align * lw).round();
+        let y = (if item.py >= 0.0 { item.py * s } else { h + item.py * s - lh }).round();
         let (_, ow) = self.hud_style.unwrap_or((Some(self.theme.background), HUD_OUTLINE_PX));
         let m = ow.max(0.0) * s + PAD_PX;
         let (ink, log) = l.extents();
@@ -420,6 +423,7 @@ impl Scene {
             backdrop: self.backdrop.clone(),
             hud_style: self.hud_style,
             image_label: self.image_label,
+            caption_screen: self.caption_screen,
             text_min_px: self.text_min_px,
             exact_colors: self.exact_colors,
             flow_pulse: self.flow_pulse,

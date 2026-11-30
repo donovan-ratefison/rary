@@ -140,7 +140,7 @@ fn scene(dark: bool) -> Scene {
     s.decor = d;
     s.set_nodes(nodes).expect("unique IDs");
     // Light semibold labels on the ground, with no pill.
-    s.set_image_label(ImageLabel { text: true, color: Some(c(0xfff7ea, 0xf1efe9)), outline: Some(c(0x6b4a33, 0x2a2018)), size: Some(10.0) });
+    s.set_image_label(ImageLabel { text: true, color: Some(c(0xfff7ea, 0xf1efe9)), outline: Some(c(0x6b4a33, 0x2a2018)), size: Some(10.0), screen: false });
     let person = asset("person.svg");
     for (id, file, tint, flip) in [
         ("rado", &person, c(0x6b86b8, 0x8ea6d6), false),
@@ -160,7 +160,7 @@ fn scene(dark: bool) -> Scene {
     }
     s.set_selection(["dentist".to_string()].into(), Default::default());
     let buttons = [("done", "check.svg"), ("later", "clock.svg"), ("open", "external.svg")]
-        .map(|(k, f)| (k.to_string(), Some(image::load(&asset(f)).expect("icon"))))
+        .map(|(k, f)| (k.to_string(), Some(image::load(&asset(f)).expect("icon")), String::new()))
         .into();
     s.popover = Some(Popover {
         node: "zoe".into(),

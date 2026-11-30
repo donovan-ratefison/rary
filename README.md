@@ -1621,10 +1621,14 @@ module picks the frame from the board clock: Lisp does not change the
 image at each frame. Without `image`, the first frame is the still
 image; `tint` and `flip` apply to the frames. Board files save the
 three keys. `rary-set-image-label-style` shows this title as a pill
-(default) or as plain semibold text with a color, an outline and a size.
-A node of kind `caption` shows only its text, centered in its box,
+(default) or as plain semibold text with a color, an outline and a size;
+with `:screen t` the label keeps the same size on the screen at all
+zooms. A node of kind `caption` shows only its text, centered in its box,
 in its `color`: the pointer, the selection, the keyboard navigation,
-the layout and the minimap skip it. The edge kinds are `arrow`, `line`,
+the layout and the minimap skip it. `(rary-set-caption-style :screen t)`
+keeps the text of the captions at the same size on the screen at all
+zooms. Each text starts on a whole pixel, so it does not shimmer when
+the view moves. The edge kinds are `arrow`, `line`,
 `dashed`, `flow` and `step`. The edge data key `:from-side` sets the
 side where the edge leaves its source (see [Linking](#linking)).
 The `data` slot is a free plist for your application.
@@ -1639,7 +1643,8 @@ under which text shows as bars (7 logical pixels by default).
 `rary-refresh-theme` sends the theme of `rary-theme-function` again,
 for example after a mode sets a buffer-local theme function. `rary-show-popover`
 shows a card with a title, a subtitle and icon buttons above a node;
-a click on a button runs `rary-popover-functions`. `rary-set-toolbar`
+a button with a tip shows it under the pointer, and a click on a button
+runs `rary-popover-functions`. `rary-set-toolbar`
 shows a bar of icon buttons at a fixed place on the canvas, with tips,
 badges and progress rings; a click on a button runs
 `rary-toolbar-functions`, and `rary-update-toolbar-button` changes one
@@ -1698,7 +1703,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | View | `(rary-view)`, `(rary-set-view X Y ZOOM)`, `(rary-animate-view X Y ZOOM &optional SECONDS EASE)`, `(rary-fit-view &optional MAX-ZOOM)`, `(rary-fit-target &optional MARGIN MAX-ZOOM BOUNDS)`, `(rary-zoom-to-selection)`, `(rary-zoom-reset)`, `(rary-reveal-node ID)`, `(rary-toggle-minimap)`, `(rary-pixel-to-world PX PY)`, `(rary-hit PX PY)`, `rary-minimap`, `rary-snap`, `rary-snap-grid` |
 | Edges and linking | `(rary-link)`, `(rary-link-new-node)`, `rary-default-edge-kind`, `rary-flow-style` |
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
-| Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
+| Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-caption-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
 | Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
 | Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-node-actions-filter-functions`, `rary-action-bar-functions` |
 | Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)`, `(rary-image-insert-into-card ID FILE)`, `(rary-image-edit-insert FILE)`, `(rary-image-edit-yank)`, `(rary-clean-assets &optional CONFIRM)`, `(rary-image-unused-assets)`, `rary-image-assets-directory` |

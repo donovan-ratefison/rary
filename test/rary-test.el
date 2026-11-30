@@ -15,6 +15,9 @@
 (declare-function rary-core-text-height "rary-core" (board id))
 (defvar rary-fx)
 (declare-function rary-core-set-image-label-style "rary-core" (board style))
+(declare-function rary-core-set-caption-style "rary-core" (board style))
+(declare-function rary-core-set-popover-hover "rary-core" (board key))
+(declare-function rary-core-set-popover "rary-core" (board popover))
 (declare-function rary-core-set-hud-style "rary-core" (board outline width))
 (declare-function rary-core-set-text-min-px "rary-core" (board px))
 (declare-function rary-core-key-tracking-start "rary-core" ())
@@ -1132,12 +1135,16 @@ EVENTS is a list of (X . Y).  The last position is the release."
         (should (eq (rary-show-popover "a" "Title" nil #xe8705e `((done . ,icon) (open . ,icon))) t))
         (should (equal (car sent) `["a" "Title" "" #xe8705e [["done" ,icon] ["open" ,icon]]]))
         (should (equal (rary-popover) "a"))
+        ;; A button can have a TIP: a vector of three elements.
+        (should (eq (rary-show-popover "a" "Title" nil #xe8705e `((done ,icon "Mark as done") (open . ,icon))) t))
+        (should (equal (car sent) `["a" "Title" "" #xe8705e [["done" ,icon "Mark as done"] ["open" ,icon]]]))
         ;; A file that cannot be read gives nil, and the popover shows.
         (should-not (rary-show-popover "a" "T" "S" #x000000 '((x . "/no/icon.svg"))))
         (should (equal (rary-popover) "a"))
         (setq sent nil)
         (dolist (bad (list (list "" "T" "S" 0 nil) (list "a" 'T "S" 0 nil) (list "a" "T" "S" nil nil)
-                           (list "a" "T" "S" 0 '(("done" . "/x.svg"))) (list "a" "T" "S" 0 '((done . nil)))))
+                           (list "a" "T" "S" 0 '(("done" . "/x.svg"))) (list "a" "T" "S" 0 '((done . nil)))
+                           (list "a" "T" "S" 0 '((done "/x.svg" tip))) (list "a" "T" "S" 0 '((done "/x.svg" "Tip" "more")))))
           (should-error (apply #'rary-show-popover bad)))
         (should-not sent)
         (rary-hide-popover)
@@ -1189,6 +1196,45 @@ EVENTS is a list of (X . Y).  The last position is the release."
         (should (equal hovers '((popover "a" open))))
         (should (equal (rary-hovered) '(popover "a" open)))
         (rary--hover-update nil nil)))))
+
+(ert-deftest rary-test-popover-hover-key ()
+  (rary-test--with-shown-board
+    (rary-add-node :id "a" :x 0 :y 0 :w 100 :h 50)
+    (let ((icon (expand-file-name "examples/assets/check.svg" rary--directory))
+          (answer ["popover" "a" "done"])
+          sent)
+      (rary-show-popover "a" "T" nil #xe8705e `((done ,icon "Mark as done")))
+      (cl-letf (((symbol-function 'rary-core-hit) (lambda (&rest _) answer))
+                ((symbol-function 'rary-core-set-popover-hover)
+                 (lambda (_board key) (push key sent))))
+        ;; Without a hover function, a board with a popover tracks the
+        ;; pointer: the hovered key goes to the module and the board draws again.
+        (setq rary--dirty nil)
+        (cl-letf (((symbol-function 'rary--pointer-xy) (lambda () '(10 . 10))))
+          (should-not (rary--hover-echo (selected-window) nil 1)))
+        (should (equal sent '("done")))
+        (should rary--dirty)
+        ;; The same key again sends nothing.  The rest of the card sends nil.
+        (rary--hover-update 12 10)
+        (should (equal sent '("done")))
+        (setq answer ["popover" "a" ""])
+        (rary--hover-update 14 10)
+        (should (equal sent '(nil "done")))
+        (rary--hover-update 15 10)
+        (should (equal sent '(nil "done")))
+        ;; A hide of the popover sends nil and forgets the key.
+        (setq answer ["popover" "a" "done"])
+        (rary--hover-update 10 10)
+        (rary-hide-popover)
+        (should (equal sent '(nil "done" nil "done")))
+        (should-not rary--popover-hover)
+        (rary--hover-update nil nil)))
+    ;; The module accepts the two forms of a button, and a hover key.
+    (let ((icon (expand-file-name "examples/assets/check.svg" rary--directory)))
+      (should (rary-core-set-popover rary--board `["a" "T" "" 0 [["done" ,icon "Tip"] ["open" ,icon]]]))
+      (should-error (rary-core-set-popover rary--board `["a" "T" "" 0 [["done" ,icon "Tip" "x"]]]))
+      (should-not (rary-core-set-popover-hover rary--board "done"))
+      (should-not (rary-core-set-popover-hover rary--board nil)))))
 
 (ert-deftest rary-test-toolbar ()
   (rary-test--with-board
@@ -1576,10 +1622,13 @@ EVENTS is a list of (X . Y).  The last position is the release."
                  (lambda (board px) (push px sent) (funcall real-min board px))))
         ;; Image labels: the plist becomes [MODE COLOR OUTLINE SIZE].
         (rary-set-image-label-style :mode 'text :color #xf1efe9 :outline #x3a3852 :size 11)
-        (should (equal (car sent) ["text" #xf1efe9 #x3a3852 11]))
+        (should (equal (car sent) ["text" #xf1efe9 #x3a3852 11 nil]))
         (should (equal rary--image-label-style '(:mode text :color #xf1efe9 :outline #x3a3852 :size 11)))
+        ;; :screen: a size on the screen, the fifth element.
+        (rary-set-image-label-style :mode 'text :size 11 :screen 'yes)
+        (should (equal (car sent) ["text" nil nil 11 t]))
         (rary-set-image-label-style)
-        (should (equal (car sent) ["pill" nil nil nil]))
+        (should (equal (car sent) ["pill" nil nil nil nil]))
         (should-not rary--image-label-style)
         ;; HUD outline and text size.
         (rary-set-hud-style nil nil)
@@ -1605,11 +1654,37 @@ EVENTS is a list of (X . Y).  The last position is the release."
         (should-not sent)
         (should (equal (list rary--image-label-style rary--hud-style rary--text-min-px)
                        '(nil (#x112233 1.5) 4)))
-        ;; The module checks its own arguments.
+        ;; The module checks its own arguments.  A style of 4 elements stays valid.
+        (should-not (rary-core-set-image-label-style rary--board ["text" nil nil 11]))
+        (should-error (rary-core-set-image-label-style rary--board ["text" nil nil 11 t 1]))
         (should-error (rary-core-set-image-label-style rary--board ["text" nil nil]))
         (should-error (rary-core-set-image-label-style rary--board ["bold" nil nil nil]))
         (should-error (rary-core-set-hud-style rary--board nil 101))
         (should-error (rary-core-set-text-min-px rary--board -1))))))
+
+(ert-deftest rary-test-caption-style ()
+  (rary-test--with-board
+    (let ((real (symbol-function 'rary-core-set-caption-style))
+          sent)
+      (cl-letf (((symbol-function 'rary-core-set-caption-style)
+                 (lambda (board v) (push v sent) (funcall real board v))))
+        (setq rary--dirty nil)
+        (rary-set-caption-style :screen t)
+        (should (equal sent '([t])))
+        (should (equal rary--caption-style '(:screen t)))
+        (should rary--dirty)
+        (rary-set-caption-style)
+        (should (equal (car sent) [nil]))
+        (should-not rary--caption-style)
+        ;; A bad key sends nothing and changes nothing.
+        (setq sent nil)
+        (should-error (rary-set-caption-style :size 10))
+        (should-error (rary-set-caption-style :screen))
+        (should-not sent)
+        (should-not rary--caption-style)
+        ;; The module checks its own argument.
+        (should-error (rary-core-set-caption-style rary--board []))
+        (should-error (rary-core-set-caption-style rary--board [t t]))))))
 
 (ert-deftest rary-test-caption ()
   (rary-test--with-board
