@@ -1276,6 +1276,39 @@ Each animation frame draws once: an animation that starts in a frame
 (for example a view motion that starts from another animation) joins
 the clock of the board and does not start a second clock.
 
+### Partial redraw
+
+A frame with the same view and the same canvas size as the last frame
+draws only the parts of the board that changed. The module keeps a copy
+of what each node, edge, decor item, HUD text and overlay looked like
+in the last frame, and of the canvas box that it covered. It compares
+the board with this copy, draws only in the boxes that changed (the old
+and the new place of each changed element, with its shadow, glow, ring,
+ports and label), and keeps the other pixels. A hover lift, the
+selection glow, the fade of one card, the action bar, the guides of a
+drag and a moved card cost about a quarter of a full draw in the module
+(about 1.1 ms in place of 4.1 to 4.7 ms of CPU time on the 500-card demo
+at 1913 x 988 pixels).
+
+A pan, a zoom, a new canvas size, a new theme, background or
+appearance, a crossfade, and a change that covers more than 40 % of the
+canvas (for example the focus that fades all other cards) draw the
+whole board. The first frame after a pan or a zoom also draws the whole
+board: it makes the copy, so that the frames of a pan or a zoom do not
+pay for it. A partial frame has the same pixels as a full frame: the
+Rust tests compare them pixel by pixel.
+
+`canvas-refresh` of Emacs always copies the whole canvas and shows the
+whole image again (about 3 to 4 ms at this size): the gain is in the
+module draw only.
+
+Two options help to check it:
+
+| Option | Default | Effect |
+|---|---|---|
+| `rary-full-redraw` | `nil` | Non-nil: each frame draws the whole board (the way before). |
+| `rary-show-dirty` | `nil` | Non-nil: a partial frame paints the parts that it drew in a translucent pink; a full frame paints a pink border around the canvas. |
+
 ## Visual feedback
 
 A board answers the pointer and the changes with short, quiet
@@ -1677,7 +1710,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate`, `rary-ambient-fps` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `rary-inhibit-undo`, `rary-undo-limit` |
-| Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors` |
+| Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
@@ -1735,7 +1768,9 @@ function: a board file cannot name a function to call.
 - `make demo`: build, then start Emacs with `rary-demo`.
 - `make showcase`: build, then play the film of `rary-showcase`.
 - `make bench`: build, then measure pan, zoom and drag in Emacs.
-- `make bench-render`: measure the drawing without Emacs.
+- `make bench-render`: measure the drawing without Emacs. It also
+  prints the module time of partial frames against full frames on the
+  500-card demo (`cargo run --release --example bench -- partial`).
 - `make bench-film`: build, then measure the three film cases in
   Emacs (camera zoom over the film graph, the same in a dark theme,
   `rary-layout` on 150 nodes and 259 edges) and write
@@ -1800,10 +1835,16 @@ contract between Emacs Lisp and the module is in
   at about 36 frames per second and 5000 nodes at about 21: the draw
   of all nodes and edges is the limit.
 - The edge mask uses up to 4 threads for a frame with long edges.
-- Each frame of a hover or enter transition draws the whole board, as
-  the other animations do. On the 500-card demo at 1915 x 988 pixels,
-  a hover transition ran at 40 to 58 frames per second with a machine
-  load of 2 to 3, the same band as the view animation of `+` and `-`.
+- A frame draws only the parts of the board that changed (see
+  [Partial redraw](#partial-redraw)), but `canvas-refresh` still copies
+  and shows the whole canvas, about 3 to 4 ms for each frame at
+  1913 x 988 pixels. On the 500-card demo (machine load about 1), the
+  hover lift runs at 57 to 58 frames per second (median frame gap 17.0
+  ms) and the drag of one card at 58 (module draw 3.1 ms in place of
+  5.7 to 6.9 ms). The focus of a hovered card fades all other cards:
+  these frames draw the whole board, as before (5 to 8 ms).
+  A partial frame needs one more pixel buffer of the canvas size (7.6 MB
+  at 1913 x 988).
 - Images in cards: a board of 20 cards with images (10 PNG files of
   900 x 383 pixels, 10 SVG files) at 1913 x 990 pixels pans at 93 to
   147 frames per second and zooms at 75 to 93 without a clock limit

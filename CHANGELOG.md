@@ -18,6 +18,10 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-live-set-status`: a client shows a state such as `[running]` in the title of a buffer live node.
 - `M-x rary-clean-assets`: list the asset files that no node uses and delete them after a confirmation (`rary-image-unused-assets` gives the list).
 - JPEG and GIF files (the first frame), and the other formats of the gdk-pixbuf loaders of the system (WebP with its loader), draw in cards and in image nodes: the module reads them with gdk-pixbuf through `dlopen`.
+- Partial redraw: a frame with the same view and canvas size as the last frame draws only the boxes of the canvas that changed (hover lift, selection glow, fade of a card, action bar, guides, a moved card), with the same pixels as a full draw. A view, theme, background or canvas change, and a change of more than 40 % of the canvas, draw the whole board. In the module, a hover lift on the 500-card demo costs about 1.1 ms in place of 4.1 to 4.7 ms; a drag of one card in Emacs draws in 3.1 ms in place of 5.7 to 6.9 ms.
+- Module functions `rary-core-render-partial`, `rary-core-set-dirty-overlay` and `rary-core-dirty`.
+- Options `rary-full-redraw` (each frame draws the whole board) and `rary-show-dirty` (each frame paints the parts that it drew).
+- `cargo run --release --example bench -- partial` (also in `make bench-render`): module time of partial frames against full frames.
 
 ### Changed
 
@@ -33,6 +37,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `C-x C-w` of a board to another file copies the asset files that the board uses to the new `NAME.rary.assets/` and changes the image nodes and the image links of the texts.
 - `rary-layout` moves a group and its members as one block; the members keep their places in the group.
 - Org image links with `[` or `]` in the file name show, with the escapes of Org; the links that rary writes have these escapes.
+- The film benchmark counts the partial draws too.
 
 ### Fixed
 
