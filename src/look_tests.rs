@@ -98,21 +98,22 @@ fn patterns_cost_almost_nothing() {
     // A full HD canvas with no node: the pattern is the whole frame.
     let (w, h) = (1920, 1080);
     let mut px = vec![0u32; w * h];
-    let mut cost = Vec::new();
-    for p in [Pattern::None, Pattern::Dots, Pattern::Grid, Pattern::Cross, Pattern::Lines] {
-        let mut s = Scene { pattern: p, ..Scene::default() };
-        // The best of 5 runs of 10 frames: the other processes of the machine add noise.
-        let mut best = f64::MAX;
-        for _ in 0..5 {
+    let patterns = [Pattern::None, Pattern::Dots, Pattern::Grid, Pattern::Cross, Pattern::Lines];
+    let mut best = [f64::MAX; 5];
+    // The best of 9 rounds of 10 frames.  Each round measures every pattern,
+    // so a test that runs in parallel slows all patterns, not one.
+    for _ in 0..9 {
+        for (k, &p) in patterns.iter().enumerate() {
+            let mut s = Scene { pattern: p, ..Scene::default() };
             let t0 = Instant::now();
             for i in 0..10 {
                 let view = View { x: i as f64 * 7.3, y: i as f64 * 3.1, zoom: 0.5 + i as f64 * 0.12 };
                 unsafe { s.render(px.as_mut_ptr(), w as i32, h as i32, view) }.unwrap();
             }
-            best = best.min(t0.elapsed().as_secs_f64() * 1000.0 / 10.0);
+            best[k] = best[k].min(t0.elapsed().as_secs_f64() * 1000.0 / 10.0);
         }
-        cost.push((p, best));
     }
+    let cost: Vec<_> = patterns.into_iter().zip(best).collect();
     eprintln!("pattern cost in ms for each 1920x1080 frame: {cost:?}");
     let none = cost[0].1;
     for &(p, ms) in &cost[1..] {
