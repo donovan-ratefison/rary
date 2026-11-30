@@ -642,10 +642,14 @@ impl Scene {
         if scene_changed || minimap != old_minimap {
             dirty.extend(minimap.into_iter().chain(old_minimap));
         }
-        dirty.extend(old_tinted);
-
         let region = Region::create();
         for b in dirty.into_iter().filter_map(|b| cut(b, w, h)) {
+            region.union_rectangle(&rect(b))?;
+        }
+        // The debug look shows the region of the changes, and the frame also draws the pixels
+        // that the last frame painted in the debug look.
+        let changed: Vec<Px> = (0..region.num_rectangles()).map(|k| region.rectangle(k)).map(|r| [r.x(), r.y(), r.x() + r.width(), r.y() + r.height()]).collect();
+        for b in old_tinted {
             region.union_rectangle(&rect(b))?;
         }
         let area: i64 = (0..region.num_rectangles()).map(|k| region.rectangle(k)).map(|r| r.width() as i64 * r.height() as i64).sum();
@@ -654,7 +658,7 @@ impl Scene {
         }
         let tinted = match (self.show_dirty, can) {
             (false, _) => Vec::new(),
-            (true, true) => (0..region.num_rectangles()).map(|k| region.rectangle(k)).map(|r| [r.x(), r.y(), r.x() + r.width(), r.y() + r.height()]).collect(),
+            (true, true) => changed,
             (true, false) => border(w, h),
         };
         self.cull = None;
