@@ -7,6 +7,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `(rary-reserve-ids N)`: the IDs that the board generates use numbers greater than N. A client that keeps nodes or edges out of the board calls it, so that a new ID does not take one of their IDs.
+- Panels: the field key `:prompt`, the prompt of the minibuffer during an edit. A field without `:label` can have a clear prompt (else the prompt is the label, then the key).
 - Panels: the choice row key `:color`, a color name or nil. The row shows a filled dot of that color in the place of the icon (`:icon` wins), with a thin rim that keeps a white or a black dot in view on a light and a dark panel. When a row of a list has an icon or a dot, the titles of all its rows start after that place. Module: a sixth element COLOR of a choice row.
 - `(rary-dark-p)`: non-nil when the board has a dark look (it was the private `rary--dark-p`).
 - `(rary-actions-edit ID)`: open the editor of a node, as the Edit button of the action bar (it was the private `rary-actions--edit`).

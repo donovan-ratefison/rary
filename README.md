@@ -2002,7 +2002,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Group | Functions and variables |
 |---|---|
 | Board | `(rary-board-create &optional NAME)`, `(rary-clear)`, `(rary-redraw)`, `rary-mode` |
-| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)`, `(rary-add-nodes PLISTS)`, `(rary-delete-nodes IDS)` |
+| Nodes | `(rary-add-node &rest PLIST)`, `(rary-update-node ID &rest PLIST)`, `(rary-move-node ID X Y)`, `(rary-raise-node ID)`, `(rary-delete-node ID)`, `(rary-node ID)`, `(rary-nodes)`, `(rary-node-edges NODE-ID)`, `(rary-node-fit-height ID)`, `(rary-new-node &optional X Y)`, `(rary-add-nodes PLISTS)`, `(rary-delete-nodes IDS)`, `(rary-reserve-ids N)` |
 | Edges | `(rary-add-edge FROM TO &rest PLIST)`, `(rary-update-edge ID &rest PLIST)`, `(rary-delete-edge ID)`, `(rary-edge ID)`, `(rary-edges)` |
 | Selection | `(rary-select NODE-IDS &optional EDGE-IDS)`, `(rary-selected-nodes)`, `(rary-selected-edges)` |
 | Clipboard and menu | `(rary-copy)`, `(rary-cut)`, `(rary-paste &optional X Y)`, `(rary-duplicate)`, `(rary-paste-text &optional X Y)`, `(rary-set-color COLOR)`, `(rary-rename ID TITLE)`, `(rary-context-menu HIT X Y)`, `rary-context-menu-functions`, `rary-rename-functions`, `rary-colors` |

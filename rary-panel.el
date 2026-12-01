@@ -124,10 +124,10 @@ WHAT names the plist in the message."
        (rary-panel--need (string-or-null-p (plist-get item :detail)) "toggle :detail" item)
        (rary-panel--need (memq (plist-get item :value) '(nil t)) "toggle :value (t or nil)" item))
       ('field
-       (rary-panel--plist item '(:type :key :label :value :placeholder :detail :error :history
-                                 :completions :submit)
+       (rary-panel--plist item '(:type :key :label :prompt :value :placeholder :detail :error
+                                 :history :completions :submit)
                           "item")
-       (dolist (k '(:value :label :placeholder :detail :error))
+       (dolist (k '(:value :label :prompt :placeholder :detail :error))
          (rary-panel--need (string-or-null-p (plist-get item k)) (format "field %s" k) item))
        (rary-panel--need (symbolp (plist-get item :history)) "field :history (a symbol)" item)
        (rary-panel--need (and (proper-list-p (plist-get item :completions))
@@ -499,14 +499,14 @@ SPEC is a plist:
   (:type chips :key K :options OPTIONS :value V): a segmented control.
     An option is a plist (:value V :label S :disabled BOOL).
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
-  (:type field :key K :label S :value STRING :placeholder S :detail S
-    :error S :history SYMBOL :completions LIST :submit BOOL): a
+  (:type field :key K :label S :prompt S :value STRING :placeholder S
+    :detail S :error S :history SYMBOL :completions LIST :submit BOOL): a
     one-line text box.  :label shows above it, :detail dim below it,
     :placeholder dim in it while the text is empty.  :error, a string
     or nil, tells that the value is refused: it shows in place of
     :detail in a danger color, and the box border has that color.
     :value nil is \"\".  The minibuffer edits the text (see below)
-    with :label as prompt and :history as history variable; with
+    with :prompt (else :label) as prompt and :history as history variable; with
     :completions, a list of strings, it is `completing-read' with no
     required match.  With :submit t, the \`RET' that ends an edit also
     presses the primary button.
@@ -1027,7 +1027,7 @@ the edit ends."
          (completions (plist-get item :completions))
          (token (list 'edit))
          (map (rary-panel--edit-map token completions))
-         (prompt (format "%s: " (or (plist-get item :label) key)))
+         (prompt (format "%s: " (or (plist-get item :prompt) (plist-get item :label) key)))
          (init (concat old first))
          (hist (plist-get item :history))
          (result nil))

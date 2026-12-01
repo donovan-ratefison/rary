@@ -544,7 +544,7 @@ The keys of PLIST go in the name field."
     (rary-panel-test--log
       (should (rary-show-panel (rary-panel-test--field-spec) #'cb))
       (should (equal (rary-panel-values) '((name . "ab") (clear) (model . ""))))
-      (dolist (bad '((:value 3) (:label x) (:placeholder 1) (:detail 2) (:error 3) (:history "h")
+      (dolist (bad '((:value 3) (:label x) (:prompt 1) (:placeholder 1) (:detail 2) (:error 3) (:history "h")
                      (:completions ("a" 1)) (:completions "a") (:submit 1) (:color 1)
                      (:value "a" . "b")))
         (should-error (rary-show-panel (apply #'rary-panel-test--field-spec bad) #'cb))
@@ -638,6 +638,21 @@ The keys of PLIST go in the name field."
         (should (equal seen '(model))))
       (should (equal (car calls) '(send ((name . "ab") (clear) (model . "opus")))))
       (should-not rary-panel--edit))))
+
+;; The minibuffer prompt is :prompt, else :label, else the key.
+(ert-deftest rary-panel-test-field-prompt ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (dolist (case '(((:prompt "Custom model" :label "Model") . "Custom model: ")
+                      ((:label "Model") . "Model: ")
+                      (nil . "model: ")))
+        (let (prompt)
+          (rary-show-panel `(:title "A" :sections ((:items ((:type field :key model ,@(car case))))))
+                           #'cb)
+          (cl-letf (((symbol-function 'read-from-minibuffer)
+                     (lambda (p &rest _) (setq prompt p) "x")))
+            (rary-panel-edit 'model))
+          (should (equal prompt (cdr case))))))))
 
 (ert-deftest rary-panel-test-field-update-and-close ()
   (rary-panel-test--with-board

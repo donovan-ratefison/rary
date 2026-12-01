@@ -853,6 +853,12 @@ The list has no duplicates."
                         (lambda (fn) (setq all (append all (funcall fn ids))) nil))
       (delete-dups all))))
 
+(defun rary-reserve-ids (n)
+  "Make the IDs that the board generates use numbers greater than N.
+A client calls it when it keeps nodes or edges out of the board (for
+example in a database), so that a new ID does not take one of their IDs."
+  (setq rary--counter (max rary--counter n)))
+
 (defun rary--new-id (prefix table)
   "Return a new ID with PREFIX that is not a key of TABLE."
   (let (id)

@@ -60,6 +60,15 @@
     (should (null (rary-node-title (rary-node "b"))))
     (should-error (rary-update-node "b" :nope 1))))
 
+;; A reserved number is never in a generated ID; a lower one changes nothing.
+(ert-deftest rary-test-reserve-ids ()
+  (rary-test--with-board
+    (should (equal (rary-add-node) "n1"))
+    (rary-reserve-ids 10)
+    (should (equal (rary-add-node) "n11"))
+    (rary-reserve-ids 3)
+    (should (equal (rary-add-node) "n12"))))
+
 (ert-deftest rary-test-update-node-box ()
   "A change of the box goes to the module and keeps the text; undo is right."
   (rary-test--with-board
