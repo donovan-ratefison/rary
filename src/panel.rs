@@ -29,6 +29,8 @@ pub struct Row {
 pub struct Chip {
     pub label: String,
     pub disabled: bool,
+    /// A dot of this color #xRRGGBB before the label. With an empty label: a swatch.
+    pub color: Option<u32>,
 }
 
 pub enum Item {
@@ -231,6 +233,10 @@ const TRACK_PAD: f64 = 3.0;
 const SEG_H: f64 = 26.0;
 const SEG_PAD: f64 = 12.0;
 const SEG_GAP: f64 = 2.0;
+/// The dot of a chip with a color.
+const SWATCH: f64 = 14.0;
+/// The gap between the dot of a chip and its label.
+const SEG_DOT_GAP: f64 = 6.0;
 const SWITCH_W: f64 = 32.0;
 const SWITCH_H: f64 = 18.0;
 const CODE_PAD_X: f64 = 12.0;
@@ -493,9 +499,10 @@ impl Scene {
                         let top = y;
                         for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
                             let b = [PAD, y, cw, rh];
-                            // In a menu, the selected row has the look of the others.
+                            // In a menu, the selected row has the look of a hovered row: the
+                            // arrows of a search field (:list) show the row that RET runs.
                             let sel = *selected == Some(i) && *radio;
-                            let hov = on(Part::Row, i) && !r.disabled;
+                            let hov = (on(Part::Row, i) || !*radio && *selected == Some(i)) && !r.disabled;
                             let bg = match (sel, hov) {
                                 (true, false) => Some(mix(t.fill, t.selection, if dark { 0.2 } else { 0.09 })),
                                 (true, true) => Some(mix(t.fill, t.selection, if dark { 0.26 } else { 0.13 })),
@@ -565,9 +572,16 @@ impl Scene {
                     }
                     Item::Chips { options, selected } => {
                         let track = soft(if dark { 0.07 } else { 0.05 });
+                        // A dot before the label takes SWATCH + SEG_DOT_GAP; a swatch (a dot with
+                        // no label) is a square segment.
                         let segs: Vec<_> = options.iter().map(|o| {
                             let (l, lw, lh) = self.line(&f.normal, &o.label, cw - 2.0 * (TRACK_PAD + SEG_PAD), false);
-                            (l, (lw + 2.0 * SEG_PAD).round(), lh)
+                            let w = match (o.color.is_some(), o.label.is_empty()) {
+                                (true, true) => SEG_H + 6.0,
+                                (true, false) => lw + 2.0 * SEG_PAD - 2.0 + SWATCH + SEG_DOT_GAP,
+                                _ => lw + 2.0 * SEG_PAD,
+                            };
+                            (l, w.round(), lh)
                         }).collect();
                         // Lines: as many segments as fit in the width.
                         let mut i = 0;
@@ -593,7 +607,17 @@ impl Scene {
                                     ops.push(Op::Fill(b, 6.0, mix(track, t.title, 0.07), 1.0));
                                 }
                                 let ink = if o.disabled { dim_ink } else if sel { t.title } else { t.text };
-                                ops.push(Op::Text(x + SEG_PAD, (y + TRACK_PAD + (SEG_H - slh) / 2.0).round(), l.clone(), ink));
+                                let mut tx = x + SEG_PAD;
+                                if let Some(c) = o.color {
+                                    // The dot of a row, larger, with the same rim.
+                                    let c = if o.disabled { mix(t.fill, c, 0.5) } else { c };
+                                    let dx = if o.label.is_empty() { x + sw / 2.0 } else { x + SEG_PAD - 2.0 + SWATCH / 2.0 };
+                                    let dy = (y + TRACK_PAD + SEG_H / 2.0).round();
+                                    ops.push(Op::Disc(dx, dy, SWATCH / 2.0, readable(c, t, DOT_CONTRAST)));
+                                    ops.push(Op::Disc(dx, dy, SWATCH / 2.0 - 1.0, c));
+                                    tx = x + SEG_PAD - 2.0 + SWATCH + SEG_DOT_GAP;
+                                }
+                                ops.push(Op::Text(tx, (y + TRACK_PAD + (SEG_H - slh) / 2.0).round(), l.clone(), ink));
                                 if !o.disabled {
                                     hits.push(((Part::Chip, n, k), b));
                                 }
@@ -1376,7 +1400,7 @@ mod tests {
     }
 
     fn chips(labels: &[&str], selected: usize) -> Item {
-        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false }).collect(), selected: Some(selected) }
+        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false, color: None }).collect(), selected: Some(selected) }
     }
 
     /// The send dialog of the README: a choice, chips, a toggle, a code text and two buttons.

@@ -7,6 +7,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Panels: the chips option key `:color`, a color name or nil. The option shows a dot of that color before its label, with the rim of a row dot; an option with the label `""` is a color swatch. Module: a third element COLOR of a chip.
+- Panels: the field key `:list`, the key of a choice item. The field is the search field of that list: during its edit, `<up>`, `<down>`, `C-p` and `C-n` select the rows of the list, and `<escape>` and `C-g` close the panel (a cancel).
 - `rary-text-face`: the face whose family and height the cards use for their title and text (default `default`). A client sets it in a board buffer, for example `(setq-local rary-text-face 'variable-pitch)`, and the board draws again at once with the new font. Code (inline code, code blocks, tables) and live nodes stay monospace. A face with no height, as `variable-pitch`, takes the height of `default`.
 - Node key `:footer`: a one line text at the bottom of a `card` or a `text` node, under the body, in the shadow color of the theme at 85 % of the text size, under a thin separator line. A long footer ends with an ellipsis. `(rary-add-node ... :footer "opus · 38 s · $0.04")`, `(rary-update-node ID :footer nil)`, `(rary-node-footer NODE)`. `rary-node-fit-height` counts it, undo restores it, the board file saves it (`"footer":"..."`). Module: an optional tenth element FOOTER of the node vector.
 - `(rary-reserve-ids N)`: the IDs that the board generates use numbers greater than N. A client that keeps nodes or edges out of the board calls it, so that a new ID does not take one of their IDs.
@@ -52,6 +54,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Panels: in a menu (a choice item with `:radio nil`), the selected row has the light fill of a hovered row. The arrows of a search field show the row that `RET` runs.
 - Crisp text when the view moves: each text (card, caption, edge label, image label, HUD, popover, toolbar tip and badge) starts on a whole pixel, so a pan by a part of a pixel gives the same glyph pixels (before: up to 113 of 255 of difference on a channel at a half pixel). The text uses slight hinting, hinted metrics and gray antialiasing: at zoom 1 and at a screen size, 14 to 25 % fewer gray pixels on the edges of the glyphs. The hinted metrics change the text sizes a little: a row with glyphs of other fonts (CJK, emoji) can have the height of the other rows.
 - A toolbar tip below its bar goes above the bar when there is no room below and room above.
 - A Markdown image `![alt](file)` shows the image, not a link to the file.

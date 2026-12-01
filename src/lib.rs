@@ -304,8 +304,12 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             let o: Vector = v.get(1)?;
             let options = (0..o.len())
                 .map(|i| {
-                    let o = sized(o.get(i)?, 2, "Chip")?;
-                    Ok(panel::Chip { label: o.get(0)?, disabled: o.get::<Value>(1)?.is_not_nil() })
+                    let o = sized(o.get(i)?, 3, "Chip")?;
+                    Ok(panel::Chip {
+                        label: o.get(0)?,
+                        disabled: o.get::<Value>(1)?.is_not_nil(),
+                        color: o.get::<Option<Value>>(2)?.map(color).transpose()?,
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
             if options.is_empty() {

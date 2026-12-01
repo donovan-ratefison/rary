@@ -696,6 +696,62 @@ The keys of PLIST go in the name field."
       (should-not (rary-panel))
       (should-not rary-panel--edit))))
 
+;; A chip :color goes to the module as #xRRGGBB; a swatch (label "") can be clicked.
+(ert-deftest rary-panel-test-chip-color ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (dolist (bad '("no-such-color" 3))
+        (should-error (rary-show-panel `(:title "A" :sections ((:items ((:type chips :key c :options ((:value a :label "A" :color ,bad)))))))
+                                       #'cb)))
+      (let ((sent nil)
+            (real (symbol-function 'rary-core-set-panel))
+            (spec '(:title "Color" :sections ((:items ((:type chips :key c :value nil
+                                                        :options ((:value rose :label "" :color "#e11d48")
+                                                                  (:value teal :label "Teal" :color "#0d9488")
+                                                                  (:value none :label "None")))))))))
+        (cl-letf (((symbol-function 'rary-core-set-panel)
+                   (lambda (b v) (push v sent) (funcall real b v))))
+          (should (rary-show-panel spec #'cb)))
+        (should (equal (aref (aref (aref (car sent) 5) 0) 1)
+                       [["chips" [["" nil #xe11d48] ["Teal" nil #x0d9488] ["None" nil nil]] nil]]))
+        (when (fboundp 'rary-core-render)
+          (let ((xy (rary-panel-test--find "chip" 0 0)))
+            (should xy)
+            (rary-panel-test--click xy)
+            (should (eq (alist-get 'c (rary-panel-values)) 'rose))
+            (should (equal (car calls) '(change ((c . rose)))))))))))
+
+;; A field with :list is the search field of a choice list: the arrows
+;; select its rows during the edit, RET with :submit presses the primary
+;; button, and escape closes the panel.
+(ert-deftest rary-panel-test-field-list ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (let ((spec '(:title "Go" :focus q
+                    :sections ((:items ((:type field :key q :list hits :submit t)
+                                        (:type choice :key hits :radio nil :value a
+                                         :rows ((:value a :title "A") (:value b :title "B")
+                                                (:value c :title "C"))))))
+                    :buttons ((:key run :label "Run" :hint "RET" :primary t)))))
+        (should-error (rary-show-panel '(:title "A" :sections ((:items ((:type field :key q :list "x")))))
+                                       #'cb))
+        (rary-show-panel spec #'cb)
+        (rary-panel-test--keys "x <down> <down> <up> C-n RET" (rary-panel-test--key "RET"))
+        (should (equal (car calls) '(run ((q . "x") (hits . c)))))
+        (should-not (rary-panel))
+        ;; Escape during the edit closes the panel: a cancel.
+        (rary-show-panel spec #'cb)
+        (setq calls nil)
+        (rary-panel-test--keys "y <down> <escape>" (rary-panel-test--key "RET"))
+        (should (equal (car calls) '(cancel ((q . "y") (hits . b)))))
+        (should-not (rary-panel))
+        (should-not rary-panel--edit)
+        ;; Without the list, the arrows do nothing.
+        (rary-show-panel '(:title "Go" :sections ((:items ((:type field :key q :list hits))))) #'cb)
+        (setq calls nil)
+        (rary-panel-test--keys "z <down> RET" (rary-panel-test--key "RET"))
+        (should (equal (rary-panel-values) '((q . "z"))))))))
+
 (ert-deftest rary-panel-test-field-click ()
   (skip-unless (fboundp 'rary-core-render))
   (rary-panel-test--with-board

@@ -104,16 +104,16 @@ WHAT names the plist in the message."
          (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
          (dolist (r list)
            (rary-panel--plist r (if choice '(:value :title :detail :icon :color :badge :disabled)
-                                  '(:value :label :disabled))
+                                  '(:value :label :color :disabled))
                               (if choice "row" "option"))
            (rary-panel--need (stringp (plist-get r (if choice :title :label)))
                              (if choice "row :title" "option :label") r)
            (when choice
              (dolist (k '(:detail :icon :badge))
-               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r))
-             (let ((c (plist-get r :color)))
-               (rary-panel--need (or (null c) (and (stringp c) (color-name-to-rgb c)))
-                                 "row :color (a color name or nil)" r))))
+               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r)))
+           (let ((c (plist-get r :color)))
+             (rary-panel--need (or (null c) (and (stringp c) (color-name-to-rgb c)))
+                               (format "%s :color (a color name or nil)" (if choice "row" "option")) r)))
          (rary-panel--need (or (null (plist-get item :value))
                                (cl-member (plist-get item :value) list
                                           :key (lambda (r) (plist-get r :value)) :test #'equal))
@@ -125,7 +125,7 @@ WHAT names the plist in the message."
        (rary-panel--need (memq (plist-get item :value) '(nil t)) "toggle :value (t or nil)" item))
       ('field
        (rary-panel--plist item '(:type :key :label :prompt :value :placeholder :detail :error
-                                 :history :completions :submit)
+                                 :history :completions :submit :list)
                           "item")
        (dolist (k '(:value :label :prompt :placeholder :detail :error))
          (rary-panel--need (string-or-null-p (plist-get item k)) (format "field %s" k) item))
@@ -133,7 +133,8 @@ WHAT names the plist in the message."
        (rary-panel--need (and (proper-list-p (plist-get item :completions))
                               (cl-every #'stringp (plist-get item :completions)))
                          "field :completions (a list of strings)" item)
-       (rary-panel--need (memq (plist-get item :submit) '(nil t)) "field :submit (t or nil)" item))
+       (rary-panel--need (memq (plist-get item :submit) '(nil t)) "field :submit (t or nil)" item)
+       (rary-panel--need (symbolp (plist-get item :list)) "field :list (the key of a choice item)" item))
       ('text
        (rary-panel--plist item '(:type :text :face) "item")
        (rary-panel--need (stringp (plist-get item :text)) "text :text" item)
@@ -258,7 +259,8 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                 ('chips (vector "chips"
                                 (vconcat (mapcar (lambda (o)
                                                    (vector (plist-get o :label)
-                                                           (and (plist-get o :disabled) t)))
+                                                           (and (plist-get o :disabled) t)
+                                                           (rary-panel--rgb (plist-get o :color))))
                                                  (plist-get item :options)))
                                 (rary-panel--index item)))
                 ('toggle (vector "toggle" (plist-get item :label)
@@ -494,10 +496,12 @@ SPEC is a plist:
     of the icon; :icon wins when both are set.  When a row has an icon
     or a dot, the titles of all rows start after that place.  A list of
     more than 12 rows scrolls.  With :radio nil, the rows are the rows
-    of a menu: no radio mark and no fill for the selected row, only the
-    hover and the focus look.
+    of a menu: no radio mark, and the selected row has the light fill
+    of a hovered row in place of the fill of a radio list.
   (:type chips :key K :options OPTIONS :value V): a segmented control.
-    An option is a plist (:value V :label S :disabled BOOL).
+    An option is a plist (:value V :label S :color C :disabled BOOL).
+    :color, a color name or nil, shows a dot of that color before the
+    label; with the label \"\", the option is a color swatch.
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
   (:type field :key K :label S :prompt S :value STRING :placeholder S
     :detail S :error S :history SYMBOL :completions LIST :submit BOOL): a
@@ -509,7 +513,11 @@ SPEC is a plist:
     with :prompt (else :label) as prompt and :history as history variable; with
     :completions, a list of strings, it is `completing-read' with no
     required match.  With :submit t, the \`RET' that ends an edit also
-    presses the primary button.
+    presses the primary button.  :list, the key of a choice item, makes
+    the field the search field of that list: during its edit,
+    `<up>', `<down>', \\`C-p' and \\`C-n' select the rows of the list,
+    and `<escape>' and \\`C-g' close the panel (a cancel).  While the
+    panel has no choice item with that key, the arrows do nothing.
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
@@ -976,13 +984,22 @@ board are bound to `ignore'; the other keys of Emacs still work."
 
 ;;; Field edit
 
-(defun rary-panel--edit-map (token completions)
+(defun rary-panel--edit-map (token completions &optional board list)
   "Return the minibuffer keys of the edit TOKEN of a field.
-Without COMPLETIONS, `TAB' and `S-TAB' end the edit and move the focus."
-  (let ((map (make-sparse-keymap))
-        (cancel (lambda () (interactive) (throw token '(cancel)))))
+Without COMPLETIONS, `TAB' and `S-TAB' end the edit and move the focus.
+LIST is the :list of the field, the key of a choice item of the panel
+of BOARD, or nil: then the arrows select the rows of that list, and
+`<escape>' and \\`C-g' close the panel."
+  (let* ((map (make-sparse-keymap))
+         (cancel (lambda () (interactive) (throw token (if list '(close) '(cancel))))))
     (define-key map (kbd "C-g") cancel)
     (define-key map (kbd "<escape>") cancel)
+    (when list
+      (dolist (k '(("<down>" . 1) ("C-n" . 1) ("<up>" . -1) ("C-p" . -1)))
+        (define-key map (kbd (car k))
+                    (lambda () (interactive)
+                      (with-current-buffer board
+                        (rary-panel--step (rary-panel--item list) (cdr k)))))))
     (unless completions
       (define-key map (kbd "TAB")
                   (lambda () (interactive) (throw token (list 'next (minibuffer-contents-no-properties)))))
@@ -1026,7 +1043,7 @@ the edit ends."
          (old (alist-get key rary-panel--values))
          (completions (plist-get item :completions))
          (token (list 'edit))
-         (map (rary-panel--edit-map token completions))
+         (map (rary-panel--edit-map token completions board (plist-get item :list)))
          (prompt (format "%s: " (or (plist-get item :prompt) (plist-get item :label) key)))
          (init (concat old first))
          (hist (plist-get item :history))
@@ -1055,6 +1072,7 @@ the edit ends."
           (setq rary-panel--edit nil)
           (pcase result
             ('(cancel) (unless (rary-panel--set key old) (rary-panel--send)))
+            ('(close) (rary-panel--finish 'cancel))
             (`(,how ,text)
              (unless (rary-panel--set key text) (rary-panel--send))
              (pcase how
