@@ -685,8 +685,9 @@ SPEC is a plist:
 | `:subtitle` | A string or nil, in the dim color below the title. |
 | `:icon` | An absolute SVG or PNG file name or nil, drawn in the title color at the left of the title. |
 | `:width` | Logical pixels, 120 to 2000. Default 480. |
+| `:columns` | Nil, or a list of column widths in logical pixels (60 to 2000), left to right. The sections then go in columns side by side, 28 logical pixels apart, and the columns give the panel width in place of `:width`. Use it for a wide panel that must not scroll, for example an editor with a preview at the left. |
 | `:anchor` | Nil: the panel is centered on the canvas and a scrim dims the board. A node ID: the panel is next to the node (above it, below it, else at its side), with no scrim. |
-| `:sections` | A list of plists `(:label STRING-OR-NIL :items ITEMS)`. |
+| `:sections` | A list of plists `(:label STRING-OR-NIL :items ITEMS :column N)`. `:column`, 1 to the number of `:columns` (default 1), is the column of the section. |
 | `:buttons` | A list of plists `(:key SYM :label STRING :primary BOOL :hint STRING)` at the bottom right. One button at most is primary (filled in the accent color). `:hint` shows dim after the label; a hint of one character is also a key that presses the button. The keys `cancel` and `change` are not allowed. |
 | `:footer` | A short dim text at the bottom left, or nil. |
 | `:focus` | The key of the item that has the focus first. Default: the first choice, chips or toggle item. |
@@ -696,18 +697,42 @@ The items:
 | Item | Look |
 |---|---|
 | `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :color C :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). `:color`, a color name such as `"#2563eb"` or `"orange"`, shows a filled dot of that color in the place of the icon, for example the color of a tag; `:icon` wins when both are set. A thin rim keeps a white or a black dot in view on a light and a dark panel. When a row of the list has an icon or a dot, the titles of all its rows start after that place. 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark, and the selected row has the light hover fill in place of the fill of a radio list. |
-| `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :color C :disabled BOOL)`. `:color`, a color name or nil, shows a dot of that color before the label; an option with the label `""` is a color swatch. |
+| `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :color C :icon FILE :node NODE :disabled BOOL)`. `:color`, a color name or nil, shows a dot of that color before the label; an option with the label `""` is a color swatch. `:icon`, an absolute SVG or PNG file name, shows the icon in the ink of the label before it; with the label `""` the option is an icon segment. `:node`, a node plist (below), makes the item a grid of tiles: each tile shows a small drawing of its card (the real card drawing, with the text as bars) on the board background, and its label under it; the selected tile has a border in the selection color. Use tiles when an option is a look: the user sees what he picks. |
+| `(:type preview :node NODE :height H)` | A card on a piece of the board background, `H` logical pixels high (20 to 2000, default 180) and as wide as its column. The node code draws it, with its style, at the zoom that fits it (1 at most): it is the same card as on the board. |
+| `(:type buttons :buttons BUTTONS)` | A row of small buttons in the body. A button is a plist `(:key SYM :label S :icon FILE :hint S :disabled BOOL)`. A click calls CALLBACK with the key of the button and the values, and the panel stays (the client can update it). A `:hint` of one character is also a key. The keys `cancel` and `change` are not allowed. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
 | `(:type field :key K :label S :value STRING :placeholder S :detail S :error S :history SYMBOL :completions LIST :submit BOOL :list K)` | A one-line text box. See [Text fields](#text-fields). With `:list`, the key of a choice item, the field is the search field of that list: during its edit, `<up>`, `<down>`, `C-p` and `C-n` select its rows, and `<escape>` and `C-g` close the panel. |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
 | `(:type keys :rows ((KEY . DESCRIPTION) ...))` | Key hints: the key in a key cap, the description at its right. |
+
+A node plist of a tile or a preview has the keys `:title`, `:text`,
+`:format`, `:color`, `:style`, `:footer` and `:data` of a node (see
+`rary-add-node`), and `:w` and `:h`, the size of the card in world units
+(default 200 and 120). The text has the format functions of the board.
+A sample image is made again only when its card, its size or the theme
+changes.
+
+```elisp
+(rary-show-panel
+ '(:title "Outline" :columns (220 300)
+   :sections ((:label "Preview" :column 1
+               :items ((:type preview :node (:title "Fix the parser" :text "Two lines."
+                                             :style (:outline rail :color "#e11d48")))
+                       (:type buttons :buttons ((:key up :label "Move up" :hint "u")))))
+              (:label "Outline" :column 2
+               :items ((:type chips :key outline :value none
+                        :options ((:value none :label "None" :node (:w 120 :h 76))
+                                  (:value rail :label "Rail" :node (:w 120 :h 76 :style (:outline rail)))
+                                  (:value dashed :label "Dashed" :node (:w 120 :h 76 :style (:outline dashed)))))))))
+ (lambda (action values) (message "%S %S" action values)))
+```
 
 CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
 `cancel` (`<escape>`, `C-g`, a click out of the panel) or `change`
 (after each change of a value: the client can update the panel, for
 example a preview). VALUES is the alist `(KEY . VALUE)` of the choice,
 chips, toggle and field items. A button and a cancel close the panel before
-the call. `rary-hide-panel` calls nothing. A row or an option with a
+the call; a button of a buttons item does not. `rary-hide-panel` calls nothing. A row or an option with a
 value such as `custom` is a normal value: the client decides what to do
 (rary does not prompt). A bad SPEC (a type, a key or a value) is an
 error and changes nothing.

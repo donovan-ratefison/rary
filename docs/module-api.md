@@ -614,7 +614,8 @@ Rules:
 `(rary-core-set-panel BOARD PANEL)`
 
 - PANEL: nil (remove the panel) or
-  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS]`.
+  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS]`
+  (COLUMNS is optional).
 
   | Element | Value |
   |---|---|
@@ -623,19 +624,30 @@ Rules:
   | `ICON` | The absolute name of an SVG or PNG file, or nil. It draws in the title color, 20 logical pixels. A file that cannot be read gives no icon, and the function returns nil. |
   | `WIDTH` | Logical pixels, 120 to 2000. |
   | `ANCHOR` | nil: centered on the canvas, with a scrim on the board. A node ID: 10 logical pixels above the node, else below it, else at its right or its left side; no scrim, and no panel when the node is unknown or out of the view. |
-  | `SECTIONS` | A vector of `[LABEL ITEMS]`. LABEL is a string or nil, ITEMS a vector of items (below). |
+  | `SECTIONS` | A vector of `[LABEL ITEMS]` or `[LABEL ITEMS COLUMN]`. LABEL is a string or nil, ITEMS a vector of items (below), COLUMN the index of its column, from 0 (default 0; an index past the last column is the last column). |
   | `BUTTONS` | A vector of `[LABEL HINT PRIMARY]`: a string, a string or nil (a dim text after the label), and non-nil for the button in the selection color. |
   | `FOCUS` | The index of the focused item (all items of all sections, in order), or nil. |
+  | `COLUMNS` | nil, or a vector of column widths in logical pixels (60 to 2000), left to right. The sections go in their column, the columns are 28 logical pixels apart, and they give the panel width in place of WIDTH. The body ends at the bottom of the tallest column. |
 
   | Item | Elements |
   |---|---|
   | `["choice" ROWS SELECTED SCROLL RADIO]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED COLOR]` (DETAIL and BADGE strings, `""` for none; COLOR an integer #xRRGGBB or nil: a filled dot of that color in the place of ICON when ICON is nil, with a rim mixed toward the title color until it has a contrast of 3 with the panel fill). When a row has an ICON or a COLOR, the titles of all rows of the item start after its place. SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. RADIO (optional, default t): nil for the rows of a menu, with no radio mark and no fill for the selected row; the focus ring stays. |
-  | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED COLOR]`; COLOR, an integer #xRRGGBB or nil, draws a dot before LABEL, or a swatch when LABEL is empty. SELECTED: an index or nil. |
+  | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED COLOR]` or `[LABEL DISABLED COLOR ICON SAMPLE]`; COLOR, an integer #xRRGGBB or nil, draws a dot before LABEL, or a swatch when LABEL is empty. ICON, a file name or nil, draws a 16 pixel icon in the ink of the label before it, or an icon segment when LABEL is empty. SAMPLE (below) or nil: when an option has a SAMPLE, the item is a grid of tiles of the same width (72 logical pixels at least, the widest label plus 12 at most the column width), 48 high, with the label under each tile; a tile draws its card with the text as bars, and the selected tile has a border of 2 pixels in the selection color. SELECTED: an index or nil. |
+  | `["preview" SAMPLE HEIGHT]` | The card of SAMPLE on the background of the board (with its pattern), HEIGHT logical pixels high (20 to 2000) and as wide as the column, at the zoom that fits the card and its style with a margin of 14 (1 at most), with a thin border. |
+  | `["buttons" BUTTONS]` | BUTTONS: a vector of `[LABEL HINT ICON DISABLED]`, small buttons 30 logical pixels high on as many rows as they need. HINT, a string (`""` for none), shows dim after LABEL. A disabled button has no hit. |
   | `["toggle" LABEL DETAIL ON]` | A switch: ON non-nil is on. |
   | `["field" LABEL VALUE PLACEHOLDER DETAIL CARET ERROR]` | A one-line text box, 34 logical pixels high, with LABEL above it and DETAIL (small, dim) below it; `""` for none. ERROR (`""` for none) shows in place of DETAIL, in the danger color: the red `#dc2626` mixed toward the title color until its contrast with the panel fill is 4.5 or more. The box border, and the focus ring of the box, then have the danger color. VALUE shows in the box, with an ellipsis when it is too long; PLACEHOLDER shows dim while VALUE is `""`. CARET: nil, or the character index (0 or more, clamped to the end) of a thin caret in the title color: during an edit. The text then has no ellipsis and moves left so that the caret shows; the box clips it. The focus ring is on the box edge. |
   | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |
   | `["keys" ROWS]` | ROWS: a vector of `[KEY DESCRIPTION]`. |
 
+- SAMPLE: `[NODE STYLE]`, a node vector as in `rary-core-put-node` (its W
+  and H give the size of the card, more than 0) and a style vector as in
+  `rary-core-set-node-style` or nil. A scene of one node draws it, with
+  the theme, the pattern and the pixel scale of the board: the same code
+  as the nodes. The images stay in a cache of 256 images at most, keyed
+  by the sample, the size, the theme and the scale.
+- `rary-core-hit` gives `["panel" "action" N I]` on the button I of the
+  buttons item N, and `["panel" "chip" N I]` on a tile.
 - An error (a bad length, kind, face, index or width) does not change the
   panel.
 - The panel has a constant size on the canvas (logical pixels times the pixel
@@ -930,7 +942,7 @@ on the toast of the last render.
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
 | `"toast"` | (none) | `["toast" PART]`: PART `"action"` on the text button, `""` on the rest of the toast. |
-| `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"field"` (the box of the field item N), `"button"` (button N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
+| `"panel"` | (none) | `["panel" PART N I]`: PART `"row"` (row I of the choice item N), `"chip"` (option I of the chips item N), `"toggle"` (item N), `"field"` (the box of the field item N), `"button"` (button N), `"action"` (button I of the buttons item N), `""` (the rest of the panel) or `"outside"` (out of the panel: the elements below it are not hit). A disabled row or option is `""`. |
 | `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 

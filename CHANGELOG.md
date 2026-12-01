@@ -7,6 +7,10 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Panels: the spec key `:columns`, a list of column widths, and the section key `:column`. The sections go in columns side by side, and the columns give the panel width: a wide editor fits the screen without a scroll. Module: an optional tenth element COLUMNS of the panel and a third element COLUMN of a section.
+- Panels: the item `(:type preview :node NODE :height H)`, a card that the node code draws (with its style, the theme and the pattern of the board) at the zoom that fits it. NODE is a node plist (`:title`, `:text`, `:format`, `:color`, `:style`, `:footer`, `:data`, `:w`, `:h`).
+- Panels: the chips option keys `:node` and `:icon`. With `:node`, the item is a grid of tiles: each tile is a small drawing of its card with its label under it, and the selected tile has a border in the selection color. `:icon` draws an icon before the label, or an icon segment with the label `""`. Module: the optional elements ICON and SAMPLE of a chip.
+- Panels: the item `(:type buttons :buttons BUTTONS)`, small buttons in the body. A click calls the callback with the key of the button and the panel stays; a `:hint` of one character is also a key. `rary-hit` gives `(panel action KEY)` on them.
 - Panels: the chips option key `:color`, a color name or nil. The option shows a dot of that color before its label, with the rim of a row dot; an option with the label `""` is a color swatch. Module: a third element COLOR of a chip.
 - Panels: the field key `:list`, the key of a choice item. The field is the search field of that list: during its edit, `<up>`, `<down>`, `C-p` and `C-n` select the rows of the list, and `<escape>` and `C-g` close the panel (a cancel).
 - `rary-text-face`: the face whose family and height the cards use for their title and text (default `default`). A client sets it in a board buffer, for example `(setq-local rary-text-face 'variable-pitch)`, and the board draws again at once with the new font. Code (inline code, code blocks, tables) and live nodes stay monospace. A face with no height, as `variable-pitch`, takes the height of `default`.

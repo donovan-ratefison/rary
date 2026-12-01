@@ -31,6 +31,28 @@ pub struct Chip {
     pub disabled: bool,
     /// A dot of this color #xRRGGBB before the label. With an empty label: a swatch.
     pub color: Option<u32>,
+    /// An icon before the label, in the ink of the label. With an empty label: an icon segment.
+    pub icon: Option<Rc<Image>>,
+    /// A card drawn by the node code: when an option of the item has one, the item is a grid of
+    /// tiles, each with the small drawing of its card and its label under it.
+    pub node: Option<Sample>,
+}
+
+/// A card that a panel draws with the code of the nodes: the node (its box gives the size
+/// in world units) and its style.
+#[derive(Clone, PartialEq)]
+pub struct Sample {
+    pub node: Node,
+    pub style: Option<style::Style>,
+}
+
+/// A button in the body of a panel: a click calls the client and the panel stays.
+pub struct ItemButton {
+    pub label: String,
+    /// The key hint after the label. Empty: none.
+    pub hint: String,
+    pub icon: Option<Rc<Image>>,
+    pub disabled: bool,
 }
 
 pub enum Item {
@@ -50,12 +72,19 @@ pub enum Item {
     /// ERROR (empty: none) shows in place of DETAIL in the danger color, which is also the
     /// color of the box border.
     Field { label: String, value: String, placeholder: String, detail: String, caret: Option<usize>, error: String },
+    /// A card on a piece of the board background, HEIGHT logical pixels high and as wide as its
+    /// column, drawn by the node code at the zoom that fits it (1 at most).
+    Preview { sample: Sample, height: f64 },
+    /// A row of buttons.
+    Buttons { buttons: Vec<ItemButton> },
 }
 
 pub struct Section {
     /// Empty: no label.
     pub label: String,
     pub items: Vec<Item>,
+    /// The index of its column (see `Panel::columns`).
+    pub column: usize,
 }
 
 pub struct PanelButton {
@@ -69,8 +98,11 @@ pub struct Panel {
     pub title: String,
     pub subtitle: String,
     pub icon: Option<Rc<Image>>,
-    /// Width in logical pixels.
+    /// Width in logical pixels. With COLUMNS, the columns give the width.
     pub width: f64,
+    /// The widths of the columns of the body in logical pixels, left to right. Empty: one
+    /// column of the panel width.
+    pub columns: Vec<f64>,
     /// None: centered on the canvas with a scrim. Some(ID): next to node ID, no scrim.
     pub anchor: Option<String>,
     pub sections: Vec<Section>,
@@ -96,6 +128,8 @@ pub enum Part {
     Field,
     /// Button N.
     Button,
+    /// Button I of the buttons item N.
+    Action,
 }
 
 impl Part {
@@ -107,6 +141,7 @@ impl Part {
             Part::Toggle => "toggle",
             Part::Field => "field",
             Part::Button => "button",
+            Part::Action => "action",
         }
     }
 
@@ -118,6 +153,7 @@ impl Part {
             "toggle" => Part::Toggle,
             "field" => Part::Field,
             "button" => Part::Button,
+            "action" => Part::Action,
             _ => return None,
         })
     }
@@ -269,6 +305,23 @@ const BAR_SIDE: f64 = 4.0;
 const BAR_END: f64 = 4.0;
 const BAR_MIN: f64 = 24.0;
 const ANCHOR_GAP: f64 = 10.0;
+/// Tiles of a chips item with cards: the drawing box, its corner radius, the gaps.
+const TILE_W: f64 = 72.0;
+const TILE_H: f64 = 48.0;
+const TILE_R: f64 = 8.0;
+const TILE_GAP: f64 = 8.0;
+const TILE_ROW_GAP: f64 = 10.0;
+const TILE_LABEL_GAP: f64 = 4.0;
+/// The icon of a segment or of a button of a buttons item.
+const SEG_ICON: f64 = 16.0;
+/// The buttons of a buttons item: height and side padding.
+const ITEM_BUTTON_H: f64 = 30.0;
+const ITEM_BUTTON_PAD: f64 = 12.0;
+/// The room around the card of a preview and of a tile, in logical pixels.
+const PREVIEW_MARGIN: f64 = 14.0;
+const TILE_MARGIN: f64 = 6.0;
+/// The gap between two columns of the body.
+const COL_GAP: f64 = 28.0;
 /// The panel shadow: a tight contact layer, then STEPS layers that grow by 2 logical pixels
 /// and go down by 1.25, each with a small opacity, so that the edge is soft. It reaches
 /// SHADOW_PX out of the panel.
@@ -304,6 +357,24 @@ const DANGER: u32 = 0xdc2626;
 const HINT_TITLE_PT: f64 = 20.0;
 const HINT_TEXT_W: f64 = 420.0;
 
+/// What the image of a sample depends on.
+#[derive(PartialEq)]
+struct SampleKey {
+    sample: Sample,
+    size: (i32, i32),
+    margin: f64,
+    text: bool,
+    scale: f64,
+    theme: Theme,
+    pattern: Pattern,
+    exact: bool,
+}
+
+thread_local! {
+    /// The scene of one node that draws the samples, and the images of the last samples.
+    static SAMPLES: std::cell::RefCell<(Option<Scene>, Vec<(SampleKey, ImageSurface)>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
 /// A drawing step of the panel, in logical pixels from its top left corner.
 enum Op {
     /// A rounded box: [X Y W H], radius, color, opacity.
@@ -317,6 +388,8 @@ enum Op {
     Clip([f64; 4], f64, f64, pango::Layout, u32),
     Icon([f64; 4], Rc<Image>, u32),
     Disc(f64, f64, f64, u32),
+    /// An image of whole pixels in the box [X Y W H] with rounded corners: radius, opacity.
+    Image([f64; 4], f64, ImageSurface, f64),
 }
 
 /// What the display list depends on, besides the panel.
@@ -422,6 +495,49 @@ impl Scene {
         (l, units(w), units(h))
     }
 
+    /// The image of the card SAMPLE on the board background, W x H logical pixels, at the zoom
+    /// that fits it with its style (1 at most) and a MARGIN, drawn by the node code of a scene
+    /// of one node. TEXT false shows the text as bars. None for an empty size or a draw error.
+    fn sample(&self, sample: &Sample, w: f64, h: f64, margin: f64, text: bool) -> Option<ImageSurface> {
+        let s = self.pixel_scale;
+        let size = ((w * s).round() as i32, (h * s).round() as i32);
+        let (nw, nh) = (sample.node.w, sample.node.h);
+        if size.0 <= 0 || size.1 <= 0 || nw <= 0.0 || nh <= 0.0 {
+            return None;
+        }
+        let key = SampleKey { sample: sample.clone(), size, margin, text, scale: s, theme: self.theme.clone(), pattern: self.pattern, exact: self.exact_colors };
+        SAMPLES.with(|c| {
+            let (scene, cache) = &mut *c.borrow_mut();
+            if let Some((_, img)) = cache.iter().find(|(k, _)| *k == key) {
+                return Some(img.clone());
+            }
+            let m = scene.get_or_insert_with(Scene::default);
+            m.set_theme(self.theme.clone());
+            m.pixel_scale = s;
+            m.exact_colors = self.exact_colors;
+            m.pattern = self.pattern;
+            m.text_min_px = if text { MIN_TEXT_PX } else { f64::INFINITY };
+            let node = Node { id: "sample".into(), x: 0.0, y: 0.0, kind: NodeKind::Card, ..sample.node.clone() };
+            m.set_nodes(vec![node]).ok()?;
+            m.set_node_style("sample", sample.style.clone());
+            // The zoom that fits the card and the part of its style out of its box.
+            let fit = |e: f64| ((w - 2.0 * margin) / (nw + 2.0 * e)).min((h - 2.0 * margin) / (nh + 2.0 * e)).clamp(0.01, 1.0);
+            let k0 = fit(0.0);
+            let k = sample.style.as_ref().map_or(k0, |st| fit(st.reach(k0 * s, s)));
+            let z = k * s;
+            let view = View { x: nw / 2.0 - size.0 as f64 / 2.0 / z, y: nh / 2.0 - size.1 as f64 / 2.0 / z, zoom: z };
+            let img = ImageSurface::create(Format::ARgb32, size.0, size.1).ok()?;
+            m.draw(&Context::new(&img).ok()?, size.0 as f64, size.1 as f64, view).ok()?;
+            img.flush();
+            // ponytail: the cache empties at 256 samples; key it by board if many boards show panels.
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.push((key, img.clone()));
+            Some(img)
+        })
+    }
+
     /// The display list of the panel, made again when the panel, the hover, the scale or the
     /// theme changed.
     fn panel_list(&mut self) -> Option<Rc<List>> {
@@ -442,7 +558,11 @@ impl Scene {
         let dark = tone::dark(t.background);
         let f = self.chrome_fonts();
         let hover = self.chrome.hover;
-        let w = p.width.round();
+        let w = if p.columns.is_empty() {
+            p.width.round()
+        } else {
+            p.columns.iter().map(|c| c.round()).sum::<f64>() + COL_GAP * (p.columns.len() - 1) as f64 + 2.0 * PAD
+        };
         let cw = w - 2.0 * PAD;
         let mut ops = Vec::new();
         let mut hits = Vec::new();
@@ -471,14 +591,24 @@ impl Scene {
         let mut focus_span = None;
         y += 2.0 * gap;
         let mut n = 0;
-        for (si, sec) in p.sections.iter().enumerate() {
-            if si > 0 {
+        // The columns: their left edge, their width, the bottom of their content, and whether
+        // they have a section yet.
+        let mut cols: Vec<(f64, f64, f64, bool)> = if p.columns.is_empty() {
+            vec![(PAD, cw, y, false)]
+        } else {
+            let mut x = PAD;
+            p.columns.iter().map(|&c| { let col = (x, c.round(), y, false); x += c.round() + COL_GAP; col }).collect()
+        };
+        for sec in &p.sections {
+            let c = sec.column.min(cols.len() - 1);
+            let (x0, cw, mut y, used) = cols[c];
+            if used {
                 y += SECTION_GAP;
             }
             let sec_y = y;
             if !sec.label.is_empty() {
                 let (l, _, lh) = self.line(&f.small_bold, &sec.label, cw, false);
-                ops.push(Op::Text(PAD, y, l, t.text));
+                ops.push(Op::Text(x0, y, l, t.text));
                 y = (y + lh + LABEL_GAP).round();
             }
             for (ii, item) in sec.items.iter().enumerate() {
@@ -498,7 +628,7 @@ impl Scene {
                         let lead = rows.iter().any(|r| r.icon.is_some() || r.color.is_some());
                         let top = y;
                         for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
-                            let b = [PAD, y, cw, rh];
+                            let b = [x0, y, cw, rh];
                             // In a menu, the selected row has the look of a hovered row: the
                             // arrows of a search field (:list) show the row that RET runs.
                             let sel = *selected == Some(i) && *radio;
@@ -513,7 +643,7 @@ impl Scene {
                                 ops.push(Op::Fill(b, ROW_RADIUS, c, 1.0));
                             }
                             let cy = y + rh / 2.0;
-                            let rx = PAD + ROW_PAD + RADIO / 2.0;
+                            let rx = x0 + ROW_PAD + RADIO / 2.0;
                             if sel {
                                 ops.push(Op::Disc(rx, cy, RADIO / 2.0, t.selection));
                                 ops.push(Op::Disc(rx, cy, 3.0, on_color(t.selection)));
@@ -521,7 +651,7 @@ impl Scene {
                                 let ink = if r.disabled { mix(t.fill, t.border, 0.6) } else { mix(t.fill, t.text, 0.45) };
                                 ops.push(Op::Stroke([rx - RADIO / 2.0, cy - RADIO / 2.0, RADIO, RADIO], RADIO / 2.0, ink, 1.5));
                             }
-                            let mut x = PAD + ROW_PAD + if *radio { RADIO + 10.0 } else { 0.0 };
+                            let mut x = x0 + ROW_PAD + if *radio { RADIO + 10.0 } else { 0.0 };
                             if let Some(icon) = &r.icon {
                                 ops.push(Op::Icon([x, (cy - ROW_ICON / 2.0).round(), ROW_ICON, ROW_ICON], icon.clone(), if r.disabled { dim_ink } else { t.text }));
                             } else if let Some(c) = r.color {
@@ -534,7 +664,7 @@ impl Scene {
                             if lead {
                                 x += ROW_ICON + 8.0;
                             }
-                            let mut right = PAD + cw - ROW_PAD;
+                            let mut right = x0 + cw - ROW_PAD;
                             if !r.badge.is_empty() {
                                 let (l, bw, bh) = self.line(&f.small, &r.badge, 160.0, false);
                                 let pw = (bw + 14.0).round();
@@ -554,7 +684,7 @@ impl Scene {
                                 ops.push(Op::Text(x, ty + (tlh + 1.0).round(), dl, if r.disabled { dim_ink } else { t.text }));
                             }
                             if !r.disabled {
-                                hits.push(((Part::Row, n, i), [PAD, y, cw, rh + ROW_GAP]));
+                                hits.push(((Part::Row, n, i), [x0, y, cw, rh + ROW_GAP]));
                             }
                             if focus && (*selected == Some(i) || selected.is_none_or(|s| s < first || s >= first + vis) && i == first) {
                                 ring = Some((b, ROW_RADIUS, 0.0, t.selection));
@@ -567,16 +697,55 @@ impl Scene {
                             // A thin scroll bar in the right padding.
                             let lh = y - top;
                             let (bh, by) = (lh * vis as f64 / rows.len() as f64, top + lh * first as f64 / rows.len() as f64);
-                            ops.push(Op::Fill([w - PAD + 6.0, by.round(), 3.0, bh.round()], 1.5, mix(t.fill, t.text, 0.3), 1.0));
+                            ops.push(Op::Fill([x0 + cw + 6.0, by.round(), 3.0, bh.round()], 1.5, mix(t.fill, t.text, 0.3), 1.0));
                         }
+                    }
+                    Item::Chips { options, selected } if options.iter().any(|o| o.node.is_some()) => {
+                        // Tiles of the same width in rows: the drawing of the card, the label under it.
+                        let tw = options
+                            .iter()
+                            .map(|o| (self.line(&f.small_bold, &o.label, cw, false).1 + 12.0).round())
+                            .fold(TILE_W, f64::max)
+                            .min(cw);
+                        let per = (((cw + TILE_GAP) / (tw + TILE_GAP)).floor() as usize).max(1);
+                        let lh = self.line(&f.small, "Ag", cw, false).2;
+                        let th = TILE_H + TILE_LABEL_GAP + lh;
+                        for (k, o) in options.iter().enumerate() {
+                            let (bx, by) = (x0 + (k % per) as f64 * (tw + TILE_GAP), y + (k / per) as f64 * (th + TILE_ROW_GAP));
+                            let b = [bx, by, tw, TILE_H];
+                            let sel = *selected == Some(k);
+                            let hov = on(Part::Chip, k) && !o.disabled;
+                            if let Some(img) = o.node.as_ref().and_then(|sm| self.sample(sm, tw, TILE_H, TILE_MARGIN, false)) {
+                                ops.push(Op::Image(b, TILE_R, img, if o.disabled { 0.45 } else { 1.0 }));
+                            }
+                            let edge = if sel {
+                                t.selection
+                            } else if hov {
+                                mix(t.border, t.text, 0.5)
+                            } else {
+                                mix(t.fill, t.border, 0.85)
+                            };
+                            ops.push(Op::Stroke(b, TILE_R, edge, if sel { 2.0 } else { 1.0 }));
+                            let (l, lw, _) = self.line(if sel { &f.small_bold } else { &f.small }, &o.label, tw, false);
+                            let ink = if o.disabled { dim_ink } else if sel || hov { t.title } else { t.text };
+                            ops.push(Op::Text(bx + ((tw - lw) / 2.0).round().max(0.0), by + TILE_H + TILE_LABEL_GAP, l, ink));
+                            if !o.disabled {
+                                hits.push(((Part::Chip, n, k), [bx, by, tw, th]));
+                            }
+                            if focus && (sel || selected.is_none() && k == 0) {
+                                ring = Some((b, TILE_R, RING_GAP, t.selection));
+                            }
+                        }
+                        let rows = options.len().div_ceil(per) as f64;
+                        y += rows * th + (rows - 1.0) * TILE_ROW_GAP;
                     }
                     Item::Chips { options, selected } => {
                         let track = soft(if dark { 0.07 } else { 0.05 });
-                        // A dot before the label takes SWATCH + SEG_DOT_GAP; a swatch (a dot with
-                        // no label) is a square segment.
+                        // A dot or an icon before the label takes SWATCH + SEG_DOT_GAP; a swatch or
+                        // an icon with no label is a square segment.
                         let segs: Vec<_> = options.iter().map(|o| {
                             let (l, lw, lh) = self.line(&f.normal, &o.label, cw - 2.0 * (TRACK_PAD + SEG_PAD), false);
-                            let w = match (o.color.is_some(), o.label.is_empty()) {
+                            let w = match (o.color.is_some() || o.icon.is_some(), o.label.is_empty()) {
                                 (true, true) => SEG_H + 6.0,
                                 (true, false) => lw + 2.0 * SEG_PAD - 2.0 + SWATCH + SEG_DOT_GAP,
                                 _ => lw + 2.0 * SEG_PAD,
@@ -593,8 +762,8 @@ impl Scene {
                                 end += 1;
                             }
                             let th = SEG_H + 2.0 * TRACK_PAD;
-                            ops.push(Op::Fill([PAD, y, lw.min(cw), th], ROW_RADIUS, track, 1.0));
-                            let mut x = PAD + TRACK_PAD;
+                            ops.push(Op::Fill([x0, y, lw.min(cw), th], ROW_RADIUS, track, 1.0));
+                            let mut x = x0 + TRACK_PAD;
                             for k in i..end {
                                 let (l, sw, slh) = &segs[k];
                                 let b = [x, y + TRACK_PAD, *sw, SEG_H];
@@ -616,6 +785,11 @@ impl Scene {
                                     ops.push(Op::Disc(dx, dy, SWATCH / 2.0, readable(c, t, DOT_CONTRAST)));
                                     ops.push(Op::Disc(dx, dy, SWATCH / 2.0 - 1.0, c));
                                     tx = x + SEG_PAD - 2.0 + SWATCH + SEG_DOT_GAP;
+                                } else if let Some(icon) = &o.icon {
+                                    let ix = if o.label.is_empty() { x + ((sw - SEG_ICON) / 2.0).round() } else { x + SEG_PAD - 2.0 };
+                                    let iy = (y + TRACK_PAD + (SEG_H - SEG_ICON) / 2.0).round();
+                                    ops.push(Op::Icon([ix, iy, SEG_ICON, SEG_ICON], icon.clone(), ink));
+                                    tx = x + SEG_PAD - 2.0 + SWATCH + SEG_DOT_GAP;
                                 }
                                 ops.push(Op::Text(tx, (y + TRACK_PAD + (SEG_H - slh) / 2.0).round(), l.clone(), ink));
                                 if !o.disabled {
@@ -635,14 +809,14 @@ impl Scene {
                         let tw = cw - SWITCH_W - 16.0;
                         let (l, _, lh) = self.line(&f.normal, label, tw, true);
                         let mut h = lh.max(SWITCH_H);
-                        ops.push(Op::Text(PAD, y + ((h - lh) / 2.0).round(), l, t.title));
+                        ops.push(Op::Text(x0, y + ((h - lh) / 2.0).round(), l, t.title));
                         if !detail.is_empty() {
                             let (d, _, dh) = self.line(&f.small, detail, tw, true);
-                            ops.push(Op::Text(PAD, (y + h + 2.0).round(), d, t.text));
+                            ops.push(Op::Text(x0, (y + h + 2.0).round(), d, t.text));
                             h = (h + 2.0 + dh).round();
                         }
                         let hov = on(Part::Toggle, 0);
-                        let sb = [PAD + cw - SWITCH_W, y + ((lh.max(SWITCH_H) - SWITCH_H) / 2.0).round(), SWITCH_W, SWITCH_H];
+                        let sb = [x0 + cw - SWITCH_W, y + ((lh.max(SWITCH_H) - SWITCH_H) / 2.0).round(), SWITCH_W, SWITCH_H];
                         let track = match (*state, hov) {
                             (true, false) => t.selection,
                             (true, true) => mix(t.selection, t.title, 0.15),
@@ -652,7 +826,7 @@ impl Scene {
                         ops.push(Op::Fill(sb, SWITCH_H / 2.0, track, 1.0));
                         let kx = if *state { sb[0] + SWITCH_W - SWITCH_H / 2.0 } else { sb[0] + SWITCH_H / 2.0 };
                         ops.push(Op::Disc(kx, sb[1] + SWITCH_H / 2.0, SWITCH_H / 2.0 - 2.0, 0xffffff));
-                        hits.push(((Part::Toggle, n, 0), [PAD, y, cw, h]));
+                        hits.push(((Part::Toggle, n, 0), [x0, y, cw, h]));
                         if focus {
                             ring = Some((sb, SWITCH_H / 2.0, RING_GAP, t.selection));
                         }
@@ -670,23 +844,23 @@ impl Scene {
                             l.set_text(&shown);
                             let lh = units(l.size().1);
                             let h = (lh + 2.0 * CODE_PAD_Y).round();
-                            ops.push(Op::Fill([PAD, y, cw, h], ROW_RADIUS, soft(if dark { 0.05 } else { 0.035 }), 1.0));
-                            ops.push(Op::Stroke([PAD, y, cw, h], ROW_RADIUS, mix(t.fill, t.border, 0.7), 1.0));
-                            ops.push(Op::Text(PAD + CODE_PAD_X, y + CODE_PAD_Y, l, t.title));
+                            ops.push(Op::Fill([x0, y, cw, h], ROW_RADIUS, soft(if dark { 0.05 } else { 0.035 }), 1.0));
+                            ops.push(Op::Stroke([x0, y, cw, h], ROW_RADIUS, mix(t.fill, t.border, 0.7), 1.0));
+                            ops.push(Op::Text(x0 + CODE_PAD_X, y + CODE_PAD_Y, l, t.title));
                             y += h;
                         } else {
                             let (l, _, lh) = self.line(&f.normal, text, cw, true);
-                            ops.push(Op::Text(PAD, y, l, if *face == Face::Dim { t.text } else { t.title }));
+                            ops.push(Op::Text(x0, y, l, if *face == Face::Dim { t.text } else { t.title }));
                             y = (y + lh).round();
                         }
                     }
                     Item::Field { label, value, placeholder, detail, caret, error } => {
                         if !label.is_empty() {
                             let (l, _, lh) = self.line(&f.normal, label, cw, false);
-                            ops.push(Op::Text(PAD, y, l, t.title));
+                            ops.push(Op::Text(x0, y, l, t.title));
                             y = (y + lh + 6.0).round();
                         }
-                        let b = [PAD, y, cw, FIELD_H];
+                        let b = [x0, y, cw, FIELD_H];
                         let hov = on(Part::Field, 0);
                         ops.push(Op::Fill(b, ROW_RADIUS, if dark { soft(0.04) } else { t.fill }, 1.0));
                         let edge = if !error.is_empty() {
@@ -697,7 +871,7 @@ impl Scene {
                             t.border
                         };
                         ops.push(Op::Stroke(b, ROW_RADIUS, edge, 1.0));
-                        let (ix, iw) = (PAD + FIELD_PAD, cw - 2.0 * FIELD_PAD);
+                        let (ix, iw) = (x0 + FIELD_PAD, cw - 2.0 * FIELD_PAD);
                         let clip = [ix - 2.0, y + 1.0, iw + 4.0, FIELD_H - 2.0];
                         match caret {
                             // During an edit: the whole line, moved left so that the caret shows.
@@ -732,9 +906,53 @@ impl Scene {
                         let (note, ink) = if error.is_empty() { (detail, t.text) } else { (error, edge) };
                         if !note.is_empty() {
                             let (d, _, dh) = self.line(&f.small, note, cw, true);
-                            ops.push(Op::Text(PAD, y + 4.0, d, ink));
+                            ops.push(Op::Text(x0, y + 4.0, d, ink));
                             y = (y + 4.0 + dh).round();
                         }
+                    }
+                    Item::Preview { sample, height } => {
+                        let b = [x0, y, cw, *height];
+                        if let Some(img) = self.sample(sample, cw, *height, PREVIEW_MARGIN, true) {
+                            ops.push(Op::Image(b, ROW_RADIUS, img, 1.0));
+                        }
+                        ops.push(Op::Stroke(b, ROW_RADIUS, mix(t.fill, t.border, 0.85), 1.0));
+                        y += height;
+                    }
+                    Item::Buttons { buttons } => {
+                        // Small buttons in rows, as many in a row as fit in the width.
+                        let mut x = x0;
+                        for (k, b) in buttons.iter().enumerate() {
+                            let (l, lw, lh) = self.line(&f.normal, &b.label, cw, false);
+                            let hint = (!b.hint.is_empty()).then(|| self.line(&f.small, &b.hint, 80.0, false));
+                            let hw = hint.as_ref().map_or(0.0, |h| h.1 + 6.0);
+                            let iw = if b.icon.is_some() { SEG_ICON + 6.0 } else { 0.0 };
+                            let bw = (iw + lw + hw + 2.0 * ITEM_BUTTON_PAD).round().min(cw);
+                            if k > 0 && x + bw > x0 + cw {
+                                x = x0;
+                                y += ITEM_BUTTON_H + 6.0;
+                            }
+                            let bb = [x, y, bw, ITEM_BUTTON_H];
+                            let hov = on(Part::Action, k) && !b.disabled;
+                            if hov {
+                                ops.push(Op::Fill(bb, ROW_RADIUS, soft(0.06), 1.0));
+                            }
+                            ops.push(Op::Stroke(bb, ROW_RADIUS, if b.disabled { mix(t.fill, t.border, 0.6) } else { t.border }, 1.0));
+                            let ink = if b.disabled { dim_ink } else { t.title };
+                            let mut tx = x + ITEM_BUTTON_PAD;
+                            if let Some(icon) = &b.icon {
+                                ops.push(Op::Icon([tx, (y + (ITEM_BUTTON_H - SEG_ICON) / 2.0).round(), SEG_ICON, SEG_ICON], icon.clone(), ink));
+                                tx += iw;
+                            }
+                            ops.push(Op::Text(tx, (y + (ITEM_BUTTON_H - lh) / 2.0).round(), l, ink));
+                            if let Some((hl, _, hh)) = hint {
+                                ops.push(Op::Text(tx + lw + 6.0, (y + (ITEM_BUTTON_H - hh) / 2.0).round(), hl, mix(t.fill, t.text, 0.75)));
+                            }
+                            if !b.disabled {
+                                hits.push(((Part::Action, n, k), bb));
+                            }
+                            x += bw + BUTTON_GAP;
+                        }
+                        y += ITEM_BUTTON_H;
                     }
                     Item::Keys { rows } => {
                         let caps: Vec<_> = rows.iter().map(|(k, _)| self.line(&f.mono, k, 200.0, false)).collect();
@@ -742,11 +960,11 @@ impl Scene {
                         for ((cap, cw_, chh), (_, d)) in caps.into_iter().zip(rows) {
                             let kw = (cw_ + 2.0 * KEY_PAD).round().max(KEY_H);
                             let ky = y + ((KEY_ROW_H - KEY_H) / 2.0).round();
-                            ops.push(Op::Fill([PAD, ky, kw, KEY_H], 5.0, soft(if dark { 0.08 } else { 0.045 }), 1.0));
-                            ops.push(Op::Stroke([PAD, ky, kw, KEY_H], 5.0, mix(t.fill, t.border, if dark { 0.9 } else { 0.8 }), 1.0));
-                            ops.push(Op::Text(PAD + ((kw - cw_) / 2.0).round(), ky + ((KEY_H - chh) / 2.0).round(), cap, t.title));
+                            ops.push(Op::Fill([x0, ky, kw, KEY_H], 5.0, soft(if dark { 0.08 } else { 0.045 }), 1.0));
+                            ops.push(Op::Stroke([x0, ky, kw, KEY_H], 5.0, mix(t.fill, t.border, if dark { 0.9 } else { 0.8 }), 1.0));
+                            ops.push(Op::Text(x0 + ((kw - cw_) / 2.0).round(), ky + ((KEY_H - chh) / 2.0).round(), cap, t.title));
                             let (dl, _, dh) = self.line(&f.normal, d, cw - col - 12.0, false);
-                            ops.push(Op::Text(PAD + col + 12.0, y + ((KEY_ROW_H - dh) / 2.0).round(), dl, t.text));
+                            ops.push(Op::Text(x0 + col + 12.0, y + ((KEY_ROW_H - dh) / 2.0).round(), dl, t.text));
                             y += KEY_ROW_H;
                         }
                     }
@@ -756,7 +974,9 @@ impl Scene {
                 }
                 n += 1;
             }
+            cols[c] = (x0, cw, y, true);
         }
+        let mut y = cols.iter().map(|c| c.2).fold(y, f64::max);
         // The focus ring: on the edge of a row or a segment (inside it), GAP out of a switch.
         if let Some((b, r, gap, c)) = ring {
             let o = if gap > 0.0 { gap + RING_W } else { 0.0 };
@@ -1361,6 +1581,15 @@ fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<
                 rgb(cr, *c);
                 cr.fill()?;
             }
+            Op::Image([bx, by, bw, bh], r, img, a) => {
+                let (px, py) = (at(*bx, x).round(), at(*by, y).round());
+                cr.save()?;
+                rounded(cr, px, py, bw * s, bh * s, r * s);
+                cr.clip();
+                cr.set_source_surface(img, px, py)?;
+                cr.paint_with_alpha(*a)?;
+                cr.restore()?;
+            }
         }
     }
     Ok(())
@@ -1403,19 +1632,20 @@ mod tests {
     }
 
     fn chips(labels: &[&str], selected: usize) -> Item {
-        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false, color: None }).collect(), selected: Some(selected) }
+        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false, color: None, icon: None, node: None }).collect(), selected: Some(selected) }
     }
 
     /// The send dialog of the README: a choice, chips, a toggle, a code text and two buttons.
     pub(crate) fn send_panel(anchor: Option<&str>) -> Panel {
         Panel {
+            columns: Vec::new(),
             title: "Send \"Refactor the parser\"".into(),
             subtitle: "Pick the agent and the context".into(),
             icon: None,
             width: 480.0,
             anchor: anchor.map(Into::into),
             sections: vec![
-                Section {
+                Section { column: 0,
                     label: "Agent".into(),
                     items: vec![Item::Choice {
                         rows: vec![row("claude", "Continues conversation c3039ab9", "idle"), row("pi", "New conversation", ""), row("Custom...", "", "")],
@@ -1424,8 +1654,8 @@ mod tests {
                         radio: true,
                     }],
                 },
-                Section { label: "Model".into(), items: vec![chips(&["Default", "opus", "sonnet", "haiku", "Custom..."], 1)] },
-                Section {
+                Section { column: 0, label: "Model".into(), items: vec![chips(&["Default", "opus", "sonnet", "haiku", "Custom..."], 1)] },
+                Section { column: 0,
                     label: String::new(),
                     items: vec![
                         Item::Toggle { label: "Clear context first".into(), detail: String::new(), on: true },
@@ -1584,7 +1814,7 @@ mod tests {
     /// A panel with N choice items of one selected row each: tinted blocks in a long body.
     fn tall_panel(n: usize, anchor: Option<&str>) -> Panel {
         let mut p = send_panel(anchor);
-        p.sections = vec![Section {
+        p.sections = vec![Section { column: 0,
             label: "Many".into(),
             items: (0..n).map(|i| Item::Choice { rows: vec![row(&format!("Item {i}"), "", "")], selected: Some(0), scroll: 0, radio: true }).collect(),
         }];
@@ -1790,6 +2020,76 @@ mod tests {
     }
 
     #[test]
+    fn columns_preview_tiles_icons_and_item_buttons_draw_and_hit() {
+        let mut s = Scene::default();
+        let t = Theme::default();
+        let card = |color: Option<u32>| Node { id: "x".into(), x: 0.0, y: 0.0, w: 200.0, h: 120.0, title: "Title".into(), markup: "Text".into(), kind: NodeKind::Card, color, footer: String::new() };
+        let rail = style::Style { outline: Some(style::Outline::Rail), color: Some(0xe11d48), ..Default::default() };
+        let tile = |label: &str, style: Option<style::Style>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: Some(Sample { node: card(None), style }) };
+        let check = image::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/marks/check.svg"));
+        assert!(check.is_some());
+        let mut p = send_panel(None);
+        p.focus = None;
+        p.columns = vec![200.0, 300.0];
+        p.sections = vec![
+            Section {
+                column: 0,
+                label: "Preview".into(),
+                items: vec![
+                    Item::Preview { sample: Sample { node: card(Some(0xfde68a)), style: None }, height: 150.0 },
+                    Item::Buttons {
+                        buttons: vec![
+                            ItemButton { label: "Move up".into(), hint: "u".into(), icon: None, disabled: false },
+                            ItemButton { label: "Move down".into(), hint: String::new(), icon: None, disabled: true },
+                        ],
+                    },
+                ],
+            },
+            Section {
+                column: 1,
+                label: "Outline".into(),
+                items: vec![
+                    Item::Chips { options: vec![tile("None", None), tile("Rail", Some(rail))], selected: Some(1) },
+                    Item::Chips { options: vec![Chip { label: String::new(), disabled: false, color: None, icon: check, node: None }], selected: None },
+                ],
+            },
+        ];
+        s.chrome.set_panel(Some(p));
+        let px = render(&mut s, 900, 700);
+        let (b, hits) = s.chrome.panel_map.clone().unwrap();
+        // The columns give the width: 200 + 28 + 300 and the padding.
+        assert_eq!((b[2] - b[0]).round(), 200.0 + COL_GAP + 300.0 + 2.0 * PAD);
+        let hit = |spot: Spot| hits.iter().find(|h| h.0 == spot).map(|h| h.1);
+        let area = |b: [f64; 4]| (b[1] as usize..b[3] as usize).flat_map(|y| (b[0] as usize..b[2] as usize).map(move |x| (x, y))).map(|(x, y)| px[y * 900 + x]).collect::<Vec<_>>();
+        // The buttons: the enabled one hits, the disabled one does not.
+        let up = hit((Part::Action, 1, 0)).unwrap();
+        assert!(hit((Part::Action, 1, 1)).is_none());
+        // The tiles are in the second column, right of the preview and the buttons.
+        let none = hit((Part::Chip, 2, 0)).unwrap();
+        let railed = hit((Part::Chip, 2, 1)).unwrap();
+        assert!(none[0] > up[2] && railed[0] > none[2]);
+        // The preview draws the card in its fill color, left of the tiles.
+        let preview = [b[0] + PAD, none[1], none[0] - COL_GAP, none[1] + 150.0];
+        assert!(area(preview).iter().any(|&p| near(p, 0xfde68a, 2)));
+        // The tile of the rail draws the red rail, and the tile of None has none; the
+        // selected tile has a border in the selection color.
+        let tile_box = |h: [f64; 4]| [h[0], h[1], h[2], h[1] + TILE_H];
+        assert!(area(tile_box(railed)).iter().any(|&p| near(p, 0xe11d48, 40)));
+        assert!(!area(tile_box(none)).iter().any(|&p| near(p, 0xe11d48, 40)));
+        let x = ((railed[0] + railed[2]) / 2.0) as usize;
+        assert!(near(px[(railed[1] + 1.0) as usize * 900 + x], t.selection, 8));
+        // The icon segment draws the icon in the ink of a label.
+        let icon = hit((Part::Chip, 3, 0)).unwrap();
+        assert!(area(icon).iter().any(|&p| contrast(p & 0xffffff, t.fill) > 3.0));
+        // A second panel with the same samples takes their images from the cache.
+        let n = SAMPLES.with(|c| c.borrow().1.len());
+        let p2 = s.chrome.panel.take();
+        s.chrome.set_panel(p2);
+        assert_eq!(render(&mut s, 900, 700), px);
+        assert_eq!(SAMPLES.with(|c| c.borrow().1.len()), n);
+    }
+
+    #[test]
     fn menu_rows_have_no_radio_and_no_selected_tint() {
         let mut s = Scene::default();
         let accent = |px: &[u32], b: [f64; 4]| {
@@ -1873,7 +2173,7 @@ mod tests {
         s.set_theme(Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() });
         let rows = (0..30).map(|i| row(&format!("Row {i}"), "", "")).collect();
         let mut p = send_panel(None);
-        p.sections = vec![Section { label: String::new(), items: vec![Item::Choice { rows, selected: Some(20), scroll: 15, radio: true }] }];
+        p.sections = vec![Section { column: 0, label: String::new(), items: vec![Item::Choice { rows, selected: Some(20), scroll: 15, radio: true }] }];
         s.chrome.set_panel(Some(p));
         render(&mut s, 900, 900);
         let (_, hits) = s.chrome.panel_map.clone().unwrap();
@@ -1896,7 +2196,7 @@ mod tests {
         let mut p = send_panel(None);
         p.buttons.clear();
         p.footer.clear();
-        p.sections = vec![Section {
+        p.sections = vec![Section { column: 0,
             label: "Keys".into(),
             items: vec![Item::Keys { rows: vec![("RET".into(), "Send".into()), ("C-g".into(), "Cancel".into())] }, Item::Text { text: "A dim paragraph that wraps.".into(), face: Face::Dim }],
         }];
@@ -1916,7 +2216,7 @@ mod tests {
         let mut p = send_panel(None);
         p.buttons.clear();
         p.footer.clear();
-        p.sections = vec![Section {
+        p.sections = vec![Section { column: 0,
             label: String::new(),
             items: vec![Item::Field { label: "Model".into(), value: value.into(), placeholder: placeholder.into(), detail: "Any model name".into(), caret, error: String::new() }],
         }];

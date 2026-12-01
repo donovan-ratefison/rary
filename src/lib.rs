@@ -304,11 +304,21 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             let o: Vector = v.get(1)?;
             let options = (0..o.len())
                 .map(|i| {
-                    let o = sized(o.get(i)?, 3, "Chip")?;
+                    // ICON and NODE, the fourth and fifth elements, are optional.
+                    let o: Vector = o.get(i)?;
+                    let o = if o.len() == 5 { o } else { sized(o, 3, "Chip")? };
+                    let (icon, read) = if o.len() == 5 { icon(o.get(3)?)? } else { (None, true) };
+                    let node = match o.len() {
+                        5 => o.get::<Option<Vector>>(4)?.map(sample).transpose()?,
+                        _ => None,
+                    };
+                    ok &= read && node.as_ref().is_none_or(|n| n.1);
                     Ok(panel::Chip {
                         label: o.get(0)?,
                         disabled: o.get::<Value>(1)?.is_not_nil(),
                         color: o.get::<Option<Value>>(2)?.map(color).transpose()?,
+                        icon,
+                        node: node.map(|n| n.0),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -351,6 +361,32 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             }
             panel::Item::Field { label: v.get(1)?, value: v.get(2)?, placeholder: v.get(3)?, detail: v.get(4)?, caret: caret.map(|c| c as usize), error: v.get(6)? }
         }
+        "preview" => {
+            let v = sized(v, 3, "Preview item")?;
+            let (sample, read) = sample(v.get(1)?)?;
+            ok &= read;
+            let height = num(v.get(2)?)?;
+            if !(20.0..=2000.0).contains(&height) {
+                return Err(Error::msg(format!("Bad preview height {height}")));
+            }
+            panel::Item::Preview { sample, height }
+        }
+        "buttons" => {
+            let v = sized(v, 2, "Buttons item")?;
+            let b: Vector = v.get(1)?;
+            let buttons = (0..b.len())
+                .map(|i| {
+                    let b = sized(b.get(i)?, 4, "Item button")?;
+                    let (icon, read) = icon(b.get(2)?)?;
+                    ok &= read;
+                    Ok(panel::ItemButton { label: b.get(0)?, hint: b.get(1)?, icon, disabled: b.get::<Value>(3)?.is_not_nil() })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if buttons.is_empty() {
+                return Err(Error::msg("A buttons item needs buttons"));
+            }
+            panel::Item::Buttons { buttons }
+        }
         k => return Err(Error::msg(format!("Bad panel item kind {k}"))),
     };
     Ok((item, ok))
@@ -359,7 +395,18 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
 /// [TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS] (see
 /// `rary-core-set-panel`), and false when an icon file cannot be read.
 fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
-    let v = sized(v, 9, "Panel")?;
+    // COLUMNS, the tenth element, is optional.
+    let v = if v.len() == 10 { v } else { sized(v, 9, "Panel")? };
+    let columns = match v.len() {
+        10 => match v.get::<Option<Vector>>(9)? {
+            Some(c) => (0..c.len()).map(|i| num(c.get(i)?)).collect::<Result<Vec<_>>>()?,
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    if columns.iter().any(|c| !(60.0..=2000.0).contains(c)) {
+        return Err(Error::msg(format!("Bad panel columns {columns:?}")));
+    }
     let (icon, mut ok) = icon(v.get(2)?)?;
     let width = num(v.get(3)?)?;
     if !(120.0..=2000.0).contains(&width) {
@@ -369,7 +416,10 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
     let sv: Vector = v.get(5)?;
     let mut sections = Vec::with_capacity(sv.len());
     for i in 0..sv.len() {
-        let sec = sized(sv.get(i)?, 2, "Panel section")?;
+        // COLUMN, the third element, is optional: 0 by default.
+        let sec: Vector = sv.get(i)?;
+        let sec = if sec.len() == 3 { sec } else { sized(sec, 2, "Panel section")? };
+        let column = if sec.len() == 3 { sec.get::<i64>(2)? } else { 0 };
         let iv: Vector = sec.get(1)?;
         let mut items = Vec::with_capacity(iv.len());
         for k in 0..iv.len() {
@@ -377,7 +427,7 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
             ok &= read;
             items.push(item);
         }
-        sections.push(panel::Section { label: sec.get::<Option<String>>(0)?.unwrap_or_default(), items });
+        sections.push(panel::Section { label: sec.get::<Option<String>>(0)?.unwrap_or_default(), items, column: column.max(0) as usize });
     }
     let bv: Vector = v.get(6)?;
     let buttons = (0..bv.len())
@@ -393,6 +443,7 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
         subtitle: v.get::<Option<String>>(1)?.unwrap_or_default(),
         icon,
         width,
+        columns,
         anchor,
         sections,
         buttons,
@@ -412,6 +463,56 @@ fn rect(v: Option<Vector<'_>>) -> Result<Option<[f64; 4]>> {
         Ok([num(v.get(0)?)?, num(v.get(1)?)?, num(v.get(2)?)?, num(v.get(3)?)?])
     })
     .transpose()
+}
+
+/// The card style of STYLE, nil or [SILHOUETTE OUTLINE HALO MARK ICON LABEL SURFACE PRESENCE
+/// STACK COLOR], and false when the ICON file cannot be read.
+fn node_style(style: Option<Vector<'_>>) -> Result<(Option<render::style::Style>, bool)> {
+    use render::style::{pick, Icon, Style, MARKS, OUTLINES, PRESENCES, SILHOUETTES, SURFACES};
+    let Some(v) = style else { return Ok((None, true)) };
+    let v = sized(v, 10, "Style")?;
+    let name = |i: usize| v.get::<Option<String>>(i);
+    let bad = |e: String| Error::msg(e);
+    let mut read = true;
+    let icon = match name(4)? {
+        Some(f) => {
+            let img = image::load(std::path::Path::new(&f));
+            read = img.is_some();
+            img.map(Icon)
+        }
+        None => None,
+    };
+    let stack = match v.get::<Option<i64>>(8)? {
+        Some(n) if n >= 2 => n.min(1_000_000) as u32,
+        Some(n) if n >= 0 => 0,
+        Some(n) => return Err(Error::msg(format!("Bad stack: {n}"))),
+        None => 0,
+    };
+    let st = Style {
+        silhouette: pick(name(0)?.as_deref(), &SILHOUETTES, "silhouette").map_err(bad)?,
+        outline: pick(name(1)?.as_deref(), &OUTLINES, "outline").map_err(bad)?,
+        halo: v.get::<Value>(2)?.is_not_nil(),
+        mark: pick(name(3)?.as_deref(), &MARKS, "mark").map_err(bad)?,
+        icon,
+        label: name(5)?.unwrap_or_default(),
+        surface: pick(name(6)?.as_deref(), &SURFACES, "surface").map_err(bad)?,
+        presence: pick(name(7)?.as_deref(), &PRESENCES, "presence").map_err(bad)?,
+        stack,
+        color: v.get::<Option<Value>>(9)?.map(color).transpose()?,
+    };
+    Ok((Some(st), read))
+}
+
+/// A card sample of a panel, [NODE STYLE] (see `node` and `node_style`), and false when an
+/// icon file cannot be read.
+fn sample(v: Vector<'_>) -> Result<(panel::Sample, bool)> {
+    let v = sized(v, 2, "Sample")?;
+    let node = node(v.get(0)?)?;
+    if !(node.w > 0.0 && node.h > 0.0) {
+        return Err(Error::msg(format!("Bad sample size {} {}", node.w, node.h)));
+    }
+    let (style, read) = node_style(v.get(1)?)?;
+    Ok((panel::Sample { node, style }, read))
 }
 
 /// Return a new board handle.
@@ -1412,41 +1513,6 @@ fn image_size<'e>(env: &'e Env, file: String) -> Result<Option<Value<'e>>> {
 /// docs/module-api.md. Return nil when the ICON file cannot be read, else t.
 #[defun]
 fn set_node_style(board: i64, id: String, style: Option<Vector<'_>>) -> Result<bool> {
-    use render::style::{pick, Icon, Style, MARKS, OUTLINES, PRESENCES, SILHOUETTES, SURFACES};
-    let mut read = true;
-    let st = match style {
-        None => None,
-        Some(v) => {
-            let v = sized(v, 10, "Style")?;
-            let name = |i: usize| v.get::<Option<String>>(i);
-            let bad = |e: String| Error::msg(e);
-            let icon = match name(4)? {
-                Some(f) => {
-                    let img = image::load(std::path::Path::new(&f));
-                    read = img.is_some();
-                    img.map(Icon)
-                }
-                None => None,
-            };
-            let stack = match v.get::<Option<i64>>(8)? {
-                Some(n) if n >= 2 => n.min(1_000_000) as u32,
-                Some(n) if n >= 0 => 0,
-                Some(n) => return Err(Error::msg(format!("Bad stack: {n}"))),
-                None => 0,
-            };
-            Some(Style {
-                silhouette: pick(name(0)?.as_deref(), &SILHOUETTES, "silhouette").map_err(bad)?,
-                outline: pick(name(1)?.as_deref(), &OUTLINES, "outline").map_err(bad)?,
-                halo: v.get::<Value>(2)?.is_not_nil(),
-                mark: pick(name(3)?.as_deref(), &MARKS, "mark").map_err(bad)?,
-                icon,
-                label: name(5)?.unwrap_or_default(),
-                surface: pick(name(6)?.as_deref(), &SURFACES, "surface").map_err(bad)?,
-                presence: pick(name(7)?.as_deref(), &PRESENCES, "presence").map_err(bad)?,
-                stack,
-                color: v.get::<Option<Value>>(9)?.map(color).transpose()?,
-            })
-        }
-    };
+    let (st, read) = node_style(style)?;
     with_board(board, |s| if s.set_node_style(&id, st) { Ok(read) } else { Err(unknown("node", &id)) })
 }

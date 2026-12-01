@@ -2246,8 +2246,9 @@ outside the buttons, or (title) on the board title.  While a panel
 shows (see `rary-show-panel'), the result is (panel nil) on the
 panel, (panel choice KEY VALUE) or (panel chips KEY VALUE) on a row or
 an option, (panel toggle KEY) on a switch, (panel field KEY) on a text
-field, (panel button KEY) on a button, and nil out of the panel.  On
-the toast (see `rary-show-toast'), it is (toast action) on its button
+field, (panel button KEY) on a button, (panel action KEY) on a button
+of a buttons item, and nil out of the panel.  On the toast (see
+`rary-show-toast'), it is (toast action) on its button
 and (toast nil) on the rest.  The toast is on top of all, then the
 panel, the toolbar, the board title, the action bar and the popover.
 A node of kind `image' has no port and no resize handle.  A node of

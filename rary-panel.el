@@ -104,13 +104,14 @@ WHAT names the plist in the message."
          (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
          (dolist (r list)
            (rary-panel--plist r (if choice '(:value :title :detail :icon :color :badge :disabled)
-                                  '(:value :label :color :disabled))
+                                  '(:value :label :color :icon :node :disabled))
                               (if choice "row" "option"))
            (rary-panel--need (stringp (plist-get r (if choice :title :label)))
                              (if choice "row :title" "option :label") r)
-           (when choice
-             (dolist (k '(:detail :icon :badge))
-               (rary-panel--need (string-or-null-p (plist-get r k)) (format "row %s" k) r)))
+           (dolist (k (if choice '(:detail :icon :badge) '(:icon)))
+             (rary-panel--need (string-or-null-p (plist-get r k)) (format "%s %s" (if choice "row" "option") k) r))
+           (unless choice
+             (rary-panel--check-node (plist-get r :node) "option :node"))
            (let ((c (plist-get r :color)))
              (rary-panel--need (or (null c) (and (stringp c) (color-name-to-rgb c)))
                                (format "%s :color (a color name or nil)" (if choice "row" "option")) r)))
@@ -139,21 +140,66 @@ WHAT names the plist in the message."
        (rary-panel--plist item '(:type :text :face) "item")
        (rary-panel--need (stringp (plist-get item :text)) "text :text" item)
        (rary-panel--need (memq (plist-get item :face) '(nil dim normal code)) "text :face" item))
+      ('preview
+       (rary-panel--plist item '(:type :node :height) "item")
+       (rary-panel--need (plist-get item :node) "preview :node" item)
+       (rary-panel--check-node (plist-get item :node) "preview :node")
+       (let ((h (plist-get item :height)))
+         (rary-panel--need (or (null h) (and (numberp h) (<= 20 h 2000))) "preview :height (20 to 2000)" item)))
+      ('buttons
+       (rary-panel--plist item '(:type :buttons) "item")
+       (let ((buttons (plist-get item :buttons)))
+         (rary-panel--need (and (consp buttons) (proper-list-p buttons)) "buttons :buttons" item)
+         (dolist (b buttons)
+           (rary-panel--plist b '(:key :label :icon :hint :disabled) "item button")
+           (rary-panel--need (and (plist-get b :key) (symbolp (plist-get b :key))
+                                  (not (memq (plist-get b :key) '(cancel change))))
+                             "item button :key (a symbol, not cancel or change)" b)
+           (rary-panel--need (stringp (plist-get b :label)) "item button :label" b)
+           (dolist (k '(:icon :hint))
+             (rary-panel--need (string-or-null-p (plist-get b k)) (format "item button %s" k) b)))))
       ('keys
        (rary-panel--plist item '(:type :rows) "item")
        (rary-panel--need (and (proper-list-p (plist-get item :rows))
                               (cl-every (lambda (r) (and (consp r) (stringp (car r)) (stringp (cdr r))))
                                         (plist-get item :rows)))
                          "keys :rows, need ((KEY . DESCRIPTION) ...)" item))
-      (_ (error "Bad panel item :type %S, need choice, chips, toggle, field, text or keys" type)))
+      (_ (error "Bad panel item :type %S, need choice, chips, toggle, field, text, keys, preview or buttons" type)))
     (when (memq type '(choice chips toggle field))
       (rary-panel--need (and (plist-get item :key) (symbolp (plist-get item :key))) "item :key" item))))
+
+(defconst rary-panel--node-keys '(:title :text :format :color :style :w :h :footer :data)
+  "Keys of the node plist of a preview item or of a chip.")
+
+(defun rary-panel--check-node (node what)
+  "Signal an error about WHAT unless NODE is nil or a node plist of a sample card.
+See `rary-panel--node-keys'."
+  (when node
+    (rary-panel--plist node rary-panel--node-keys what)
+    (cl-loop for (k v) on node by #'cddr
+             do (pcase k
+                  ((or :w :h) (rary-panel--need (and (numberp v) (> v 0)) (format "%s %s" what k) node))
+                  (:data (rary-panel--need (listp v) (format "%s :data" what) node))
+                  (_ (rary-panel--need (funcall (alist-get k rary--node-keys) v)
+                                       (format "%s %s" what k) node))))))
+
+(defun rary-panel--sample (node)
+  "Return the module vector [NODE STYLE] of the node plist NODE of a panel, or nil.
+The node is a `card' of 200 x 120 world units by default; its text has
+the format functions of the board."
+  (and node
+       ;; The first value of a key wins: the keys of NODE, then the defaults.
+       (let ((n (apply #'make-rary-node (append node '(:id "sample" :x 0 :y 0 :w 200 :h 120 :kind card)))))
+         (vector (rary--node-vector n) (rary--style-vector (rary-node-style n))))))
 
 (defun rary-panel--check (spec)
   "Signal an error unless SPEC is a good panel spec.  Return its items.
 The items are those of all sections, in order."
-  (rary-panel--plist spec '(:title :subtitle :icon :width :anchor :sections :buttons :footer :focus)
+  (rary-panel--plist spec '(:title :subtitle :icon :width :columns :anchor :sections :buttons :footer :focus)
                      "spec")
+  (let ((c (plist-get spec :columns)))
+    (rary-panel--need (and (proper-list-p c) (cl-every (lambda (w) (and (numberp w) (<= 60 w 2000))) c))
+                      ":columns (widths of 60 to 2000)" c))
   (rary-panel--need (stringp (plist-get spec :title)) ":title" (plist-get spec :title))
   (dolist (k '(:subtitle :icon :footer))
     (rary-panel--need (string-or-null-p (plist-get spec k)) k (plist-get spec k)))
@@ -165,8 +211,11 @@ The items are those of all sections, in order."
   (rary-panel--need (proper-list-p (plist-get spec :sections)) ":sections" (plist-get spec :sections))
   (let ((items nil) (keys nil))
     (dolist (sec (plist-get spec :sections))
-      (rary-panel--plist sec '(:label :items) "section")
+      (rary-panel--plist sec '(:label :items :column) "section")
       (rary-panel--need (string-or-null-p (plist-get sec :label)) "section :label" sec)
+      (let ((c (plist-get sec :column)))
+        (rary-panel--need (or (null c) (and (natnump c) (< 0 c) (<= c (max 1 (length (plist-get spec :columns))))))
+                          "section :column (1 to the number of :columns)" sec))
       (rary-panel--need (proper-list-p (plist-get sec :items)) "section :items" sec)
       (dolist (item (plist-get sec :items))
         (rary-panel--check-item item)
@@ -260,9 +309,18 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                                 (vconcat (mapcar (lambda (o)
                                                    (vector (plist-get o :label)
                                                            (and (plist-get o :disabled) t)
-                                                           (rary-panel--rgb (plist-get o :color))))
+                                                           (rary-panel--rgb (plist-get o :color))
+                                                           (plist-get o :icon)
+                                                           (rary-panel--sample (plist-get o :node))))
                                                  (plist-get item :options)))
                                 (rary-panel--index item)))
+                ('preview (vector "preview" (rary-panel--sample (plist-get item :node))
+                                  (float (or (plist-get item :height) 180))))
+                ('buttons (vector "buttons"
+                                  (vconcat (mapcar (lambda (b)
+                                                     (vector (plist-get b :label) (funcall s (plist-get b :hint))
+                                                             (plist-get b :icon) (and (plist-get b :disabled) t)))
+                                                   (plist-get item :buttons)))))
                 ('toggle (vector "toggle" (plist-get item :label)
                                  (funcall s (plist-get item :detail))
                                  (alist-get (plist-get item :key) rary-panel--values)))
@@ -277,14 +335,16 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                                (symbol-name (or (plist-get item :face) 'normal))))
                 ('keys (vector "keys" (vconcat (mapcar (lambda (r) (vector (car r) (cdr r)))
                                                        (plist-get item :rows)))))))
-            (plist-get sec :items)))))
+            (plist-get sec :items)))
+          (1- (or (plist-get sec :column) 1))))
        (plist-get spec :sections)))
      (vconcat (mapcar (lambda (b) (vector (plist-get b :label) (funcall s (plist-get b :hint))
                                           (and (plist-get b :primary) t)))
                       (plist-get spec :buttons)))
      (funcall s (plist-get spec :footer))
      (and rary-panel--focus
-          (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key)))))))
+          (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key))))
+     (and (plist-get spec :columns) (vconcat (mapcar #'float (plist-get spec :columns)))))))
 
 (defun rary-panel--send ()
   "Send the panel and its body scroll to the module, and redraw.
@@ -484,11 +544,16 @@ SPEC is a plist:
 - :title (a string), :subtitle (a string or nil), :icon (an absolute
   SVG or PNG file name or nil), :width (logical pixels, 120 to 2000,
   default 480), :footer (a short dim text at the bottom left or nil).
+- :columns: nil, or a list of column widths in logical pixels (60 to
+  2000), left to right.  The sections then go in columns side by side,
+  28 logical pixels apart, and the columns give the panel width in
+  place of :width.  A section goes in the column of its :column.
 - :anchor: nil (the panel is centered on the canvas and a scrim dims
   the board), or a node ID (the panel is next to the node, with no
   scrim).
-- :sections: a list of plists (:label STRING-OR-NIL :items ITEMS).
-  An item is one of:
+- :sections: a list of plists (:label STRING-OR-NIL :items ITEMS
+  :column N).  :column, 1 to the number of :columns (default 1), is the
+  column of the section.  An item is one of:
   (:type choice :key K :rows ROWS :value V :radio B): selectable rows.  A row
     is a plist (:value V :title S :detail S :icon FILE :color C
     :badge S :disabled BOOL).  :color, a color name such as
@@ -499,9 +564,23 @@ SPEC is a plist:
     of a menu: no radio mark, and the selected row has the light fill
     of a hovered row in place of the fill of a radio list.
   (:type chips :key K :options OPTIONS :value V): a segmented control.
-    An option is a plist (:value V :label S :color C :disabled BOOL).
-    :color, a color name or nil, shows a dot of that color before the
-    label; with the label \"\", the option is a color swatch.
+    An option is a plist (:value V :label S :color C :icon FILE :node
+    NODE :disabled BOOL).  :color, a color name or nil, shows a dot of
+    that color before the label; with the label \"\", the option is a
+    color swatch.  :icon, an absolute SVG or PNG file name, shows that
+    icon in the ink of the label before it; with the label \"\", the
+    option is an icon segment.  :node, a node plist (see below), makes
+    the item a grid of tiles: each tile shows the small drawing of its
+    card, with its text as bars, and its label under it; the selected
+    tile has a border in the selection color.
+  (:type preview :node NODE :height H): a card drawn by the code of the
+    nodes on a piece of the board background, H logical pixels high
+    (20 to 2000, default 180) and as wide as its column, at the zoom
+    that fits it with its style (1 at most).
+  (:type buttons :buttons BUTTONS): a row of small buttons.  A button
+    is a plist (:key SYM :label S :icon FILE :hint S :disabled BOOL).
+    A click on a button calls CALLBACK with its key and the values,
+    and the panel stays.  A :hint of one character is also a key.
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
   (:type field :key K :label S :prompt S :value STRING :placeholder S
     :detail S :error S :history SYMBOL :completions LIST :submit BOOL): a
@@ -521,6 +600,10 @@ SPEC is a plist:
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
+- A node plist has the keys :title, :text, :format, :color, :style,
+  :footer and :data of a node (see `rary-node'), and :w and :h, the
+  size of the card in world units (default 200 and 120).  The text has
+  the format functions of the board.
 - :buttons: a list of plists (:key SYM :label S :primary BOOL :hint S)
   at the bottom right.  One button at most is primary.  :hint is shown
   dim after the label; a :hint of one character is also a key that
@@ -693,6 +776,7 @@ See `rary-hit'."
            (list 'panel 'button (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))
           ((equal part "toggle") (list 'panel 'toggle (plist-get item :key)))
           ((equal part "field") (list 'panel 'field (plist-get item :key)))
+          ((equal part "action") (list 'panel 'action (plist-get (nth i (plist-get item :buttons)) :key)))
           (t (list 'panel (plist-get item :type) (plist-get item :key)
                    (plist-get (nth i (rary-panel--choices item)) :value))))))
 
@@ -700,7 +784,7 @@ See `rary-hit'."
   "Show the hover look of the panel part or of the board title at PX, PY.
 HIT is the element of `rary-hit'.  This is in `rary-hover-functions'."
   (let* ((spot (and rary-panel--spec px (rary-panel--spot px py)))
-         (v (and spot (member (car spot) '("row" "chip" "toggle" "field" "button")) (vconcat spot))))
+         (v (and spot (member (car spot) '("row" "chip" "toggle" "field" "button" "action")) (vconcat spot))))
     (unless (equal v rary-panel--hover)
       (setq rary-panel--hover v)
       (rary-core-set-panel-hover rary--board v)
@@ -737,7 +821,19 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
     (`("field" ,n ,_)
      (rary-panel-edit (plist-get (nth n rary-panel--items) :key)))
     (`("button" ,n ,_)
-     (rary-panel--press (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))))
+     (rary-panel--press (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))
+    (`("action" ,n ,i)
+     (rary-panel--action (plist-get (nth i (plist-get (nth n rary-panel--items) :buttons)) :key)))))
+
+(defun rary-panel--action (key)
+  "Call the callback of the panel with the item button KEY and the values.
+The panel stays."
+  (funcall rary-panel--callback key (rary-panel--values)))
+
+(defun rary-panel--item-buttons ()
+  "Return the buttons of the buttons items of the panel, in order."
+  (cl-loop for i in rary-panel--items
+           when (eq (plist-get i :type) 'buttons) append (plist-get i :buttons)))
 
 (defun rary-panel-click (event)
   "Act on the panel part under the mouse press EVENT, after its release.
@@ -905,11 +1001,15 @@ Without a focused field, run the panel command of that character."
     (rary-panel--finish 'cancel)))
 
 (defun rary-panel-hint-key ()
-  "Press the button whose one-character :hint is the key typed."
+  "Press the button whose one-character :hint is the key typed.
+A button of a buttons item that is not disabled acts and the panel stays."
   (interactive)
-  (when-let* ((b (cl-find-if (lambda (b) (equal (plist-get b :hint) (string last-command-event)))
-                             (plist-get rary-panel--spec :buttons))))
-    (rary-panel--press (plist-get b :key))))
+  (let ((typed (lambda (b) (equal (plist-get b :hint) (string last-command-event)))))
+    (if-let* ((b (cl-find-if typed (plist-get rary-panel--spec :buttons))))
+        (rary-panel--press (plist-get b :key))
+      (when-let* ((b (cl-find-if typed (rary-panel--item-buttons))))
+        (unless (plist-get b :disabled)
+          (rary-panel--action (plist-get b :key)))))))
 
 (defvar-keymap rary-panel-map
   :doc "Keys of a board while a panel shows.
@@ -969,7 +1069,7 @@ board are bound to `ignore'; the other keys of Emacs still work."
     (let ((map (make-sparse-keymap)))
       (set-keymap-parent map rary-panel-map)
       ;; One-character hints of the buttons.
-      (dolist (b (plist-get rary-panel--spec :buttons))
+      (dolist (b (append (plist-get rary-panel--spec :buttons) (rary-panel--item-buttons)))
         (let ((h (plist-get b :hint)))
           (when (and h (= (length h) 1))
             (define-key map h #'rary-panel-hint-key))))

@@ -713,13 +713,88 @@ The keys of PLIST go in the name field."
                    (lambda (b v) (push v sent) (funcall real b v))))
           (should (rary-show-panel spec #'cb)))
         (should (equal (aref (aref (aref (car sent) 5) 0) 1)
-                       [["chips" [["" nil #xe11d48] ["Teal" nil #x0d9488] ["None" nil nil]] nil]]))
+                       [["chips" [["" nil #xe11d48 nil nil] ["Teal" nil #x0d9488 nil nil] ["None" nil nil nil nil]] nil]]))
         (when (fboundp 'rary-core-render)
           (let ((xy (rary-panel-test--find "chip" 0 0)))
             (should xy)
             (rary-panel-test--click xy)
             (should (eq (alist-get 'c (rary-panel-values)) 'rose))
             (should (equal (car calls) '(change ((c . rose)))))))))))
+
+;; Columns, a preview item, tiles (chips with :node), icon chips and a
+;; buttons item: the checks, the module vector, a click and a key.
+(ert-deftest rary-panel-test-preview-tiles-buttons ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (let* ((icon (expand-file-name "icons/marks/check.svg" rary--directory))
+             (spec `(:title "Tag" :columns (200 300)
+                     :sections ((:label "Preview" :column 1
+                                 :items ((:type preview :node (:title "Card" :text "Body" :style (:outline rail))
+                                          :height 150)
+                                         (:type buttons :buttons ((:key up :label "Move up" :hint "u")
+                                                                  (:key down :label "Move down" :disabled t)))))
+                                (:label "Outline" :column 2
+                                 :items ((:type chips :key outline :value none
+                                          :options ((:value none :label "None" :node (:w 120 :h 76))
+                                                    (:value rail :label "Rail" :node (:style (:outline rail)))))
+                                         (:type chips :key icon :options ((:value check :label "" :icon ,icon))))))))
+             (sent nil)
+             (real (symbol-function 'rary-core-set-panel)))
+        ;; The checks.
+        (dolist (bad (append
+                      '((:title "A" :columns (10) :sections nil)
+                        (:title "A" :columns (100) :sections ((:column 2 :items nil)))
+                        (:title "A" :sections ((:column 2 :items nil))))
+                      (mapcar (lambda (item) `(:title "A" :sections ((:items (,item)))))
+                              '((:type preview)
+                                (:type preview :node (:w 0))
+                                (:type preview :node (:bad 1))
+                                (:type preview :node (:title "x") :height 5)
+                                (:type buttons :buttons nil)
+                                (:type buttons :buttons ((:key cancel :label "x")))
+                                (:type chips :key c :options ((:value a :label "A" :icon 3)))
+                                (:type chips :key c :options ((:value a :label "A" :node (:style (:outline bad)))))))))
+          (should-error (rary-show-panel bad #'cb)))
+        ;; The module vector: the sample is [NODE STYLE], the section has its
+        ;; column, the panel its columns.
+        (cl-letf (((symbol-function 'rary-core-set-panel)
+                   (lambda (b v) (push v sent) (funcall real b v))))
+          (should (rary-show-panel spec #'cb)))
+        (let* ((v (car sent))
+               (sec1 (aref (aref v 5) 0))
+               (sec2 (aref (aref v 5) 1))
+               (preview (aref (aref sec1 1) 0))
+               (tiles (aref (aref sec2 1) 0)))
+          (should (equal (aref v 9) [200.0 300.0]))
+          (should (equal (aref sec1 2) 0))
+          (should (equal (aref sec2 2) 1))
+          (should (equal (aref preview 0) "preview"))
+          (should (equal (aref preview 2) 150.0))
+          (should (equal (aref (aref (aref preview 1) 0) 5) "Card"))
+          (should (equal (aref (aref (aref preview 1) 1) 1) "rail"))
+          (should (equal (aref (aref (aref sec1 1) 1) 1)
+                         [["Move up" "u" nil nil] ["Move down" "" nil t]]))
+          ;; A tile node has the default size 200 x 120, or its own.
+          (should (equal (aref (aref (aref (aref (aref tiles 1) 0) 4) 0) 3) 120))
+          (should (equal (aref (aref (aref (aref (aref tiles 1) 1) 4) 0) 3) 200))
+          (should (equal (aref (aref (aref (aref sec2 1) 1) 1) 0) (vector "" nil nil icon nil))))
+        ;; The key of a button of a buttons item: the panel stays.
+        (rary-panel-test--key "u")
+        (should (equal (car calls) '(up ((outline . none) (icon)))))
+        (should (rary-panel))
+        (when (fboundp 'rary-core-render)
+          ;; A click on the button acts and the panel stays; the disabled button
+          ;; has no hit; a click on a tile selects it.
+          (let ((xy (rary-panel-test--find "action" 1 0)))
+            (should xy)
+            (should (equal (rary-hit (car xy) (cdr xy)) '(panel action up)))
+            (setq calls nil)
+            (rary-panel-test--click xy)
+            (should (equal (car calls) '(up ((outline . none) (icon)))))
+            (should (rary-panel)))
+          (should-not (rary-panel-test--find "action" 1 1))
+          (rary-panel-test--click (rary-panel-test--find "chip" 2 1))
+          (should (eq (alist-get 'outline (rary-panel-values)) 'rail)))))))
 
 ;; A field with :list is the search field of a choice list: the arrows
 ;; select its rows during the edit, RET with :submit presses the primary
