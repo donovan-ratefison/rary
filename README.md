@@ -712,6 +712,26 @@ A node plist of a tile or a preview has the keys `:title`, `:text`,
 A sample image is made again only when its card, its size or the theme
 changes.
 
+By default a sample shows the look of the board. Three keys give it a
+look of its own, for example a tile of each appearance or background
+in a settings panel:
+
+| Key | Value |
+|---|---|
+| `:theme` | `light` or `dark` (the palettes of `rary-set-appearance`, with the font of the board), or a theme vector of `rary-theme`. Nil: the palette of the board. |
+| `:background` | A color #xRRGGBB, or nil for the background of that palette. A tint of `rary-background-colors` shows its color for that palette. Without the key: the background color of the board. |
+| `:pattern` | A pattern of `rary-set-background` (`dots`, `grid`, `cross`, `lines`, `none`). Nil: the pattern of the board. |
+
+A small card (for example `:w 44 :h 28`) shows at zoom 1 in a tile,
+with the background and its pattern at their real size around it.
+
+```elisp
+(:type chips :key appearance :value light
+ :options ((:value light :label "Light" :node (:w 44 :h 28 :theme light))
+           (:value dark :label "Dark" :node (:w 44 :h 28 :theme dark))
+           (:value grid :label "Grid" :node (:w 44 :h 28 :pattern grid))))
+```
+
 ```elisp
 (rary-show-panel
  '(:title "Outline" :columns (220 300)
@@ -763,6 +783,12 @@ color. The panel opens in 0.16 s (it fades in and rises 8 pixels to its
 place, ease-out, and the scrim fades in with it) and closes in 0.12 s
 (a fade out). With `rary-animate` nil it shows and goes at once. It has
 a constant size on the screen and draws above all.
+
+A panel that is wider than the canvas with its margins shows smaller:
+all of it (text, icons, tiles) at the scale that fits the width of the
+canvas, half of its size at least. The hits follow the smaller panel.
+For example the tag panel of toko.el, 1348 logical pixels wide, fits a
+window of 1024 pixels.
 
 A panel is never taller than the canvas: a centered panel keeps 24
 logical pixels free at the top and the bottom, an anchored panel 16
@@ -1232,6 +1258,21 @@ formats.
 - `rary-text-edit-entry` opens the same editor on any Org heading, from
   a marker, without an ID and without a node. Cancel keeps the changes
   in the Org buffer, unsaved.
+- A client adds to an editor with the hook `rary-text-edit-functions`.
+  Each function gets the editor buffer and the node ID (nil for an
+  editor of `rary-text-edit-entry` without a node), in the editor. It
+  runs when rary makes a new editor, and again after each major mode
+  change in it (for example `M-x org-mode`), because a major mode change
+  sets the header line of rary again. So a button that a function adds
+  to `header-line-format` stays:
+
+  ```elisp
+  (add-hook 'rary-text-edit-functions
+            (lambda (_editor id)
+              (setq header-line-format (list (format " %s " id) header-line-format))))
+  ```
+
+  `rary-text-edit-closed-functions` runs when an editor closes.
 - Links are clickable: web and mail links open in the browser, file
   links and paths open the file, Org `id:` links go to the heading,
   internal links search the source of the node. Other link types are
@@ -2065,7 +2106,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-text-face`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-functions`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
 | Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-set-status ID STATUS)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
 | Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
 

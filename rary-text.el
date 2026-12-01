@@ -1120,6 +1120,16 @@ node that owns its text.  The call is in the editor buffer, before it
 is killed.  All closes call it: save, cancel, a press outside the child
 frame, a kill of the buffer.")
 
+(defvar rary-text-edit-functions nil
+  "Functions to call when an editor turns on.
+Each function gets two arguments: the editor buffer and the ID of its
+node (nil for an editor of `rary-text-edit-entry' without a node).  The
+call is in the editor buffer, after rary sets its header line.  It
+runs when `rary-text-edit' or `rary-text-edit-entry' makes a new
+editor, and again after a major mode change in an editor (for example
+\[org-mode]), which sets the header line again.  A function can add to
+`header-line-format' here.")
+
 (defvar-keymap rary-text-edit-mode-map
   "C-c C-c" #'rary-text-edit-ctrl-c-ctrl-c
   "C-c C-k" #'rary-text-edit-abort
@@ -1260,7 +1270,14 @@ the permanent local variables of the editor tell what to set again."
     (rary-text-edit-mode 1)
     ;; Computed at each display: the Move button names its next place.
     (setq header-line-format '(:eval (rary-text--header rary-text--edit-title)))
-    (visual-line-mode (if rary-text--edit-wrap 1 -1))))
+    (visual-line-mode (if rary-text--edit-wrap 1 -1))
+    ;; A new editor gets its board later: `rary-text--edit-opened' runs the hook.
+    (when rary-text--edit-board
+      (rary-text--edit-opened))))
+
+(defun rary-text--edit-opened ()
+  "Run `rary-text-edit-functions' in the current editor."
+  (run-hook-with-args 'rary-text-edit-functions (current-buffer) rary-text--edit-id))
 
 (add-hook 'after-change-major-mode-hook #'rary-text--edit-restore)
 
@@ -1482,7 +1499,8 @@ is already open.  Do nothing for other formats.  Return the editor."
           (setq buf (rary-text--edit-buffer node))
           (with-current-buffer buf
             (setq rary-text--edit-board board
-                  rary-text--edit-id id)))
+                  rary-text--edit-id id)
+            (rary-text--edit-opened)))
         ;; The caller keeps its current buffer; the editor gets the focus.
         (save-current-buffer
           (rary-text--show buf node (or display rary-text--edit-place rary-text-edit-display)))
@@ -1526,7 +1544,8 @@ when it is already open on the heading for this board."
         (with-current-buffer buf
           (setq rary-text--edit-board board
                 rary-text--edit-id node-id
-                rary-text--edit-entry (set-marker (make-marker) start base))))
+                rary-text--edit-entry (set-marker (make-marker) start base))
+          (rary-text--edit-opened)))
       ;; The caller keeps its current buffer; the editor gets the focus.
       (save-current-buffer
         (rary-text--show buf (and node-id (rary-node node-id))

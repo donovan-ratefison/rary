@@ -168,8 +168,11 @@ WHAT names the plist in the message."
     (when (memq type '(choice chips toggle field))
       (rary-panel--need (and (plist-get item :key) (symbolp (plist-get item :key))) "item :key" item))))
 
-(defconst rary-panel--node-keys '(:title :text :format :color :style :w :h :footer :data)
-  "Keys of the node plist of a preview item or of a chip.")
+(defconst rary-panel--node-keys '(:title :text :format :color :style :w :h :footer :data
+                                  :theme :background :pattern)
+  "Keys of the node plist of a preview item or of a chip.
+:theme, :background and :pattern are the look of the sample, not keys
+of the node: see `rary-panel--sample-theme'.")
 
 (defun rary-panel--check-node (node what)
   "Signal an error about WHAT unless NODE is nil or a node plist of a sample card.
@@ -180,17 +183,50 @@ See `rary-panel--node-keys'."
              do (pcase k
                   ((or :w :h) (rary-panel--need (and (numberp v) (> v 0)) (format "%s %s" what k) node))
                   (:data (rary-panel--need (listp v) (format "%s :data" what) node))
+                  (:theme (rary-panel--need (or (memq v '(nil light dark)) (and (vectorp v) (= (length v) 8)))
+                                            (format "%s :theme" what) node))
+                  (:background (rary-panel--need (rary--color-p v) (format "%s :background" what) node))
+                  (:pattern (rary-panel--need (memq v (cons nil rary--patterns)) (format "%s :pattern" what) node))
                   (_ (rary-panel--need (funcall (alist-get k rary--node-keys) v)
                                        (format "%s %s" what k) node))))))
 
+(defun rary-panel--sample-theme (node)
+  "Return the theme vector of the sample NODE, a node plist, or nil.
+Nil means the theme of the board.  NODE has a look of its own when it
+has the key :theme or :background.  :theme is `light' or `dark' (the
+built-in palettes of `rary-set-appearance', with the font of the
+board), or a theme vector of `rary-theme'; nil is the palette of the
+board.  :background is a color #xRRGGBB, or nil for the background of
+that palette; without the key, the background color of the board.  A
+tint of `rary-background-colors' shows its color for that palette."
+  (when (or (plist-member node :theme) (plist-member node :background))
+    (let* ((theme (plist-get node :theme))
+           (v (if (vectorp theme)
+                  (copy-sequence theme)
+                (let ((rary--appearance (or theme rary--appearance)))
+                  (rary--look-palette))))
+           (color (if (plist-member node :background)
+                      (plist-get node :background)
+                    rary--background-color)))
+      (when color
+        (aset v 0 (rary--background-tone color (rary-dark-p v))))
+      v)))
+
 (defun rary-panel--sample (node)
-  "Return the module vector [NODE STYLE] of the node plist NODE of a panel, or nil.
-The node is a `card' of 200 x 120 world units by default; its text has
-the format functions of the board."
+  "Return the module vector [NODE STYLE THEME PATTERN] of the sample NODE, or nil.
+NODE is the node plist of a preview item or of a tile.  The node is a `card'
+of 200 x 120 world units by default; its text has the format functions
+of the board.  THEME is a theme vector or nil (see
+`rary-panel--sample-theme'), PATTERN the name of the pattern of :pattern
+or nil: nil is the theme or the pattern of the board."
   (and node
        ;; The first value of a key wins: the keys of NODE, then the defaults.
-       (let ((n (apply #'make-rary-node (append node '(:id "sample" :x 0 :y 0 :w 200 :h 120 :kind card)))))
-         (vector (rary--node-vector n) (rary--style-vector (rary-node-style n))))))
+       (let* ((keys (cl-loop for (k v) on node by #'cddr
+                             unless (memq k '(:theme :background :pattern)) nconc (list k v)))
+              (n (apply #'make-rary-node (append keys '(:id "sample" :x 0 :y 0 :w 200 :h 120 :kind card)))))
+         (vector (rary--node-vector n) (rary--style-vector (rary-node-style n))
+                 (rary-panel--sample-theme node)
+                 (and (plist-get node :pattern) (symbol-name (plist-get node :pattern)))))))
 
 (defun rary-panel--check (spec)
   "Signal an error unless SPEC is a good panel spec.  Return its items.

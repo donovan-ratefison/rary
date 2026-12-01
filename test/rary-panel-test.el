@@ -736,7 +736,9 @@ The keys of PLIST go in the name field."
                                 (:label "Outline" :column 2
                                  :items ((:type chips :key outline :value none
                                           :options ((:value none :label "None" :node (:w 120 :h 76))
-                                                    (:value rail :label "Rail" :node (:style (:outline rail)))))
+                                                    (:value rail :label "Rail" :node (:style (:outline rail)))
+                                                    (:value rose :label "Rose" :node (:theme dark :background #xf8f2f2 :pattern grid))
+                                                    (:value plain :label "Plain" :node (:background nil))))
                                          (:type chips :key icon :options ((:value check :label "" :icon ,icon))))))))
              (sent nil)
              (real (symbol-function 'rary-core-set-panel)))
@@ -753,9 +755,13 @@ The keys of PLIST go in the name field."
                                 (:type buttons :buttons nil)
                                 (:type buttons :buttons ((:key cancel :label "x")))
                                 (:type chips :key c :options ((:value a :label "A" :icon 3)))
-                                (:type chips :key c :options ((:value a :label "A" :node (:style (:outline bad)))))))))
+                                (:type chips :key c :options ((:value a :label "A" :node (:style (:outline bad)))))
+                                (:type preview :node (:theme blue))
+                                (:type preview :node (:theme [1 2]))
+                                (:type preview :node (:background "red"))
+                                (:type preview :node (:pattern stripes))))))
           (should-error (rary-show-panel bad #'cb)))
-        ;; The module vector: the sample is [NODE STYLE], the section has its
+        ;; The module vector: the sample is [NODE STYLE THEME PATTERN], the section has its
         ;; column, the panel its columns.
         (cl-letf (((symbol-function 'rary-core-set-panel)
                    (lambda (b v) (push v sent) (funcall real b v))))
@@ -777,6 +783,19 @@ The keys of PLIST go in the name field."
           ;; A tile node has the default size 200 x 120, or its own.
           (should (equal (aref (aref (aref (aref (aref tiles 1) 0) 4) 0) 3) 120))
           (should (equal (aref (aref (aref (aref (aref tiles 1) 1) 4) 0) 3) 200))
+          ;; A sample without a look of its own: nil theme and pattern (those of the board).
+          (should (equal (seq-subseq (aref preview 1) 2) [nil nil]))
+          ;; A tile with a look: the dark palette with the dark tone of the tint Rose.
+          (let ((rose (aref (aref (aref tiles 1) 2) 4))
+                (plain (aref (aref (aref tiles 1) 3) 4)))
+            (should (equal (aref rose 2) (let ((v (copy-sequence rary--dark-theme)))
+                                           (aset v 0 #x1f1a1b)
+                                           (aset v 7 (aref (rary--look-palette) 7))
+                                           v)))
+            (should (equal (aref rose 3) "grid"))
+            ;; :background nil is the background of the palette of the board.
+            (should (equal (aref plain 2) (rary--look-palette)))
+            (should-not (aref plain 3)))
           (should (equal (aref (aref (aref (aref sec2 1) 1) 1) 0) (vector "" nil nil icon nil))))
         ;; The key of a button of a buttons item: the panel stays.
         (rary-panel-test--key "u")

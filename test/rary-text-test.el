@@ -891,6 +891,32 @@ Other text.
         (should (= closed 1))
         (should (equal (rary-node-text (rary-node "a")) "one two"))))))
 
+;; A client adds to the header line of an editor, and keeps it after a mode change.
+(ert-deftest rary-text-test-edit-functions ()
+  (let* ((rary-text-edit-display 'window)
+         (calls nil)
+         (rary-text-edit-functions
+          (list (lambda (ed id)
+                  (push (list ed id (current-buffer)) calls)
+                  (setq header-line-format (list "Extra " header-line-format))))))
+    (rary-text-test--with-board
+      (rary-add-node :id "a" :format 'plain :title "Note" :text "one")
+      (let ((ed (rary-text-edit "a"))
+            (head '("Extra " (:eval (rary-text--header rary-text--edit-title)))))
+        ;; One call, in the editor, with the board and the ID already set.
+        (should (equal calls (list (list ed "a" ed))))
+        (with-current-buffer ed
+          (should (equal rary-text--edit-id "a"))
+          (should (equal header-line-format head))
+          ;; A major mode change sets the header line of rary again, then calls the hook.
+          (org-mode)
+          (should (= (length calls) 2))
+          (should (equal header-line-format head)))
+        ;; An open editor that is selected again is not new: no call.
+        (should (eq (rary-text-edit "a") ed))
+        (should (= (length calls) 2))
+        (with-current-buffer ed (rary-text-edit-abort))))))
+
 (ert-deftest rary-text-test-edit-wrap ()
   (let ((rary-text-edit-display 'side-window)
         (rary-text--edit-place nil))

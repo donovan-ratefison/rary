@@ -39,11 +39,14 @@ pub struct Chip {
 }
 
 /// A card that a panel draws with the code of the nodes: the node (its box gives the size
-/// in world units) and its style.
+/// in world units), its style, and the theme and the pattern of its background (None: those
+/// of the board).
 #[derive(Clone, PartialEq)]
 pub struct Sample {
     pub node: Node,
     pub style: Option<style::Style>,
+    pub theme: Option<Theme>,
+    pub pattern: Option<Pattern>,
 }
 
 /// A button in the body of a panel: a click calls the client and the panel stays.
@@ -111,6 +114,18 @@ pub struct Panel {
     pub footer: String,
     /// The index of the focused item, all sections in order.
     pub focus: Option<usize>,
+}
+
+impl Panel {
+    /// The width of the panel in logical pixels: WIDTH, or the columns with their gaps and
+    /// the padding.
+    fn logical_width(&self) -> f64 {
+        if self.columns.is_empty() {
+            self.width.round()
+        } else {
+            self.columns.iter().map(|c| c.round()).sum::<f64>() + COL_GAP * (self.columns.len() - 1) as f64 + 2.0 * PAD
+        }
+    }
 }
 
 /// The part of the panel under a point.
@@ -505,17 +520,19 @@ impl Scene {
         if size.0 <= 0 || size.1 <= 0 || nw <= 0.0 || nh <= 0.0 {
             return None;
         }
-        let key = SampleKey { sample: sample.clone(), size, margin, text, scale: s, theme: self.theme.clone(), pattern: self.pattern, exact: self.exact_colors };
+        let theme = sample.theme.clone().unwrap_or_else(|| self.theme.clone());
+        let pattern = sample.pattern.unwrap_or(self.pattern);
+        let key = SampleKey { sample: sample.clone(), size, margin, text, scale: s, theme: theme.clone(), pattern, exact: self.exact_colors };
         SAMPLES.with(|c| {
             let (scene, cache) = &mut *c.borrow_mut();
             if let Some((_, img)) = cache.iter().find(|(k, _)| *k == key) {
                 return Some(img.clone());
             }
             let m = scene.get_or_insert_with(Scene::default);
-            m.set_theme(self.theme.clone());
+            m.set_theme(theme);
             m.pixel_scale = s;
             m.exact_colors = self.exact_colors;
-            m.pattern = self.pattern;
+            m.pattern = pattern;
             m.text_min_px = if text { MIN_TEXT_PX } else { f64::INFINITY };
             let node = Node { id: "sample".into(), x: 0.0, y: 0.0, kind: NodeKind::Card, ..sample.node.clone() };
             m.set_nodes(vec![node]).ok()?;
@@ -558,11 +575,7 @@ impl Scene {
         let dark = tone::dark(t.background);
         let f = self.chrome_fonts();
         let hover = self.chrome.hover;
-        let w = if p.columns.is_empty() {
-            p.width.round()
-        } else {
-            p.columns.iter().map(|c| c.round()).sum::<f64>() + COL_GAP * (p.columns.len() - 1) as f64 + 2.0 * PAD
-        };
+        let w = p.logical_width();
         let cw = w - 2.0 * PAD;
         let mut ops = Vec::new();
         let mut hits = Vec::new();
@@ -1045,6 +1058,27 @@ impl Scene {
         body.min(room.round().max(body.min(MIN_BODY)))
     }
 
+    /// The pixels per logical pixel of the panel on a canvas WIDTH pixels wide: the pixel
+    /// scale of the board, or less when the panel and its margins are wider than the canvas
+    /// (half of it at least). A panel that is too wide shows smaller, not cut.
+    fn panel_scale(&self, width: f64) -> f64 {
+        let s = self.pixel_scale;
+        let Some(p) = self.chrome.panel.as_ref() else { return s };
+        let m = if p.anchor.is_some() { MARGIN } else { CENTER_MARGIN };
+        let fit = (width / s - 2.0 * m) / p.logical_width();
+        if fit >= 1.0 { s } else { s * fit.max(0.5) }
+    }
+
+    /// Calls F with the pixel scale of the panel on a canvas WIDTH pixels wide (see
+    /// `panel_scale`), then sets the pixel scale of the board back.
+    fn at_panel_scale<T>(&mut self, width: f64, f: impl FnOnce(&mut Self) -> T) -> T {
+        let s = self.pixel_scale;
+        self.pixel_scale = self.panel_scale(width);
+        let out = f(self);
+        self.pixel_scale = s;
+        out
+    }
+
     /// The panel on a canvas of WIDTH x HEIGHT pixels. None without a panel, at opacity 0,
     /// or with an anchor node that is unknown or out of view.
     fn panel_place(&mut self, width: f64, height: f64, view: View) -> Option<Placed> {
@@ -1097,15 +1131,22 @@ impl Scene {
         if height <= 0.0 {
             return None;
         }
-        let list = self.panel_list()?;
-        let anchored = self.chrome.panel.as_ref()?.anchor.is_some();
-        Some((self.body_view(&list, height, anchored), list.bottom - list.top, list.focus))
+        self.at_panel_scale(self.chrome.canvas.0, |me| {
+            let list = me.panel_list()?;
+            let anchored = me.chrome.panel.as_ref()?.anchor.is_some();
+            Some((me.body_view(&list, height, anchored), list.bottom - list.top, list.focus))
+        })
     }
 
     /// Draws the scrim and the panel in pixels, and keeps its map. CR has the identity matrix.
     pub(super) fn draw_panel(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         self.chrome.panel_map = None;
         self.chrome.canvas = (width, height);
+        self.at_panel_scale(width, |me| me.draw_panel_scaled(cr, width, height, view))
+    }
+
+    /// The part of `draw_panel` at the pixel scale of the panel.
+    fn draw_panel_scaled(&mut self, cr: &Context, width: f64, height: f64, view: View) -> Result<(), cairo::Error> {
         let scrim = self.scrim();
         if scrim > 0.0 {
             // A fill of whole pixels: the clip to the region of a partial frame keeps its pixels.
@@ -1411,8 +1452,7 @@ impl Scene {
     pub(super) fn chrome_boxes(&mut self, width: f64, height: f64, view: View) -> Vec<[f64; 4]> {
         let s = self.pixel_scale;
         let mut out = Vec::new();
-        if let Some(Placed { b: [x, y, w, h], .. }) = self.panel_place(width, height, view) {
-            let m = SHADOW_PX * s;
+        if let Some(([x, y, w, h], m)) = self.at_panel_scale(width, |me| me.panel_place(width, height, view).map(|p| (p.b, SHADOW_PX * me.pixel_scale))) {
             out.push([x - m, y - m, x + w + m, y + h + m]);
         }
         if let Some(([x, y, w, h], ..)) = self.title_place(width, height) {
@@ -2025,7 +2065,10 @@ mod tests {
         let t = Theme::default();
         let card = |color: Option<u32>| Node { id: "x".into(), x: 0.0, y: 0.0, w: 200.0, h: 120.0, title: "Title".into(), markup: "Text".into(), kind: NodeKind::Card, color, footer: String::new() };
         let rail = style::Style { outline: Some(style::Outline::Rail), color: Some(0xe11d48), ..Default::default() };
-        let tile = |label: &str, style: Option<style::Style>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: Some(Sample { node: card(None), style }) };
+        let tile = |label: &str, style: Option<style::Style>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: Some(Sample { node: card(None), style, theme: None, pattern: None }) };
+        // A tile with a look of its own: a dark theme with no pattern.
+        let night = 0x1b1c20;
+        let dark = Chip { node: Some(Sample { theme: Some(Theme { background: night, ..Theme::default() }), pattern: Some(Pattern::None), ..tile("Dark", None).node.unwrap() }), ..tile("Dark", None) };
         let check = image::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/marks/check.svg"));
         assert!(check.is_some());
         let mut p = send_panel(None);
@@ -2036,7 +2079,7 @@ mod tests {
                 column: 0,
                 label: "Preview".into(),
                 items: vec![
-                    Item::Preview { sample: Sample { node: card(Some(0xfde68a)), style: None }, height: 150.0 },
+                    Item::Preview { sample: Sample { node: card(Some(0xfde68a)), style: None, theme: None, pattern: None }, height: 150.0 },
                     Item::Buttons {
                         buttons: vec![
                             ItemButton { label: "Move up".into(), hint: "u".into(), icon: None, disabled: false },
@@ -2049,7 +2092,7 @@ mod tests {
                 column: 1,
                 label: "Outline".into(),
                 items: vec![
-                    Item::Chips { options: vec![tile("None", None), tile("Rail", Some(rail))], selected: Some(1) },
+                    Item::Chips { options: vec![tile("None", None), tile("Rail", Some(rail)), dark], selected: Some(1) },
                     Item::Chips { options: vec![Chip { label: String::new(), disabled: false, color: None, icon: check, node: None }], selected: None },
                 ],
             },
@@ -2076,6 +2119,10 @@ mod tests {
         let tile_box = |h: [f64; 4]| [h[0], h[1], h[2], h[1] + TILE_H];
         assert!(area(tile_box(railed)).iter().any(|&p| near(p, 0xe11d48, 40)));
         assert!(!area(tile_box(none)).iter().any(|&p| near(p, 0xe11d48, 40)));
+        // The tile with its own theme has its background, the others the board background.
+        let night_tile = hit((Part::Chip, 2, 2)).unwrap();
+        assert!(area(tile_box(night_tile)).iter().any(|&p| near(p, night, 2)));
+        assert!(!area(tile_box(none)).iter().any(|&p| near(p, night, 2)));
         let x = ((railed[0] + railed[2]) / 2.0) as usize;
         assert!(near(px[(railed[1] + 1.0) as usize * 900 + x], t.selection, 8));
         // The icon segment draws the icon in the ink of a label.
@@ -2087,6 +2134,30 @@ mod tests {
         s.chrome.set_panel(p2);
         assert_eq!(render(&mut s, 900, 700), px);
         assert_eq!(SAMPLES.with(|c| c.borrow().1.len()), n);
+    }
+
+    #[test]
+    fn a_panel_wider_than_the_canvas_shows_smaller() {
+        let mut s = Scene::default();
+        let mut p = send_panel(None);
+        p.width = 1200.0;
+        s.chrome.set_panel(Some(p));
+        // A wide canvas: the panel has its width.
+        render(&mut s, 1400, 900);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        assert_eq!((b[2] - b[0]).round(), 1200.0);
+        let tall = b[3] - b[1];
+        // A narrow canvas: the panel and its margins fit its width, and the hits scale with it.
+        render(&mut s, 900, 900);
+        let (b, hits) = s.chrome.panel_map.clone().unwrap();
+        assert!(((b[2] - b[0]) - (900.0 - 2.0 * CENTER_MARGIN)).abs() <= 1.0, "{b:?}");
+        assert!(b[0] >= CENTER_MARGIN - 1.0 && b[2] <= 900.0 - CENTER_MARGIN + 1.0);
+        assert!(((b[3] - b[1]) - tall * 852.0 / 1200.0).abs() <= 2.0);
+        assert!(hits.iter().all(|h| h.1[0] >= b[0] && h.1[2] <= b[2]));
+        // Half of its size at least.
+        render(&mut s, 400, 900);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        assert_eq!((b[2] - b[0]).round(), 600.0);
     }
 
     #[test]

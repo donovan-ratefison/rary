@@ -503,16 +503,26 @@ fn node_style(style: Option<Vector<'_>>) -> Result<(Option<render::style::Style>
     Ok((Some(st), read))
 }
 
-/// A card sample of a panel, [NODE STYLE] (see `node` and `node_style`), and false when an
+/// A card sample of a panel, [NODE STYLE] or [NODE STYLE THEME PATTERN] (see `node`,
+/// `node_style` and `theme`; nil THEME or PATTERN is the one of the board), and false when an
 /// icon file cannot be read.
 fn sample(v: Vector<'_>) -> Result<(panel::Sample, bool)> {
-    let v = sized(v, 2, "Sample")?;
+    let v = if v.len() == 4 { v } else { sized(v, 2, "Sample")? };
     let node = node(v.get(0)?)?;
     if !(node.w > 0.0 && node.h > 0.0) {
         return Err(Error::msg(format!("Bad sample size {} {}", node.w, node.h)));
     }
     let (style, read) = node_style(v.get(1)?)?;
-    Ok((panel::Sample { node, style }, read))
+    let (theme, pattern) = if v.len() == 4 {
+        let pattern = v
+            .get::<Option<String>>(3)?
+            .map(|p| render::Pattern::parse(&p).ok_or_else(|| Error::msg(format!("Bad pattern {p}"))))
+            .transpose()?;
+        (v.get::<Option<Vector>>(2)?.map(theme).transpose()?, pattern)
+    } else {
+        (None, None)
+    };
+    Ok((panel::Sample { node, style, theme, pattern }, read))
 }
 
 /// Return a new board handle.
@@ -642,11 +652,10 @@ fn set_overlay(board: i64, rect: Option<Vector<'_>>, line: Option<Vector<'_>>) -
     })
 }
 
-/// Set THEME [BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT].
-#[defun]
-fn set_theme(board: i64, theme: Vector<'_>) -> Result<()> {
-    let v = sized(theme, 8, "Theme")?;
-    let t = Theme {
+/// A theme [BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT].
+fn theme(v: Vector<'_>) -> Result<Theme> {
+    let v = sized(v, 8, "Theme")?;
+    Ok(Theme {
         background: color(v.get(0)?)?,
         fill: color(v.get(1)?)?,
         border: color(v.get(2)?)?,
@@ -655,7 +664,13 @@ fn set_theme(board: i64, theme: Vector<'_>) -> Result<()> {
         edge: color(v.get(5)?)?,
         selection: color(v.get(6)?)?,
         font: v.get(7)?,
-    };
+    })
+}
+
+/// Set THEME [BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT].
+#[defun]
+fn set_theme(board: i64, theme: Vector<'_>) -> Result<()> {
+    let t = self::theme(theme)?;
     with_board(board, |s| Ok(s.set_theme(t)))
 }
 

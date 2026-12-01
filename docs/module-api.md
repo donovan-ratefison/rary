@@ -640,18 +640,24 @@ Rules:
   | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |
   | `["keys" ROWS]` | ROWS: a vector of `[KEY DESCRIPTION]`. |
 
-- SAMPLE: `[NODE STYLE]`, a node vector as in `rary-core-put-node` (its W
-  and H give the size of the card, more than 0) and a style vector as in
-  `rary-core-set-node-style` or nil. A scene of one node draws it, with
-  the theme, the pattern and the pixel scale of the board: the same code
-  as the nodes. The images stay in a cache of 256 images at most, keyed
-  by the sample, the size, the theme and the scale.
+- SAMPLE: `[NODE STYLE]` or `[NODE STYLE THEME PATTERN]`, a node vector
+  as in `rary-core-put-node` (its W and H give the size of the card, more
+  than 0) and a style vector as in `rary-core-set-node-style` or nil.
+  THEME, a theme vector as in `rary-core-set-theme`, and PATTERN, a
+  pattern name as in `rary-core-set-pattern`, give the sample a look of
+  its own; nil is the theme or the pattern of the board. A scene of one
+  node draws it, with that theme and pattern and the pixel scale of the
+  board: the same code as the nodes. The images stay in a cache of 256
+  images at most, keyed by the sample, the size, the theme, the pattern
+  and the scale.
 - `rary-core-hit` gives `["panel" "action" N I]` on the button I of the
   buttons item N, and `["panel" "chip" N I]` on a tile.
 - An error (a bad length, kind, face, index or width) does not change the
   panel.
 - The panel has a constant size on the canvas (logical pixels times the pixel
-  scale). The text uses the font family "Sans" at the size of the theme font,
+  scale), except a panel that is wider than the canvas with its margins (24
+  logical pixels, 16 when anchored): it draws at the scale that fits the
+  canvas width, half of the pixel scale at least, and its hits follow. The text uses the font family "Sans" at the size of the theme font,
   and "Monospace" for the code and the key caps. It draws above all, the
   toolbar included. While a panel shows, the client does not send a toolbar
   hover, so no toolbar tip shows over it.
