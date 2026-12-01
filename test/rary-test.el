@@ -933,6 +933,9 @@ In batch, the selected window is on a visible frame, so the clock can run."
       (should-not (rary--minimap-map 150 150))
       (rary-toggle-minimap)
       (should-not (rary--minimap-map 50 150))
+      ;; The pointer off the canvas: no call of the module with nil.
+      (should-not (rary--minimap-map nil nil))
+      (rary--hover-update nil nil)
       (should (equal (rary--minimap-map 150 160) '(1500.0 1600.0 10.0)))
       ;; The right edge of the panel uses the pixel on the left.
       (should (equal (rary--minimap-map 300 160) '(3000.0 1600.0 10.0)))

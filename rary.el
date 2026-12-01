@@ -2937,8 +2937,10 @@ The option `rary-minimap' sets it for new boards."
 (defun rary--minimap-map (px py)
   "Return the minimap map at canvas pixel PX, PY, or nil outside the minimap.
 The value is (X Y K): the world point X, Y that the minimap shows at
-the pixel, and K, the world units of one minimap pixel."
+the pixel, and K, the world units of one minimap pixel.  PX nil (the
+pointer is not on the canvas) gives nil."
   (when-let* ((rary--minimap)
+              (px)
               (p (rary-core-minimap-hit rary--board px py)))
     ;; The map is linear with the same scale on the two axes.
     (let ((q (rary-core-minimap-hit rary--board (1+ px) py)))
