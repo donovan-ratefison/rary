@@ -1857,5 +1857,47 @@ In BODY, `calls' is the list of the module calls, the last one first."
       (switch-to-buffer old)
       (kill-buffer buf))))
 
+;;; Callbacks that change the buffer
+
+(ert-deftest rary-test-callback-selects-other-window ()
+  ;; A button callback that selects a window of another buffer: the rest
+  ;; of the mouse handler runs in the board (toko.el issue 1).
+  (rary-test--with-shown-board
+    (rary-add-node :id "a" :x 0 :y 0 :title "A")
+    (rary-select '("a"))
+    (let* ((board (current-buffer))
+           (other (get-buffer-create "*rary-test-other*"))
+           (open (lambda (&rest _) (select-window (split-window)) (switch-to-buffer other)))
+           (rary-action-bar-functions (list open))
+           (rary-toolbar-functions (list open))
+           (rary-popover-functions (list open))
+           (rary-board-title-functions (list open))
+           (posn (rary-test--posn 5 5))
+           hit)
+      (unwind-protect
+          (dolist (h '((actions "a" view) (toolbar mail) (popover "a" open) (title)))
+            (setq hit h)
+            (cl-letf (((symbol-function 'rary-hit) (lambda (&rest _) hit))
+                      ((symbol-function 'read-event) (lambda (&rest _) (list 'mouse-1 posn posn))))
+              (rary-mouse-down (list 'down-mouse-1 posn)))
+            (should (eq (window-buffer (selected-window)) other))
+            (delete-window)
+            (set-buffer board)
+            (should (eq (window-buffer (selected-window)) board))
+            (should (equal (rary-selected-nodes) '("a")))
+            (should (zerop rary--depth)))
+        (delete-other-windows))
+      ;; The context menu: an item that selects another window.  The
+      ;; menu is the last form of the command.
+      (unwind-protect
+          (cl-letf (((symbol-function 'rary-hit) (lambda (&rest _) '(node "a" body)))
+                    ((symbol-function 'popup-menu) open))
+            (rary-context-menu-open (list 'down-mouse-3 posn))
+            (should (eq (window-buffer (selected-window)) other)))
+        (delete-other-windows)
+        (switch-to-buffer board)
+        (kill-buffer other))
+      (should (equal (rary-selected-nodes) '("a"))))))
+
 (provide 'rary-test)
 ;;; rary-test.el ends here

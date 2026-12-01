@@ -3626,41 +3626,45 @@ except with Alt (Meta) at the press."
                      (rary-move-node (car st) (+ (cadr st) dx tx) (+ (cddr st) dy ty))))
             ('resize (rary-update-node id :w (max 40 (+ (max 40 (+ (car starts) dx)) tx))
                                        :h (max 30 (+ (max 30 (+ (cdr starts) dy)) ty))))))
-        (pcase mode
-          ('frame (when moved
-                    (rary-select (delete-dups
-                                  (append rary--selected-nodes
-                                          (rary--nodes-in-rect (rary--selectable-nodes) (car w0) (cdr w0)
-                                                               (car w) (cdr w))))
-                                 rary--selected-edges)))
-          ('link (when moved
-                   (rary--link-release link (car xy) (cdr xy)
-                                       (memq 'control (event-modifiers ev)))))
-          ('popover (when (and (nth 2 hit) (not (or moved double)))
-                      (run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
-          ('toolbar (when (and (cadr hit) (not (or moved double)))
-                      (if (eq (cadr hit) rary--appearance-key)
-                          (rary-toggle-appearance)
-                        (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
-          ('title (unless (or moved double)
-                    (run-hook-with-args 'rary-board-title-functions event)))
-          ('toast (when (and (cadr hit) (not (or moved double)))
-                    (rary-toast--press)))
-          ('actions (when (and (nth 2 hit) (not (or moved double)))
-                      (run-hook-with-args 'rary-action-bar-functions (cadr hit) (nth 2 hit))))
-          ('pan (cond ((and moved rary-animate (mouse-event-p ev))
-                       (when-let* ((v (rary-motion-velocity
-                                       (cons (list (/ (or (posn-timestamp (event-end ev)) 0) 1000.0)
-                                                   (car xy) (cdr xy))
-                                             samples))))
-                         (rary--glide v)))
-                      ((not (or moved (eq (event-basic-type event) 'mouse-2)))
-                       (rary-select nil))))
-          ('move (if moved
-                     (run-hook-with-args 'rary-drop-functions (mapcar #'car starts))
-                   (rary-select (list id))
-                   (when (and single (not double))
-                     (run-hook-with-args-until-success 'rary-node-click-functions id (car w0) (cdr w0))))))
+        ;; A callback can select a window of another buffer (for example
+        ;; a button that opens a buffer in another window): the rest of
+        ;; the handler runs in the board buffer.
+        (save-current-buffer
+          (pcase mode
+            ('frame (when moved
+                      (rary-select (delete-dups
+                                    (append rary--selected-nodes
+                                            (rary--nodes-in-rect (rary--selectable-nodes) (car w0) (cdr w0)
+								 (car w) (cdr w))))
+                                   rary--selected-edges)))
+            ('link (when moved
+                     (rary--link-release link (car xy) (cdr xy)
+					 (memq 'control (event-modifiers ev)))))
+            ('popover (when (and (nth 2 hit) (not (or moved double)))
+			(run-hook-with-args 'rary-popover-functions (cadr hit) (nth 2 hit))))
+            ('toolbar (when (and (cadr hit) (not (or moved double)))
+			(if (eq (cadr hit) rary--appearance-key)
+                            (rary-toggle-appearance)
+                          (run-hook-with-args 'rary-toolbar-functions (cadr hit)))))
+            ('title (unless (or moved double)
+                      (run-hook-with-args 'rary-board-title-functions event)))
+            ('toast (when (and (cadr hit) (not (or moved double)))
+                      (rary-toast--press)))
+            ('actions (when (and (nth 2 hit) (not (or moved double)))
+			(run-hook-with-args 'rary-action-bar-functions (cadr hit) (nth 2 hit))))
+            ('pan (cond ((and moved rary-animate (mouse-event-p ev))
+			 (when-let* ((v (rary-motion-velocity
+					 (cons (list (/ (or (posn-timestamp (event-end ev)) 0) 1000.0)
+                                                     (car xy) (cdr xy))
+                                               samples))))
+                           (rary--glide v)))
+			((not (or moved (eq (event-basic-type event) 'mouse-2)))
+			 (rary-select nil))))
+            ('move (if moved
+                       (run-hook-with-args 'rary-drop-functions (mapcar #'car starts))
+                     (rary-select (list id))
+                     (when (and single (not double))
+                       (run-hook-with-args-until-success 'rary-node-click-functions id (car w0) (cdr w0)))))))
         (when (and snap moved)
           (when (and (eq mode 'move) (or (> (abs (- (+ ldx cx) dx tx)) 0.05)
                                          (> (abs (- (+ ldy cy) dy ty)) 0.05)))

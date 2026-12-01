@@ -68,6 +68,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A click on a button of the action bar, the toolbar or a popover, or on the board title, whose callback selects a window of another buffer (for example a button that opens a buffer in another window) no longer signals "Not a rary board": the rest of the mouse handler runs in the board buffer.
 - The title and the body of a card move together when the view moves by a part of a pixel: the body origin is a whole number of pixels below the title origin. Before, with some fonts (DejaVu Sans), the body jumped one pixel apart from the title.
 - A press on the label of an image node takes the node: the label below the node is part of its hit area.
 
