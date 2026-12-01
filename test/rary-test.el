@@ -60,6 +60,11 @@
     (should (null (rary-node-title (rary-node "b"))))
     (should-error (rary-update-node "b" :nope 1))))
 
+;; A late release on a board runs no global region command.
+(ert-deftest rary-test-late-release-keys ()
+  (dolist (key '([drag-mouse-1] [drag-mouse-2] [mouse-2] [mouse-3]))
+    (should (eq (lookup-key rary-mode-map key) #'ignore))))
+
 ;; A reserved number is never in a generated ID; a lower one changes nothing.
 (ert-deftest rary-test-reserve-ids ()
   (rary-test--with-board

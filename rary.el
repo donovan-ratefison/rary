@@ -4319,6 +4319,12 @@ motion and no angle: its scale is the start scale."
   "<down-mouse-3>" #'rary-context-menu-open
   ;; The menu reads the release.  A late release must not run the global command.
   "<mouse-3>" #'ignore
+  ;; `rary-mouse-down' reads the release of its press.  When another
+  ;; event ends its loop first, the release comes later: it must not
+  ;; run the global region commands, which say "Mark set" or yank.
+  "<drag-mouse-1>" #'ignore
+  "<drag-mouse-2>" #'ignore
+  "<mouse-2>" #'ignore
   "<menu>" #'rary-context-menu-open
   "S-<f10>" #'rary-context-menu-open
   "RET" #'rary-activate
