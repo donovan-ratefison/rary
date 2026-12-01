@@ -78,6 +78,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `rary-layout` moves a group and its members as one block; the members keep their places in the group.
 - Org image links with `[` or `]` in the file name show, with the escapes of Org; the links that rary writes have these escapes.
 - The film benchmark counts the partial draws too.
+- The toast goes up above the minimap when they would meet on a narrow canvas (before: the toast covered the minimap). On a wide canvas it stays 24 pixels above the bottom.
 
 ### Fixed
 

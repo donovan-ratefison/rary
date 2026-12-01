@@ -714,7 +714,8 @@ Rules:
   or nil (`""` is none): the label of a text button at the right and a dim
   text after it.
 - A one-line box of 40 logical pixels, 480 wide at most (the text gets an
-  ellipsis), centered in x, 24 logical pixels above the bottom of the canvas.
+  ellipsis), centered in x, 24 logical pixels above the bottom of the canvas,
+  or 12 above the minimap when the minimap shows and the toast would meet it.
   It draws above all, the panel included. The surface is the title color of
   the theme and the ink the fill color (an inverse surface), with the panel
   shadow and a radius of 10. The action is semibold in the selection color,

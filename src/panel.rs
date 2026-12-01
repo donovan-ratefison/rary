@@ -364,6 +364,8 @@ const TOAST_PAD: f64 = 16.0;
 const TOAST_ICON: f64 = 16.0;
 const TOAST_BOTTOM: f64 = 24.0;
 const TOAST_RADIUS: f64 = 10.0;
+/// The space between the toast and the minimap on a narrow canvas.
+const TOAST_GAP: f64 = 12.0;
 const ACTION_PAD: f64 = 8.0;
 const ACTION_H: f64 = 28.0;
 /// The red of a refused field value, before the contrast fix of `danger`.
@@ -1520,7 +1522,11 @@ impl Scene {
         }
         let (pw, ph) = ((w * s).round(), (TOAST_H * s).round());
         let x = ((width - pw) / 2.0).round();
-        let y = (height - (TOAST_BOTTOM + TOAST_H - self.chrome.toast_rise) * s).round();
+        let mut y = (height - (TOAST_BOTTOM + TOAST_H - self.chrome.toast_rise) * s).round();
+        // A narrow canvas: the toast goes up above the minimap, so that they do not meet.
+        if self.minimap && x + pw + TOAST_GAP * s > width - (MINIMAP_MARGIN + MINIMAP_W) * s {
+            y = y.min((height - (MINIMAP_MARGIN + MINIMAP_H + TOAST_GAP + TOAST_H - self.chrome.toast_rise) * s).round());
+        }
         Some(([x, y, pw, ph], ops, action_box))
     }
 
@@ -2454,6 +2460,26 @@ mod tests {
         assert!(area(&dark, inside).iter().any(|&p| contrast(p & 0xffffff, surface) >= 10.0), "no light text");
         let a = a.unwrap();
         assert!(area(&dark, a).iter().any(|&p| contrast(p & 0xffffff, surface) >= 4.5), "accent too dark");
+    }
+
+    #[test]
+    fn toast_goes_above_the_minimap_on_a_narrow_canvas() {
+        let mut s = Scene::default();
+        s.set_minimap(true);
+        s.chrome.toast = Some(toast("Undo"));
+        // A wide canvas: the toast stays at the bottom.
+        render(&mut s, 1200, 600);
+        assert_eq!(s.chrome.toast_map.unwrap().0[3], 600.0 - TOAST_BOTTOM);
+        // A narrow canvas: the toast is above the top of the minimap, and takes its hits there.
+        render(&mut s, 560, 600);
+        let (b, _) = s.chrome.toast_map.unwrap();
+        assert!(b[2] > 560.0 - MINIMAP_MARGIN - MINIMAP_W, "{b:?}");
+        assert_eq!(b[3], 600.0 - MINIMAP_MARGIN - MINIMAP_H - TOAST_GAP);
+        assert_eq!(s.toast_hit(b[0] + 6.0, b[1] + 6.0), Some(false));
+        // Without the minimap, the toast is at the bottom again.
+        s.set_minimap(false);
+        render(&mut s, 560, 600);
+        assert_eq!(s.chrome.toast_map.unwrap().0[3], 600.0 - TOAST_BOTTOM);
     }
 
     #[test]
