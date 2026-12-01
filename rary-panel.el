@@ -1258,7 +1258,8 @@ the toast stays `rary-toast--linger' seconds more at least.  This is in
 (defun rary-show-toast (text &rest props)
   "Show a toast with TEXT at the bottom center of the current board.
 A toast is a one-line message, 480 logical pixels wide at most, with
-an ellipsis, on an inverse surface above the board and the panels.
+an ellipsis, above the board and the panels: an inverse dark surface
+in a light theme, a raised dark surface with light text in a dark one.
 PROPS is a plist:
 
 - :action, the label of a text button at the right, or nil.  A click

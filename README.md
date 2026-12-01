@@ -842,8 +842,9 @@ one optional text button, for example to undo an action:
 
 The toast is one line, 480 logical pixels wide at most (the text ends
 with an ellipsis), 24 pixels above the bottom of the canvas, on top of
-the board and of the panels. It has an inverse surface (dark in a light
-appearance, light in a dark one), a soft shadow and rounded corners. It
+the board and of the panels. In a light appearance it has an inverse
+dark surface; in a dark appearance it has a raised dark surface with a
+thin border and light text. It has a soft shadow and rounded corners. It
 fades in and rises 8 pixels in 0.18 s, and fades out in 0.15 s. A new
 toast replaces the toast that shows, with no call of its callback. A
 toast belongs to its board: a board that is killed stops its timer.

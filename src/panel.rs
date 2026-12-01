@@ -1216,8 +1216,10 @@ impl Scene {
         let toast = self.chrome.toast.as_ref().filter(|_| self.chrome.toast_alpha > 0.0)?;
         let (s, t) = (self.pixel_scale, &self.theme);
         let f = self.chrome_fonts();
-        // An inverse surface: the title color, with the panel fill as ink.
-        let (bg, ink) = (t.title, t.fill);
+        // A light theme: an inverse surface, the title color with the panel fill as ink.
+        // A dark theme: a raised dark surface with a thin border, the title color as ink.
+        let dark = tone::dark(t.background);
+        let (bg, ink) = if dark { (mix(t.fill, t.title, 0.06), t.title) } else { (t.title, t.fill) };
         let mut accent = t.selection;
         let mut k = 0.0;
         while contrast(accent, bg) < 4.5 && k < 1.0 {
@@ -1236,6 +1238,10 @@ impl Scene {
         let tail = action.as_ref().map_or(TOAST_PAD, |a| 16.0 + a.4 + ACTION_PAD);
         let (tl, tw, th) = self.line(&f.normal, &toast.text, (TOAST_W - lead - tail).max(1.0), false);
         let w = (lead + tw + tail).round();
+        ops.push(Op::Fill([0.0, 0.0, w, TOAST_H], TOAST_RADIUS, bg, 1.0));
+        if dark {
+            ops.push(Op::Stroke([0.0, 0.0, w, TOAST_H], TOAST_RADIUS, t.border, 1.0));
+        }
         if let Some(icon) = &toast.icon {
             ops.push(Op::Icon([TOAST_PAD, ((TOAST_H - TOAST_ICON) / 2.0).round(), TOAST_ICON, TOAST_ICON], icon.clone(), ink));
         }
@@ -1276,9 +1282,6 @@ impl Scene {
         let r = (TOAST_RADIUS * s).round();
         let frame = self.frame;
         self.halo(r, 3)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
-        rounded(cr, x, y, w, h, r);
-        rgb(cr, self.theme.title);
-        cr.fill()?;
         draw_ops(cr, &ops, x, y, s, 1.0)?;
         if alpha < 1.0 {
             cr.pop_group_to_source()?;
@@ -2065,7 +2068,7 @@ mod tests {
         s.chrome.toast_alpha = 0.0;
         assert_eq!(render(&mut s, 900, 700), plain);
         assert_eq!(s.toast_hit(450.0, 660.0), None);
-        // A dark theme: a light surface, the accent still readable on it.
+        // A dark theme: a dark surface above the panel fill, light text, a readable accent.
         s.set_theme(Theme { background: 0x1b1c20, fill: 0x25272c, border: 0x3b3e46, title: 0xececef, text: 0xa6abb5, edge: 0x6f7584, selection: 0x6d9bff, font: "Sans 10".into() });
         s.chrome.toast_alpha = 1.0;
         s.chrome.toast_rise = 0.0;
@@ -2073,9 +2076,13 @@ mod tests {
         s.chrome.toast = Some(toast("Undo"));
         let dark = render(&mut s, 900, 700);
         let (b, a) = s.chrome.toast_map.unwrap();
-        assert!(near(dark[(b[1] + 4.0) as usize * 900 + b[0] as usize + 12], 0xececef, 1));
+        let surface = dark[(b[1] + 4.0) as usize * 900 + b[0] as usize + 12] & 0xffffff;
+        assert!(near(surface, mix(0x25272c, 0xececef, 0.06), 2), "{surface:x}");
+        assert!(luminance(surface) < 0.05);
+        let inside = [b[0] + 8.0, b[1] + 6.0, b[2] - 8.0, b[3] - 6.0];
+        assert!(area(&dark, inside).iter().any(|&p| contrast(p & 0xffffff, surface) >= 10.0), "no light text");
         let a = a.unwrap();
-        assert!(area(&dark, a).iter().any(|&p| contrast(p & 0xffffff, 0xececef) >= 2.5), "accent too light");
+        assert!(area(&dark, a).iter().any(|&p| contrast(p & 0xffffff, surface) >= 4.5), "accent too dark");
     }
 
     #[test]
