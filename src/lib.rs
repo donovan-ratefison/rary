@@ -70,9 +70,9 @@ fn color(v: Value<'_>) -> Result<u32> {
     Ok(v.into_rust::<i64>()? as u32 & 0xffffff)
 }
 
-/// [ID X Y W H TITLE MARKUP KIND COLOR]
+/// [ID X Y W H TITLE MARKUP KIND COLOR] or [ID X Y W H TITLE MARKUP KIND COLOR FOOTER]
 fn node(v: Vector<'_>) -> Result<Node> {
-    let v = sized(v, 9, "Node")?;
+    let v = if v.len() == 10 { v } else { sized(v, 9, "Node")? };
     Ok(Node {
         id: id(v.get(0)?)?,
         x: num(v.get(1)?)?,
@@ -83,6 +83,7 @@ fn node(v: Vector<'_>) -> Result<Node> {
         markup: v.get(6)?,
         kind: NodeKind::parse(&v.get::<String>(7)?),
         color: v.get::<Option<Value>>(8)?.map(color).transpose()?,
+        footer: if v.len() == 10 { v.get(9)? } else { String::new() },
     })
 }
 

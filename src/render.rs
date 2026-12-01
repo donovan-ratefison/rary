@@ -120,13 +120,15 @@ pub struct Node {
     pub kind: NodeKind,
     /// Fill color as 0xRRGGBB. None uses the theme.
     pub color: Option<u32>,
+    /// Plain text of one line at the bottom of a card or a text node. Empty means no footer.
+    pub footer: String,
 }
 
 impl Node {
     /// True when a change from `self` to `other` needs new layouts.
     fn same_text(&self, other: &Node) -> bool {
         self.title == other.title && self.markup == other.markup && self.kind == other.kind
-            && self.w == other.w && self.h == other.h
+            && self.w == other.w && self.h == other.h && self.footer == other.footer
     }
 }
 
@@ -366,6 +368,9 @@ struct Text {
     bars: Vec<[f64; 4]>,
     /// The images of the body (see `inline`).
     images: Vec<inline::Inline>,
+    /// The footer line, and its height with the gap above it (0 without a footer).
+    footer: Option<pango::Layout>,
+    footer_h: f64,
 }
 
 struct Slot {
@@ -569,6 +574,10 @@ const GRID: f64 = 24.0;
 const TITLE_GAP: f64 = 4.0;
 /// Space between a frame and its title, in world units.
 const GAP: f64 = 4.0;
+/// Space above the footer of a node, in world units. The separator line is in its middle.
+const FOOTER_GAP: f64 = 9.0;
+/// Size of the footer text, a part of the theme font size.
+const FOOTER_SIZE: f64 = 0.85;
 /// Fill opacity of a frame.
 const FRAME_ALPHA: f64 = 0.07;
 /// Maximum width of an edge label, in world units.
@@ -1872,7 +1881,7 @@ impl Scene {
             let mut bars = line_bars(&body, 0.0, top);
             inline::bars(&body, &images, 0.0, top, &mut bars);
             let title = new_layout(&self.pango, &self.bold, 1.0);
-            self.slots[i].text = Some(Text { title, body, title_h: 0.0, body_top: top, fits: true, bars, images });
+            self.slots[i].text = Some(Text { title, body, title_h: 0.0, body_top: top, fits: true, bars, images, footer: None, footer_h: 0.0 });
         }
         if self.slots[i].text.is_none() && self.slots[i].node.kind == NodeKind::Image {
             // The title is a one line label below the node. No body.
@@ -1892,7 +1901,7 @@ impl Scene {
             title.set_text(&n.title);
             let title_h = if n.title.is_empty() { 0.0 } else { units(title.size().1) };
             let body = new_layout(&self.pango, &self.font, 1.0);
-            self.slots[i].text = Some(Text { title, body, title_h, body_top: 0.0, fits: true, bars: Vec::new(), images: Vec::new() });
+            self.slots[i].text = Some(Text { title, body, title_h, body_top: 0.0, fits: true, bars: Vec::new(), images: Vec::new(), footer: None, footer_h: 0.0 });
         }
         if self.slots[i].text.is_none() {
             let n = &self.slots[i].node;
@@ -1902,13 +1911,14 @@ impl Scene {
             title.set_text(&n.title);
             let title_h = if n.title.is_empty() { 0.0 } else { units(title.size().1) };
             let body_top = PAD + title_h + if title_h > 0.0 && !n.markup.is_empty() { TITLE_GAP } else { 0.0 };
+            let (footer, footer_h) = self.footer_layout(n);
             // The same layout as `text_height`. A height limit only when the body does not
             // fit: Pango can drop the last line at a limit equal to the height of the text.
             let (body, images) = body_layout(&self.pango, &self.font, n);
             if let Some((a, b)) = self.slots[i].highlight {
                 highlight(&body, a, b, self.theme.selection);
             }
-            let room = n.h - PAD - body_top;
+            let room = n.h - PAD - body_top - footer_h;
             // A body with images that does not fit is cut by the clip of the node: the
             // ellipsis drops whole lines, and an image line is tall.
             if units(body.size().1) > room + 0.01 && images.is_empty() {
@@ -1923,7 +1933,8 @@ impl Scene {
                 true => (0, PAD + title_h),
                 false => (body.size().0, body_top + units(body.size().1)),
             };
-            let fits = PAD + units(title.size().0).max(units(bw)) <= n.w + 0.01 && bottom <= n.h + 0.01;
+            let fw = footer.as_ref().map_or(0, |f| f.size().0);
+            let fits = PAD + units(title.size().0).max(units(bw)).max(units(fw)) <= n.w + 0.01 && bottom + footer_h <= n.h + 0.01;
             let mut bars = Vec::new();
             if title_h > 0.0 {
                 let (x, y) = if n.kind == NodeKind::Frame { (0.0, -title_h - GAP) } else { (PAD, PAD) };
@@ -1933,7 +1944,10 @@ impl Scene {
                 bars.extend(line_bars(&body, PAD, body_top));
                 inline::bars(&body, &images, PAD, body_top, &mut bars);
             }
-            self.slots[i].text = Some(Text { title, body, title_h, body_top, fits, bars, images });
+            if let Some(f) = &footer {
+                bars.extend(line_bars(f, PAD, n.h - PAD - units(f.size().1)));
+            }
+            self.slots[i].text = Some(Text { title, body, title_h, body_top, fits, bars, images, footer, footer_h });
         }
         self.slots[i].text.as_ref().unwrap()
     }
@@ -1946,10 +1960,25 @@ impl Scene {
             NodeKind::Caption => return Some(units(self.text(i).body.size().1)),
             _ => {}
         }
-        let body_top = self.text(i).body_top;
+        let (body_top, footer_h) = (self.text(i).body_top, self.text(i).footer_h);
         let n = &self.slots[i].node;
         let body_h = if n.markup.is_empty() { 0.0 } else { units(body_layout(&self.pango, &self.font, n).0.size().1) };
-        Some(body_top + body_h + PAD)
+        Some(body_top + body_h + footer_h + PAD)
+    }
+
+    /// The footer layout of node N (one line, the theme font at `FOOTER_SIZE` of its size,
+    /// an ellipsis at the end) and its height with `FOOTER_GAP`, or (None, 0) without a footer.
+    /// A frame has no footer.
+    fn footer_layout(&self, n: &Node) -> (Option<pango::Layout>, f64) {
+        if n.footer.is_empty() || n.kind == NodeKind::Frame {
+            return (None, 0.0);
+        }
+        let l = new_layout(&self.pango, &panel::scaled(&self.font, FOOTER_SIZE), inner_width(n));
+        l.set_text(&n.footer);
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        l.set_single_paragraph_mode(true);
+        let h = units(l.size().1) + FOOTER_GAP;
+        (Some(l), h)
     }
 
     /// Character index in the body text under the world point X, Y.
@@ -3108,6 +3137,22 @@ impl Scene {
                         cr.identity_matrix();
                         inline::draw(cr, &text.images, &text.body, (ox, oy), zt, text_c, 1.0 - d)?;
                     }
+                    if let Some(f) = &text.footer {
+                        // A dim line at the bottom, under a thin separator line. On the fill of
+                        // the theme, the shadow color of the theme, else a mix that keeps contrast.
+                        let ink = if fill == t.fill { mix(t.edge, t.background, d) } else { mix(text_c, fill, 0.35) };
+                        let fy = y + h - PAD - units(f.size().1);
+                        cr.set_matrix(world);
+                        let ly = snap_y(fy - FOOTER_GAP / 2.0) + dev / 2.0;
+                        cr.move_to(snap_x(x + PAD), ly);
+                        cr.line_to(snap_x(x + w - PAD), ly);
+                        rgba(cr, ink, 0.35);
+                        cr.set_line_width(dev);
+                        cr.stroke()?;
+                        text_at(x + PAD, fy);
+                        rgb(cr, ink);
+                        pangocairo::functions::show_layout(cr, f);
+                    }
                     if text.fits {
                         cr.set_matrix(world);
                     } else {
@@ -3218,7 +3263,7 @@ mod tests {
     fn node(id: &str, x: f64, y: f64) -> Node {
         Node {
             id: id.into(), x, y, w: 100.0, h: 50.0,
-            title: "T".into(), markup: String::new(), kind: NodeKind::Card, color: None,
+            title: "T".into(), markup: String::new(), kind: NodeKind::Card, color: None, footer: String::new(),
         }
     }
 
@@ -3492,6 +3537,31 @@ mod tests {
         assert!(s.text(1).fits);
         s.put_node(Node { title: "A title that is much too wide".into(), h: 20.0, w: 40.0, ..node("c", 0.0, 0.0) });
         assert!(!s.text(2).fits);
+    }
+
+    #[test]
+    fn footer_line() {
+        let mut s = Scene::default();
+        let body = "A body of two lines in a card of this width";
+        s.put_node(Node { markup: body.into(), w: 160.0, ..node("a", 0.0, 0.0) });
+        let plain = s.text_height("a").unwrap();
+        let footer = "opus \u{b7} 38 s \u{b7} $0.04 and a long text that does not fit on the line";
+        s.put_node(Node { markup: body.into(), w: 160.0, footer: footer.into(), ..node("a", 0.0, 0.0) });
+        let h = s.text_height("a").unwrap();
+        let i = s.index["a"];
+        let fh = s.text(i).footer_h;
+        // The footer adds its line and its gap, and is one line with an ellipsis, smaller than the body.
+        assert!(fh > FOOTER_GAP && (h - plain - fh).abs() < 0.01, "{plain} {h} {fh}");
+        let f = s.text(i).footer.clone().unwrap();
+        assert_eq!(f.line_count(), 1);
+        assert!(f.is_ellipsized());
+        assert!(f.font_description().unwrap().size() < s.font.size());
+        // At its fitted height the body shows whole above the footer.
+        s.put_node(Node { markup: body.into(), w: 160.0, h, footer: footer.into(), ..node("a", 0.0, 0.0) });
+        assert!(s.text(i).fits && !s.text(i).body.is_ellipsized());
+        // A frame has no footer.
+        s.put_node(Node { kind: NodeKind::Frame, footer: "x".into(), ..node("f", 0.0, 0.0) });
+        assert!(s.text(s.index["f"]).footer.is_none());
     }
 
     #[test]

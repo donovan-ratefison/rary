@@ -132,6 +132,7 @@ style (see `rary--style-p')."
              (and (rary-node-fps n) (list :fps (rary-node-fps n)))
              (and (rary-node-phase n) (list :phase (rary-node-phase n)))
              (and (rary-node-style n) (list :style (rary-file--style-json (rary-node-style n))))
+             (and (rary-node-footer n) (list :footer (rary-node-footer n)))
              (and data (list :data data))))))
 
 (defun rary-file--edge-json (e)
@@ -201,7 +202,7 @@ name relative to that directory."
     (:title stringp) (:text stringp) (:format stringp) (:kind stringp)
     (:color rary--color-p) (:image stringp) (:tint rary--color-p) (:flip booleanp)
     (:data rary-file--object-p) (:frames rary--files-p) (:fps rary--fps-p) (:phase rary--phase-p)
-    (:style rary-file--object-p))
+    (:style rary-file--object-p) (:footer stringp))
   "Keys of a node object: (KEY PREDICATE REQUIRED).")
 
 (defconst rary-file--edge-spec
@@ -300,6 +301,7 @@ warning.  Signal a `user-error' when FILE is not a valid board file."
                                :fps (plist-get n :fps) :phase (plist-get n :phase)
                                :tint (plist-get n :tint) :flip (plist-get n :flip)
                                :style (rary-file--style (plist-get n :style) file (format "node %d" i))
+                               :footer (plist-get n :footer)
                                :data (plist-get n :data))
                          nodes)))
         (cl-loop for e in (rary-file--list json :edges file) for i from 1 do

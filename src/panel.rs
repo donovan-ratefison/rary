@@ -348,7 +348,7 @@ struct Placed {
 }
 
 /// FONT with K times its size.
-fn scaled(font: &pango::FontDescription, k: f64) -> pango::FontDescription {
+pub(super) fn scaled(font: &pango::FontDescription, k: f64) -> pango::FontDescription {
     let mut f = font.clone();
     let size = if font.size() > 0 { font.size() as f64 } else { 10.0 * pango::SCALE as f64 };
     if font.is_size_absolute() {
@@ -1430,7 +1430,7 @@ mod tests {
     fn panel_draws_its_parts_and_hits_them() {
         let (w, h) = (900, 700);
         let mut s = Scene::default();
-        s.put_node(Node { id: "n".into(), x: 0.0, y: 0.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        s.put_node(Node { id: "n".into(), x: 0.0, y: 0.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None, footer: String::new() });
         let plain = render(&mut s, w, h);
         s.chrome.set_panel(Some(send_panel(None)));
         let px = render(&mut s, w, h);
@@ -1502,7 +1502,7 @@ mod tests {
         let mut s = Scene::default();
         for k in 0..12 {
             let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
-            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None, footer: String::new() });
         }
         type Step = Box<dyn Fn(&mut Scene)>;
         let changes: Vec<Step> = vec![
@@ -1621,7 +1621,7 @@ mod tests {
         assert_eq!(s.panel_body().unwrap().0, view - 200.0);
         // An anchored panel keeps 16 logical pixels from the canvas sides.
         let mut t = Scene::default();
-        t.put_node(Node { id: "a".into(), x: 100.0, y: 250.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        t.put_node(Node { id: "a".into(), x: 100.0, y: 250.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None, footer: String::new() });
         t.chrome.set_panel(Some(tall_panel(30, Some("a"))));
         render(&mut t, w, h);
         let (b, _) = t.chrome.panel_map.clone().unwrap();
@@ -1681,7 +1681,7 @@ mod tests {
         let mut s = Scene::default();
         for k in 0..12 {
             let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
-            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None, footer: String::new() });
         }
         // 300 wide: the panel box with its shadow is less than 40 % of the canvas.
         fn narrow(n: usize) -> Panel {
@@ -1806,7 +1806,7 @@ mod tests {
     #[test]
     fn anchored_panel_has_no_scrim_and_fades() {
         let mut s = Scene::default();
-        s.put_node(Node { id: "a".into(), x: 300.0, y: 500.0, w: 200.0, h: 100.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+        s.put_node(Node { id: "a".into(), x: 300.0, y: 500.0, w: 200.0, h: 100.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None, footer: String::new() });
         let plain = render(&mut s, 900, 700);
         let mut p = send_panel(Some("a"));
         p.sections.truncate(1);
@@ -1820,7 +1820,7 @@ mod tests {
         // A node in the middle of a short canvas: at its right side, or its left side.
         for (x, side) in [(100.0, 310.0), (600.0, 600.0 - 10.0 - 480.0)] {
             let mut t = Scene::default();
-            t.put_node(Node { id: "a".into(), x, y: 150.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None });
+            t.put_node(Node { id: "a".into(), x, y: 150.0, w: 200.0, h: 60.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: None, footer: String::new() });
             t.chrome.set_panel(Some(send_panel(Some("a"))));
             render(&mut t, 900, 400);
             assert_eq!(t.chrome.panel_map.as_ref().unwrap().0[0], side);
@@ -2059,7 +2059,7 @@ mod tests {
         let mut s = Scene::default();
         for k in 0..12 {
             let (x, y) = (30.0 + (k % 4) as f64 * 220.0, 30.0 + (k / 4) as f64 * 140.0);
-            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None });
+            s.put_node(Node { id: format!("n{k}"), x, y, w: 180.0, h: 90.0, title: format!("Card {k}"), markup: "Body text".into(), kind: NodeKind::Card, color: None, footer: String::new() });
         }
         type Step = Box<dyn Fn(&mut Scene)>;
         let changes: Vec<Step> = vec![

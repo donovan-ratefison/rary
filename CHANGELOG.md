@@ -7,6 +7,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rary-text-face`: the face whose family and height the cards use for their title and text (default `default`). A client sets it in a board buffer, for example `(setq-local rary-text-face 'variable-pitch)`, and the board draws again at once with the new font. Code (inline code, code blocks, tables) and live nodes stay monospace. A face with no height, as `variable-pitch`, takes the height of `default`.
+- Node key `:footer`: a one line text at the bottom of a `card` or a `text` node, under the body, in the shadow color of the theme at 85 % of the text size, under a thin separator line. A long footer ends with an ellipsis. `(rary-add-node ... :footer "opus · 38 s · $0.04")`, `(rary-update-node ID :footer nil)`, `(rary-node-footer NODE)`. `rary-node-fit-height` counts it, undo restores it, the board file saves it (`"footer":"..."`). Module: an optional tenth element FOOTER of the node vector.
 - `(rary-reserve-ids N)`: the IDs that the board generates use numbers greater than N. A client that keeps nodes or edges out of the board calls it, so that a new ID does not take one of their IDs.
 - Panels: the field key `:prompt`, the prompt of the minibuffer during an edit. A field without `:label` can have a clear prompt (else the prompt is the label, then the key).
 - Panels: the choice row key `:color`, a color name or nil. The row shows a filled dot of that color in the place of the icon (`:icon` wins), with a thin rim that keeps a white or a black dot in view on a light and a dark panel. When a row of a list has an icon or a dot, the titles of all its rows start after that place. Module: a sixth element COLOR of a choice row.

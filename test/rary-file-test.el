@@ -47,7 +47,7 @@ Kill the buffers that visit files in it."
                  :format 'org :kind 'frame :color #xdbeafe
                  :data '(:ref-type "org-id" :ref "1234-abcd" :ref-file "notes/a.org"
                          :nested (:n 1 :f 2.5 :flag t :list ("x" 2 (:deep "y")) :vec ("v"))))
-  (rary-add-node :id "b" :x 400 :y 0)
+  (rary-add-node :id "b" :x 400 :y 0 :footer "opus \u00b7 38 s")
   (rary-add-node :id "c" :x 0 :y 300 :kind 'text :title "" :text "")
   (rary-raise-node "a")
   (rary-add-edge "a" "b" :id "ab" :label "uses" :kind 'dashed :data '(:weight 3))

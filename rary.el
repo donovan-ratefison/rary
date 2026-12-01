@@ -288,8 +288,10 @@ clock offset PHASE in seconds (nil for 0), see `rary-ambient-fps'.
 Without IMAGE, the first frame is the still image.  TINT and FLIP
 apply to the frames.  DATA is a free plist for client applications;
 the framework does not read it.  STYLE is nil or a plist that changes
-the look of a `card' (see `rary--style-p' for the keys)."
-  id x y w h title text format kind color image tint flip data frames fps phase style)
+the look of a `card' (see `rary--style-p' for the keys).  FOOTER is nil
+or a one line string: a small dim text at the bottom of a `card' or a
+`text' node, under the text.  A long footer ends with an ellipsis."
+  id x y w h title text format kind color image tint flip data frames fps phase style footer)
 
 (cl-defstruct rary-edge
   "An edge of a board, from node FROM to node TO (IDs).
@@ -314,6 +316,15 @@ the same hue (see `rary-exact-colors')."
   "Function that returns the theme vector for the module.
 See `rary-theme' for the format."
   :type 'function)
+
+(defcustom rary-text-face 'default
+  "Face whose family and height the cards use for their title and text.
+Code (inline code, code blocks and tables) and live nodes stay in a
+monospace font.  A client can set it in a board buffer, for example
+\(setq-local rary-text-face \='variable-pitch).  A change draws the
+board again with the new font.  The heights of the nodes do not
+change: `rary-node-fit-height' gives the new height of a node."
+  :type 'face)
 
 (defvar rary-format-functions '((plain . rary-format-plain))
   "Alist (FORMAT . FUNCTION).
@@ -808,7 +819,7 @@ Do nothing when `rary--bulk' is non-nil."
     (:format . symbolp) (:kind . symbolp) (:color . rary--color-p)
     (:image . string-or-null-p) (:tint . rary--color-p) (:flip . booleanp) (:data . listp)
     (:frames . rary--files-p) (:fps . rary--fps-p) (:phase . rary--phase-p)
-    (:style . rary--style-p))
+    (:style . rary--style-p) (:footer . string-or-null-p))
   "Keys of `rary-update-node' with their predicates.")
 
 (defconst rary--edge-keys
@@ -881,7 +892,8 @@ example in a database), so that a new ID does not take one of their IDs."
                             (alist-get (rary-node-format node) rary-format-functions))
                        #'rary-format-plain)
                    node)
-          (symbol-name (rary-node-kind node)) (rary-node-color node)))
+          (symbol-name (rary-node-kind node)) (rary-node-color node)
+          (or (rary-node-footer node) "")))
 
 (defun rary--edge-vector (edge)
   "Return the module vector of EDGE."
@@ -1137,7 +1149,7 @@ Selection and view changes are not undo steps."
   "Return the theme vector for the module, made from the faces.
 The vector is [BACKGROUND NODE-FILL NODE-BORDER TITLE TEXT EDGE SELECTION FONT].
 The colors come from the `default', `shadow' and `region' faces.  The
-font is the family and height of the `default' face.  Without a
+font is the family and height of the face `rary-text-face'.  Without a
 graphic display, return the default theme of the module."
   (if (not (display-graphic-p))
       rary--default-theme
@@ -1156,8 +1168,36 @@ graphic display, return the default theme of the module."
               (rary--rgb (funcall toward fg 15))
               (rary--rgb shadow)
               (rary--rgb (funcall away sel (if dark 20 30)))
-              (format "%s %g" (face-attribute 'default :family nil t)
-                      (/ (face-attribute 'default :height nil t) 10.0))))))
+              ;; A face such as `variable-pitch' gives no height: the
+              ;; `default' face gives the missing values.
+              (format "%s %g" (face-attribute rary-text-face :family nil 'default)
+                      (/ (face-attribute rary-text-face :height nil 'default) 10.0))))))
+
+(declare-function rary-live--theme-changed "rary-live" (&rest _))
+
+(defun rary--text-face-changed (_symbol value op where)
+  "Draw the boards again with the font of VALUE, the new `rary-text-face'.
+A variable watcher: OP is the operation and WHERE the buffer of a
+local change, or nil for a change of the default value.  The watcher
+runs before the change, so it binds the variable to VALUE while it
+sends the theme: a client can fit the heights of its nodes at once."
+  (when (eq op 'set)
+    (let ((refresh
+           (lambda ()
+             (let ((rary-text-face value))
+               (dolist (b (if where (list where) (buffer-list)))
+                 (with-current-buffer b
+                   (when (and (derived-mode-p 'rary-mode) rary--board)
+                     (rary-refresh-theme))))
+               ;; Live nodes measure the font again.
+               (when (fboundp 'rary-live--theme-changed)
+                 (rary-live--theme-changed))))))
+      ;; In a buffer with no local value, `let' binds the default value.
+      (if where
+          (with-current-buffer where (funcall refresh))
+        (with-temp-buffer (funcall refresh))))))
+
+(add-variable-watcher 'rary-text-face #'rary--text-face-changed)
 
 (declare-function face-remap-remove-relative "face-remap" (cookie))
 
@@ -1330,7 +1370,7 @@ This function does not display the buffer."
 (defun rary-add-node (&rest plist)
   "Add a node from PLIST and return its ID.
 Keys: :id :x :y :w :h :title :text :format :kind :color :image :tint
-:flip :data :frames :fps :phase :style.  See `rary-node' for the slots,
+:flip :data :frames :fps :phase :style :footer.  See `rary-node' for the slots,
 and `rary--style-p' for the keys of :style.
 Defaults: x 0, y 0, w 220, h 110, format `plain', kind `card'.
 Without :id, make a new ID.  A duplicate ID signals an error."

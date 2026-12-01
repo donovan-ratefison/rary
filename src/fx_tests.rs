@@ -7,7 +7,7 @@ fn card(id: &str, x: f64, y: f64, w: f64, h: f64) -> Node {
     Node {
         id: id.into(), x, y, w, h, title: format!("Card {id}"),
         markup: "Body <b>text</b> that wraps at word boundaries in the card.".into(),
-        kind: NodeKind::Card, color: None,
+        kind: NodeKind::Card, color: None, footer: String::new(),
     }
 }
 

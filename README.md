@@ -1914,7 +1914,7 @@ emacs -Q -L . -l examples/rary-flow.el -f rary-flow
 
 The functions work on the board in the current buffer. A node is a
 `rary-node` struct with the slots `id x y w h title text format kind
-color image tint flip data frames fps phase`, an edge is a `rary-edge` struct with the
+color image tint flip data frames fps phase style footer`, an edge is a `rary-edge` struct with the
 slots `id from to label kind data color`. The node kinds are `card`, `text`,
 `frame`, `image` and `caption`. A node of kind `image` draws the SVG or
 PNG file of its `image` slot (an absolute file name), filled with the
@@ -1947,7 +1947,20 @@ places on the canvas, with the outline of `rary-set-hud-style`.
 `rary-clear` keeps them. `rary-set-text-min-px` sets the screen size
 under which text shows as bars (7 logical pixels by default).
 `rary-refresh-theme` sends the theme of `rary-theme-function` again,
-for example after a mode sets a buffer-local theme function. `rary-show-popover`
+for example after a mode sets a buffer-local theme function. The
+option `rary-text-face` (default `default`) is the face whose family
+and height the cards use for their title and text. Most themes give a
+monospace `default` face: `(setq-local rary-text-face 'variable-pitch)`
+in a board buffer gives proportional text, and the board draws again at
+once with the new font. Code (inline code, code blocks and tables) and
+live nodes stay monospace, so tables stay aligned. The node heights do
+not change: `rary-node-fit-height` gives the new height. The node key
+`:footer` (a string or nil) shows one dim line at the bottom of a
+`card` or a `text` node, under the text and a thin separator line, at
+85 % of the text size, with an ellipsis when it is too long, for
+example `(rary-update-node "n1" :footer "opus · 38 s · $0.04")`. The
+node editor does not show it, `rary-node-fit-height` counts it, and
+the board file saves it. `rary-show-popover`
 shows a card with a title, a subtitle and icon buttons above a node;
 a button with a tip shows it under the pointer, and a click on a button
 runs `rary-popover-functions`. `rary-set-toolbar`
@@ -2023,7 +2036,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
 | Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate`, `rary-ambient-fps` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `(rary-record-undo ENTRY)`, `(rary-last-undo-step)`, `rary-inhibit-undo`, `rary-undo-limit` |
-| Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
+| Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-text-face`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
 | Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |

@@ -1857,7 +1857,77 @@ In BODY, `calls' is the list of the module calls, the last one first."
       (switch-to-buffer old)
       (kill-buffer buf))))
 
-;;; Callbacks that change the buffer
+;;; Text face, footer, callbacks that change the buffer
+
+(ert-deftest rary-test-text-face ()
+  ;; The theme vector takes the family and height of `rary-text-face', and
+  ;; a change sends the new font at once, so the fitted heights follow it.
+  (make-face 'rary-test--small)
+  (set-face-attribute 'rary-test--small nil :family "Rary Test Sans" :height 100)
+  (make-face 'rary-test--big)
+  (set-face-attribute 'rary-test--big nil :family "Rary Test Serif" :height 200)
+  (cl-letf (((symbol-function 'display-graphic-p) #'always)
+            ((symbol-function 'face-background) (lambda (&rest _) "#ffffff"))
+            ((symbol-function 'face-foreground) (lambda (&rest _) "#000000"))
+            ;; In batch, the frame has no colors: read the hex digits.
+            ((symbol-function 'color-name-to-rgb)
+             (lambda (name &rest _)
+               (let ((n (/ (1- (length name)) 3)))
+                 (mapcar (lambda (i) (/ (string-to-number (substring name (+ 1 (* i n)) (+ 1 (* (1+ i) n))) 16)
+                                        (1- (expt 16.0 n))))
+                         '(0 1 2))))))
+    (rary-test--with-board
+      (rary-add-node :id "a" :w 200 :text "Some words for a body text of a few lines in a card.")
+      (let ((set-theme (symbol-function 'rary-core-set-theme))
+            sent)
+        (cl-letf (((symbol-function 'rary-core-set-theme)
+                   (lambda (b v) (push (aref v 7) sent) (funcall set-theme b v))))
+          (setq-local rary-text-face 'rary-test--small)
+          (should (equal (car sent) "Rary Test Sans 10"))
+          (should (equal (aref (rary-theme) 7) "Rary Test Sans 10"))
+          (rary-node-fit-height "a")
+          (let ((small (rary-node-h (rary-node "a"))))
+            (setq-local rary-text-face 'rary-test--big)
+            (should (equal (car sent) "Rary Test Serif 20"))
+            (rary-node-fit-height "a")
+            (should (> (rary-node-h (rary-node "a")) small)))
+          (should (eq (default-value 'rary-text-face) 'default))
+          ;; A face with no height, as `variable-pitch': the height of `default'.
+          (make-face 'rary-test--family)
+          (set-face-attribute 'rary-test--family nil :family "Rary Test Mono")
+          (setq-local rary-text-face 'rary-test--family)
+          (should (equal (car sent) (format "Rary Test Mono %g" (/ (face-attribute 'default :height) 10.0))))
+          ;; A change of the default value goes to the boards with no local value.
+          (kill-local-variable 'rary-text-face)
+          (setq sent nil)
+          (unwind-protect
+              (progn (setq-default rary-text-face 'rary-test--small)
+                     (should (equal (car sent) "Rary Test Sans 10")))
+            (setq-default rary-text-face 'default)))))))
+
+(ert-deftest rary-test-footer ()
+  (rary-test--with-board
+    (let ((put (symbol-function 'rary-core-put-node))
+          (footer "opus · 38 s · $0.04")
+          vectors)
+      (cl-letf (((symbol-function 'rary-core-put-node)
+                 (lambda (b v) (push v vectors) (funcall put b v))))
+        (rary-add-node :id "a" :w 200 :title "A" :text "Body text" :footer footer)
+        (should (equal (rary-node-footer (rary-node "a")) footer))
+        (should (equal (aref (car vectors) 9) footer))
+        (rary-node-fit-height "a")
+        (let ((with (rary-node-h (rary-node "a"))))
+          (rary-update-node "a" :footer nil)
+          (should-not (rary-node-footer (rary-node "a")))
+          (should (equal (aref (car vectors) 9) ""))
+          (rary-node-fit-height "a")
+          (should (< (rary-node-h (rary-node "a")) with))
+          ;; Undo puts the footer back.
+          (rary-undo)
+          (rary-undo)
+          (should (equal (rary-node-footer (rary-node "a")) footer))
+          (should (equal (aref (car vectors) 9) footer)))
+        (should-error (rary-update-node "a" :footer 3) :type 'wrong-type-argument)))))
 
 (ert-deftest rary-test-callback-selects-other-window ()
   ;; A button callback that selects a window of another buffer: the rest

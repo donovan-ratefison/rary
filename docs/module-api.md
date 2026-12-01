@@ -24,7 +24,8 @@ Rules:
 
 ## Scene
 
-Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
+Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]` or
+`[ID X Y W H TITLE MARKUP KIND COLOR FOOTER]`
 
 - `TITLE`: plain string. An empty string means no title.
 - `MARKUP`: Pango markup string (the body). If the markup is not valid, the
@@ -35,6 +36,12 @@ Node vector: `[ID X Y W H TITLE MARKUP KIND COLOR]`
   of `rary-core-set-node-image` and a label below it), `"caption"` (the
   MARKUP only, centered in the box, not hit). An unknown kind is drawn as
   `"card"`.
+- `FOOTER`: plain string, optional. A non-empty string is one line at the
+  bottom of a `"card"` or a `"text"` node, under the body, in the theme
+  font at 85 % of its size, under a thin separator line, with an ellipsis
+  when it is too long. The body gets the room above it, and
+  `rary-core-text-height` counts it. A frame, an image and a caption show
+  no footer. An empty string or no element means no footer.
 
 Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 
