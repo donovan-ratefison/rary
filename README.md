@@ -426,7 +426,10 @@ In the editor of a node:
 
 The editor child frame has the size of the node on the screen, at
 least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
-stays in the frame of the board. Its header line has the buttons
+stays in the frame of the board. It opens next to the node, 16 pixels
+from it, so that the node stays in view: at the right when there is
+room in the board window, else at the left, else below, else above.
+When there is no room around the node, it opens over the node. Its header line has the buttons
 Save (save and close, also on an Org check box), Cancel (it asks before
 it drops changed text), Image (with an image icon, in an Org or
 Markdown text) and Move, then the Wrap check box, then the node
@@ -1274,6 +1277,9 @@ formats.
   ```
 
   `rary-text-edit-closed-functions` runs when an editor closes.
+  `rary-text-edit-place-functions` runs with the new place when the
+  user moves an editor (`C-c C-d`, the Move button): a client can save
+  it and set `rary-text--edit-place` in the next session.
 - Links are clickable: web and mail links open in the browser, file
   links and paths open the file, Org `id:` links go to the heading,
   internal links search the source of the node. Other link types are
@@ -2107,7 +2113,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-text-face`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-functions`, `rary-text-edit-closed-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-functions`, `rary-text-edit-closed-functions`, `rary-text-edit-place-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
 | Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-set-status ID STATUS)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
 | Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
 

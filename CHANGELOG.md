@@ -7,6 +7,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rary-text-edit-place-functions`: functions that get the new place when the user moves an editor (`C-c C-d`, the Move button, `rary-text-edit-to-...`). A client saves the place there for the next session.
 - Panels: the spec key `:columns`, a list of column widths, and the section key `:column`. The sections go in columns side by side, and the columns give the panel width: a wide editor fits the screen without a scroll. Module: an optional tenth element COLUMNS of the panel and a third element COLUMN of a section.
 - Panels: the item `(:type preview :node NODE :height H)`, a card that the node code draws (with its style, the theme and the pattern of the board) at the zoom that fits it. NODE is a node plist (`:title`, `:text`, `:format`, `:color`, `:style`, `:footer`, `:data`, `:w`, `:h`).
 - Panels: the chips option keys `:node` and `:icon`. With `:node`, the item is a grid of tiles: each tile is a small drawing of its card with its label under it, and the selected tile has a border in the selection color. `:icon` draws an icon before the label, or an icon segment with the label `""`. Module: the optional elements ICON and SAMPLE of a chip.
@@ -61,6 +62,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The floating editor (`child-frame`) opens next to its node, 16 pixels from it, so that the node stays in view: at the right when there is room in the board window, else at the left, else below, else above. When there is no room around the node, it opens over the node, as before.
 - Toasts: in a dark theme, the toast has a raised dark surface (the panel fill, a bit lighter) with a thin border and light text. In a light theme it keeps its inverse dark surface. Before, a dark theme gave a light pill.
 - Panels: in a menu (a choice item with `:radio nil`), the selected row has the light fill of a hovered row. The arrows of a search field show the row that `RET` runs.
 - Crisp text when the view moves: each text (card, caption, edge label, image label, HUD, popover, toolbar tip and badge) starts on a whole pixel, so a pan by a part of a pixel gives the same glyph pixels (before: up to 113 of 255 of difference on a channel at a half pixel). The text uses slight hinting, hinted metrics and gray antialiasing: at zoom 1 and at a screen size, 14 to 25 % fewer gray pixels on the edges of the glyphs. The hinted metrics change the text sizes a little: a row with glyphs of other fonts (CJK, emoji) can have the height of the other rows.

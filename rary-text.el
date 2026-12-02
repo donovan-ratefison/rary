@@ -16,7 +16,7 @@
 ;;   line-based converter makes Pango markup for the two syntaxes.
 ;; - Links in a node are clickable (`rary-node-click-functions') and
 ;;   `rary-text-follow-link' follows them from the keyboard.
-;; - A double click or RET opens an editor over the node, in a child
+;; - A double click or RET opens an editor next to the node, in a child
 ;;   frame.  C-c C-d moves it to a side window at the right or at the
 ;;   bottom of the frame.
 ;; - A node can reference a source: an Org heading by ID, or a file.
@@ -43,7 +43,8 @@
 
 (defcustom rary-text-edit-display 'child-frame
   "How to show the editor of a node.
-`child-frame' shows it in a child frame over the node.
+`child-frame' shows it in a child frame next to the node when there is
+room in the board window, else over it.
 `side-window' shows it in a side window at the right of the frame,
 `bottom-window' in a side window at the bottom of the frame; the next
 editor uses the same side window.  `window' shows it in a normal
@@ -73,6 +74,12 @@ The Wrap check box in the header line of an editor, or
   "Place of the next editor that the user chose in an editor, or nil.
 `rary-text-edit-cycle-display' and the commands `rary-text-edit-to-...'
 set it.  Nil means `rary-text-edit-display'.")
+
+(defvar rary-text-edit-place-functions nil
+  "Functions to call when the user moves an editor to a new place.
+Each function gets one argument: the new place, a value of
+`rary-text-edit-display'.  A client can save it and set
+`rary-text--edit-place' in the next session.")
 
 ;;; Colors
 
@@ -1211,7 +1218,7 @@ part is the handle to move the child frame."
                                                "Move the editor to a side window at the bottom"))
             (_ (rary-text--button (rary-text--icon ?\N{WHITE SQUARE WITH ROUNDED CORNERS} "To float")
                                   #'rary-text-edit-cycle-display
-                                  "Move the editor to a floating frame over the node")))
+                                  "Move the editor to a floating frame next to the node")))
           "  "
           ;; A check box, not a button: no box around it.
           (propertize (rary-text--button (concat (rary-text--check visual-line-mode) " Wrap")
@@ -1412,9 +1419,33 @@ at the window edge, and it never changes the text."
         (rary-text--schedule-watch)))
     (rary-text--edit-setup buf (or (rary-node-title node) (rary-node-id node)))))
 
+(defun rary-text--beside (node-box size box gap)
+  "Return the position (X Y) of a frame of SIZE next to NODE-BOX.
+NODE-BOX and BOX are (LEFT TOP RIGHT BOTTOM), SIZE is (WIDTH . HEIGHT),
+all in pixels.  BOX is the room for the frame.  The frame goes GAP
+pixels at the right of the node if it fits in BOX, else at the left,
+else below, else above, else over the node.  At the right or the left,
+its top is at the top of the node; below or above, its left is at the
+left of the node.  Then the position moves into BOX."
+  (pcase-let* ((`(,l ,top ,r ,b) node-box)
+               (`(,bl ,bt ,br ,bb) box)
+               (`(,w . ,h) size)
+               (wide (<= w (- br bl)))
+               (high (<= h (- bb bt)))
+               (`(,x ,y)
+                (cond ((and high (<= (+ r gap w) br)) (list (+ r gap) top))
+                      ((and high (>= (- l gap w) bl)) (list (- l gap w) top))
+                      ((and wide (<= (+ b gap h) bb)) (list l (+ b gap)))
+                      ((and wide (>= (- top gap h) bt)) (list l (- top gap h)))
+                      (t (list l top)))))
+    (list (max bl (min x (- br w)))
+          (max bt (min y (- bb h))))))
+
 (defun rary-text--child-frame (buf node)
-  "Show BUF in a child frame over NODE of the current board, and return the frame.
-When NODE is nil, put the child frame at the center of the board window."
+  "Show BUF in a child frame next to NODE of the current board, and return it.
+The frame goes next to the node when there is room in the board window,
+else over the node: see `rary-text--beside'.  When NODE is nil, put the
+child frame at the center of the board window."
   (let* ((win (or (get-buffer-window nil) (error "The board has no window")))
          (parent (window-frame win))
          (view (rary-view))
@@ -1426,12 +1457,19 @@ When NODE is nil, put the child frame at the center of the board window."
          (ph (- (frame-pixel-height parent) 64))
          (w (min pw (max (car rary-text-edit-min-size) (if node (round (* (rary-node-w node) s)) 0))))
          (h (min ph (max (cdr rary-text-edit-min-size) (if node (round (* (rary-node-h node) s)) 0))))
-         (x (if node
-                (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s)))
-              (/ (- (+ (nth 0 edges) (nth 2 edges)) w) 2)))
-         (y (if node
-                (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s)))
-              (/ (- (+ (nth 1 edges) (nth 3 edges)) h) 2)))
+         (pos (if node
+                  (let ((x (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s))))
+                        (y (+ (nth 1 edges) (round (* (- (rary-node-y node) (nth 1 view)) s)))))
+                    (rary-text--beside
+                     (list x y
+                           (+ x (round (* (rary-node-w node) s)))
+                           (+ y (round (* (rary-node-h node) s))))
+                     ;; The outer size has the same room as PW and PH.
+                     (cons (+ w 48) (+ h 64)) edges 16))
+                (list (/ (- (+ (nth 0 edges) (nth 2 edges)) w) 2)
+                      (/ (- (+ (nth 1 edges) (nth 3 edges)) h) 2))))
+         (x (nth 0 pos))
+         (y (nth 1 pos))
          (frame (make-frame
                  `((parent-frame . ,parent)
                    (minibuffer . ,(minibuffer-window parent))
@@ -1524,8 +1562,8 @@ Call this in a board buffer.  MARKER is on the heading or in its
 subtree.  The editor is an indirect buffer of the Org buffer, narrowed
 to the subtree, as for a node that references a heading.  DISPLAY
 overrides `rary-text-edit-display'.  TITLE is the text of the header
-line, by default the heading title.  The child frame is over the node
-NODE-ID, or at the center of the board window when NODE-ID is nil.
+line, by default the heading title.  The child frame is next to the
+node NODE-ID, or at the center of the board window when NODE-ID is nil.
 The editor does not change a node, and the board does not follow the
 Org buffer: see `rary-text-edit-closed-functions'.  Select the editor
 when it is already open on the heading for this board."
@@ -1681,6 +1719,7 @@ editors of the session open at PLACE."
     (unless (buffer-live-p board)
       (user-error "The board is closed"))
     (setq rary-text--edit-place place)
+    (run-hook-with-args 'rary-text-edit-place-functions place)
     ;; The editor stays the current buffer.
     (save-current-buffer
       (rary-text--hide buf)
@@ -1727,7 +1766,7 @@ the save fails, the editor stays open and a message says why."
   (rary-text--move 'bottom-window))
 
 (defun rary-text-edit-to-frame ()
-  "Move the editor to a child frame over its node."
+  "Move the editor to a child frame next to its node or over it."
   (interactive)
   (rary-text--move 'child-frame))
 

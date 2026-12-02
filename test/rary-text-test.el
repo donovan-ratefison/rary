@@ -572,11 +572,29 @@ Other text.
           (rary-text-edit-ctrl-c-ctrl-c))
         (should-not (buffer-live-p ed))))))
 
+(ert-deftest rary-text-test-beside ()
+  ;; Board window 1000 x 800, gap 16.
+  (let ((box '(0 0 1000 800)))
+    ;; At the right, the top at the top of the node.
+    (should (equal (rary-text--beside '(100 100 300 200) '(300 . 200) box 16) '(316 100)))
+    ;; No room at the right: at the left.
+    (should (equal (rary-text--beside '(600 100 800 200) '(300 . 200) box 16) '(284 100)))
+    ;; No room at the sides: below, the left at the left of the node.
+    (should (equal (rary-text--beside '(300 100 700 200) '(400 . 300) box 16) '(300 216)))
+    ;; No room below: above.
+    (should (equal (rary-text--beside '(300 500 700 700) '(400 . 300) box 16) '(300 184)))
+    ;; No room around the node: over it.
+    (should (equal (rary-text--beside '(100 100 900 700) '(400 . 300) box 16) '(100 100)))
+    ;; The frame stays in the window.
+    (should (equal (rary-text--beside '(100 700 300 780) '(300 . 200) box 16) '(316 600)))))
+
 (ert-deftest rary-text-test-edit-cycle ()
   ;; Batch has no child frame: test the side windows.  The child frame
   ;; is checked on a graphic display.
-  (let ((rary-text-edit-display 'side-window)
-        (rary-text--edit-place nil))
+  (let* ((rary-text-edit-display 'side-window)
+         (rary-text--edit-place nil)
+         (places nil)
+         (rary-text-edit-place-functions (list (lambda (p) (push p places)))))
     (rary-text-test--with-board
       (rary-add-node :id "a" :format 'org :text "one")
       (switch-to-buffer (current-buffer))
@@ -602,6 +620,7 @@ Other text.
           (should (eq (selected-window) (get-buffer-window ed)))
           (should (eq (funcall side) 'bottom))
           (should (eq rary-text--edit-place 'bottom-window))
+          (should (equal places '(bottom-window)))
           (should-not (window-size-fixed-p (get-buffer-window ed)))
           ;; Only one window shows the editor.
           (should (= (length (get-buffer-window-list ed nil t)) 1))
