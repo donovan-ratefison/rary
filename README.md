@@ -694,7 +694,7 @@ SPEC is a plist:
 | `:columns` | Nil, or a list of column widths in logical pixels (60 to 2000), left to right. The sections then go in columns side by side, 28 logical pixels apart, and the columns give the panel width in place of `:width`. Use it for a wide panel that must not scroll, for example an editor with a preview at the left. |
 | `:anchor` | Nil: the panel is centered on the canvas and a scrim dims the board. A node ID: the panel is next to the node (above it, below it, else at its side), with no scrim. |
 | `:sections` | A list of plists `(:label STRING-OR-NIL :items ITEMS :column N)`. `:column`, 1 to the number of `:columns` (default 1), is the column of the section. |
-| `:buttons` | A list of plists `(:key SYM :label STRING :primary BOOL :hint STRING)` at the bottom right. One button at most is primary (filled in the accent color). `:hint` shows dim after the label; a hint of one character is also a key that presses the button. The keys `cancel` and `change` are not allowed. |
+| `:buttons` | A list of plists `(:key SYM :label STRING :primary BOOL :hint STRING)` at the bottom right. One button at most is primary (filled in the accent color). `:hint` shows dim after the label; a hint of one character is also a key that presses the button. The keys `cancel`, `change` and `month` are not allowed. |
 | `:footer` | A short dim text at the bottom left, or nil. |
 | `:focus` | The key of the item that has the focus first. Default: the first choice, chips, toggle, field or calendar item. |
 
@@ -705,7 +705,7 @@ The items:
 | `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :color C :badge S :disabled BOOL :image FILE)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). `:color`, a color name such as `"#2563eb"` or `"orange"`, shows a filled dot of that color in the place of the icon, for example the color of a tag; `:icon` wins when both are set. A thin rim keeps a white or a black dot in view on a light and a dark panel. `:image`, an absolute SVG, PNG, JPEG or GIF file name, shows a square thumbnail of 24 logical pixels in the colors of the image in the place of the icon (it wins over `:icon` and `:color`). When a row of the list has an icon, a dot or a thumbnail, the titles of all its rows start after that place. 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark, and the selected row has the light hover fill in place of the fill of a radio list. |
 | `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :color C :icon FILE :node NODE :image FILE :disabled BOOL)`. `:color`, a color name or nil, shows a dot of that color before the label; an option with the label `""` is a color swatch. `:icon`, an absolute SVG or PNG file name, shows the icon in the ink of the label before it; with the label `""` the option is an icon segment. `:node`, a node plist (below), makes the item a grid of tiles: each tile shows a small drawing of its card (the real card drawing, with the text as bars) on the board background, and its label under it; the selected tile has a border in the selection color. `:image`, an absolute SVG, PNG, JPEG or GIF file name, also makes the item a grid of tiles: the tile shows the image in its own colors (not in the ink of the label), centered in the tile with its proportions, in place of a card. An option has `:node` or `:image`, not the two. Use tiles when an option is a look: the user sees what he picks. |
 | `(:type preview :node NODE :height H)` | A card on a piece of the board background, `H` logical pixels high (20 to 2000, default 180) and as wide as its column. The node code draws it, with its style, at the zoom that fits it (1 at most): it is the same card as on the board. |
-| `(:type buttons :buttons BUTTONS)` | A row of small buttons in the body. A button is a plist `(:key SYM :label S :icon FILE :hint S :disabled BOOL)`. A click calls CALLBACK with the key of the button and the values, and the panel stays (the client can update it). A `:hint` of one character is also a key. The keys `cancel` and `change` are not allowed. |
+| `(:type buttons :buttons BUTTONS)` | A row of small buttons in the body. A button is a plist `(:key SYM :label S :icon FILE :hint S :disabled BOOL)`. A click calls CALLBACK with the key of the button and the values, and the panel stays (the client can update it). A `:hint` of one character is also a key. The keys `cancel`, `change` and `month` are not allowed. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
 | `(:type field :key K :label S :value STRING :placeholder S :detail S :error S :history SYMBOL :completions LIST :submit BOOL :list K)` | A one-line text box. See [Text fields](#text-fields). With `:list`, the key of a choice item, the field is the search field of that list: during its edit, `<up>`, `<down>`, `C-p` and `C-n` select its rows, and `<escape>` and `C-g` close the panel. |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
@@ -779,10 +779,12 @@ on disk shows again.
 ```
 
 CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
-`cancel` (`<escape>`, `C-g`, a click out of the panel) or `change`
+`cancel` (`<escape>`, `C-g`, a click out of the panel), `change`
 (after each change of a value: the client can update the panel, for
-example a preview). VALUES is the alist `(KEY . VALUE)` of the choice,
-chips, toggle, field and calendar items. A button and a cancel close the panel before
+example a preview) or `month` (after each change of the month that a
+calendar shows, see [Calendar](#calendar)). VALUES is the alist
+`(KEY . VALUE)` of the choice, chips, toggle, field and calendar items;
+a calendar also gives `(KEY-month . (YEAR MONTH))`. A button and a cancel close the panel before
 the call; a button of a buttons item does not. `rary-hide-panel` calls nothing. A row or an option with a
 value such as `custom` is a normal value: the client decides what to do
 (rary does not prompt). A bad SPEC (a type, a key or a value) is an
@@ -892,7 +894,7 @@ ring is around the selected day.
 |---|---|
 | Click a day | Select it: CALLBACK gets `change`. A day out of the month also shows its month. |
 | Double click a day | Select it and press the primary button. |
-| Click `‹` or `›` | Show the previous or the next month. The value does not change. |
+| Click `‹` or `›` | Show the previous or the next month: CALLBACK gets `month`. The value does not change. |
 | `<left>`, `<right>` | Move the value by a day. |
 | `<up>`, `<down>` | Move the value by a week. |
 | `<prior>`, `<next>` | Move the value by a month (PageUp, PageDown). The day stays, at most the last day of the month. |
@@ -901,7 +903,25 @@ ring is around the selected day.
 | `TAB`, `S-TAB` | Move the focus to the next or the previous item. |
 
 The month that shows follows the value. `rary-panel-update` keeps the
-month that shows when the spec has no `:month`. A bad key or value (a
+month that shows when the spec has no `:month`.
+
+VALUES has two entries for a calendar: `(KEY . DATE)`, the value, and
+`(KEY-month . (YEAR MONTH))`, the month that shows. KEY-month is the
+symbol KEY followed by `-month`: for the key `date`, the entry is
+`(date-month 2026 12)`. No other item of the panel can have this key.
+When the month that shows changes (the buttons `‹` and `›`, `<prior>`,
+`<next>`, an arrow or `<home>` out of the month, a click on a day out
+of the month), CALLBACK gets `month`, after `change` when the value
+changed too. The panel stays open. A `rary-panel-update` in the
+callback keeps the month that shows when the spec has no `:month`: the
+client changes the marks of the new month there.
+
+```elisp
+(lambda (action values)
+  (when (eq action 'month)
+    (pcase-let ((`(,y ,m) (alist-get 'date-month values)))
+      (rary-panel-update (my-spec :marks (my-due-days y m))))))
+``` A bad key or value (a
 date that does not exist, a `:first-day` out of 0 to 6, a list of names
 of a bad length) is an error with the name of the key.
 

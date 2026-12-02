@@ -162,8 +162,8 @@ WHAT names the plist in the message."
          (dolist (b buttons)
            (rary-panel--plist b '(:key :label :icon :hint :disabled) "item button")
            (rary-panel--need (and (plist-get b :key) (symbolp (plist-get b :key))
-                                  (not (memq (plist-get b :key) '(cancel change))))
-                             "item button :key (a symbol, not cancel or change)" b)
+                                  (not (memq (plist-get b :key) '(cancel change month))))
+                             "item button :key (a symbol, not cancel, change or month)" b)
            (rary-panel--need (stringp (plist-get b :label)) "item button :label" b)
            (dolist (k '(:icon :hint))
              (rary-panel--need (string-or-null-p (plist-get b k)) (format "item button %s" k) b)))))
@@ -295,8 +295,8 @@ The items are those of all sections, in order."
       (dolist (b buttons)
         (rary-panel--plist b '(:key :label :primary :hint) "button")
         (let ((k (plist-get b :key)))
-          (rary-panel--need (and k (symbolp k) (not (memq k '(cancel change))) (not (memq k bkeys)))
-                            "button :key (a new symbol, not cancel or change)" b)
+          (rary-panel--need (and k (symbolp k) (not (memq k '(cancel change month))) (not (memq k bkeys)))
+                            "button :key (a new symbol, not cancel, change or month)" b)
           (push k bkeys))
         (rary-panel--need (stringp (plist-get b :label)) "button :label" b)
         (rary-panel--need (string-or-null-p (plist-get b :hint)) "button :hint" b))
@@ -304,6 +304,10 @@ The items are those of all sections, in order."
                         ":buttons (one primary button at most)" buttons))
     (let ((f (plist-get spec :focus)))
       (rary-panel--need (or (null f) (memq f keys)) ":focus (the key of an item)" f))
+    (dolist (i items)
+      (when (eq (plist-get i :type) 'calendar)
+        (let ((k (rary-panel--month-key (plist-get i :key))))
+          (rary-panel--need (not (memq k keys)) "item :key (the month key of a calendar)" k))))
     (nreverse items)))
 
 ;;; Calendar
@@ -426,9 +430,18 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
   (cl-loop for i in rary-panel--items
            when (memq (plist-get i :type) '(choice chips toggle field calendar)) collect (plist-get i :key)))
 
+(defun rary-panel--month-key (key)
+  "Return the key of the month that the calendar KEY shows: KEY-month."
+  (intern (format "%s-month" key)))
+
 (defun rary-panel--values ()
-  "Return the alist (KEY . VALUE) of all items with a value, in order."
-  (cl-loop for k in (rary-panel--focusable) collect (cons k (alist-get k rary-panel--values))))
+  "Return the alist (KEY . VALUE) of all items with a value, in order.
+After the value of a calendar KEY comes (KEY-month . (YEAR MONTH)),
+the month that it shows."
+  (cl-loop for k in (rary-panel--focusable)
+           collect (cons k (alist-get k rary-panel--values))
+           when (assq k rary-panel--months)
+           collect (cons (rary-panel--month-key k) (alist-get k rary-panel--months))))
 
 (defun rary-panel--vector ()
   "Return the module vector of the panel."
@@ -529,17 +542,33 @@ Return nil when an icon file cannot be read, else t."
 (defun rary-panel--set (key value)
   "Set the value of the item KEY to VALUE.
 When the value changes, send the panel, call the callback with
-`change' and return non-nil."
+`change' and return non-nil.  A calendar shows the month of its new
+value: when that month is new, call the callback with `month' after
+`change'."
   (unless (equal (alist-get key rary-panel--values) value)
     (setf (alist-get key rary-panel--values) value)
-    (let ((item (rary-panel--item key)))
+    (let ((item (rary-panel--item key))
+          (month (alist-get key rary-panel--months)))
       (when (eq (plist-get item :type) 'choice)
         (rary-panel--scroll-to item (rary-panel--index item)))
       (when (and value (eq (plist-get item :type) 'calendar))
-        (setf (alist-get key rary-panel--months) (take 2 value))))
-    (rary-panel--send)
-    (funcall rary-panel--callback 'change (rary-panel--values))
+        (setf (alist-get key rary-panel--months) (take 2 value)))
+      (rary-panel--send)
+      (funcall rary-panel--callback 'change (rary-panel--values))
+      ;; The callback can close the panel.
+      (when (and value rary-panel--spec (eq (plist-get item :type) 'calendar)
+                 (not (equal month (take 2 value))))
+        (funcall rary-panel--callback 'month (rary-panel--values))))
     t))
+
+(defun rary-panel--show-month (key month)
+  "Show MONTH (YEAR MONTH) in the calendar KEY.
+When the month changes, send the panel and call the callback with
+`month'.  The value does not change."
+  (unless (equal (alist-get key rary-panel--months) month)
+    (setf (alist-get key rary-panel--months) month)
+    (rary-panel--send)
+    (funcall rary-panel--callback 'month (rary-panel--values))))
 
 (defun rary-panel--finish (action)
   "Close the panel, then call its callback with ACTION and the values."
@@ -780,7 +809,9 @@ SPEC is a plist:
     :marks is a list of dates with a small dot under their number.
     A click on a day selects it, a double click also presses the
     primary button; the two buttons change the month, not the value.
-    The value in VALUES is a date (YEAR MONTH DAY) or nil.
+    The value in VALUES is a date (YEAR MONTH DAY) or nil, and VALUES
+    also has (KEY-month . (YEAR MONTH)), the month that shows (for
+    the key `date', the key is `date-month').
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
@@ -797,7 +828,12 @@ SPEC is a plist:
 
 CALLBACK is called with ACTION and VALUES.  ACTION is the key of a
 pressed button, `cancel' (`<escape>', \\`C-g', a click out of the
-panel), or `change' after each change of a value.  VALUES is the
+panel), `change' after each change of a value, or `month' after each
+change of the month that a calendar shows (its buttons, the keys, a
+click on a day out of the month; after `change' when the value
+changed too).  The panel stays open on `change' and `month', and a
+`rary-panel-update' in the callback keeps the month that shows when
+the spec has no :month.  VALUES is the
 alist (KEY . VALUE) of the choice, chips, toggle, field and calendar
 items (the value of a field is a string).  A button
 or a cancel closes the panel before the call.  A value such as
@@ -1026,8 +1062,7 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
      (let ((key (plist-get (nth n rary-panel--items) :key)))
        (setq rary-panel--focus key)
        (pcase-let ((`(,y ,m) (alist-get key rary-panel--months)))
-         (setf (alist-get key rary-panel--months) (take 2 (rary-panel--date y (+ m (if (= i 0) -1 1)) 1))))
-       (rary-panel--send)))
+         (rary-panel--show-month key (take 2 (rary-panel--date y (+ m (if (= i 0) -1 1)) 1))))))
     (`("field" ,n ,_)
      (rary-panel-edit (plist-get (nth n rary-panel--items) :key)))
     (`("button" ,n ,_)

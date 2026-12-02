@@ -1048,7 +1048,7 @@ The panel also has a switch and a primary button."
       (should (rary-show-panel (rary-panel-test--calendar :value '(2026 12 2) :today '(2026 12 25)
                                                           :marks '((2026 12 15)))
                                #'cb))
-      (should (equal (rary-panel-values) '((date 2026 12 2) (all))))
+      (should (equal (rary-panel-values) '((date 2026 12 2) (date-month 2026 12) (all))))
       (should (eq rary-panel--focus 'date))
       (let* ((v (rary-panel-test--calendar-vector))
              (days (aref v 3)))
@@ -1068,7 +1068,7 @@ The panel also has a switch and a primary button."
                                                   :month-names '("Janvier" "Février" "Mars" "Avril" "Mai" "Juin" "Juillet"
                                                                  "Août" "Septembre" "Octobre" "Novembre" "Décembre"))
                        #'cb)
-      (should (equal (rary-panel-values) '((date) (all))))
+      (should (equal (rary-panel-values) '((date) (date-month 2027 2) (all))))
       (let ((v (rary-panel-test--calendar-vector)))
         (should (equal (aref v 1) "Février 2027"))
         (should (equal (aref v 2) ["D" "L" "M" "M" "J" "V" "S"]))
@@ -1084,7 +1084,7 @@ The panel also has a switch and a primary button."
       (let ((date (lambda () (alist-get 'date (cadr (car calls))))))
         ;; The arrows move by a day and a week, and call back with `change'.
         (rary-panel-test--key "<right>")
-        (should (equal (car calls) '(change ((date 2026 12 3) (all)))))
+        (should (equal (car calls) '(change ((date 2026 12 3) (date-month 2026 12) (all)))))
         (rary-panel-test--key "<down>")
         (should (equal (funcall date) '(2026 12 10)))
         (rary-panel-test--key "<up>")
@@ -1120,7 +1120,7 @@ The panel also has a switch and a primary button."
         (should (eq rary-panel--focus 'date))
         ;; RET presses the primary button.
         (rary-panel-test--key "RET")
-        (should (equal (car calls) '(ok ((date 2026 12 25) (all)))))
+        (should (equal (car calls) '(ok ((date 2026 12 25) (date-month 2026 12) (all)))))
         (should-not (rary-panel))
         ;; Home without :today goes to today.
         (rary-show-panel (rary-panel-test--calendar :value '(2020 1 1)) #'cb)
@@ -1136,35 +1136,96 @@ The panel also has a switch and a primary button."
       (let ((xy (rary-panel-test--find "day" 0 17)))
         (should (equal (rary-hit (car xy) (cdr xy)) '(panel calendar date (2026 12 17))))
         (rary-panel-test--click xy))
-      (should (equal (car calls) '(change ((date 2026 12 17) (all)))))
+      (should (equal (car calls) '(change ((date 2026 12 17) (date-month 2026 12) (all)))))
       ;; The buttons of the header change the month, not the value.
       (let ((n (length calls))
             (xy (rary-panel-test--find "nav" 0 1)))
         (should (equal (rary-hit (car xy) (cdr xy)) '(panel calendar date next)))
         (rary-panel-test--click xy)
-        (should (= (length calls) n))
-        (should (equal (rary-panel-values) '((date 2026 12 17) (all))))
+        (should (= (length calls) (1+ n)))
+        (should (equal (car calls) '(month ((date 2026 12 17) (date-month 2027 1) (all)))))
         (should (equal (aref (rary-panel-test--calendar-vector) 1) "January 2027"))
         ;; An update without :month keeps the month that shows, with :month it shows that month.
         (rary-panel-update (rary-panel-test--calendar :value '(2026 12 18)))
         (should (equal (aref (rary-panel-test--calendar-vector) 1) "January 2027"))
-        (should (equal (rary-panel-values) '((date 2026 12 18) (all))))
+        (should (equal (rary-panel-values) '((date 2026 12 18) (date-month 2027 1) (all))))
         (rary-panel-update (rary-panel-test--calendar :month '(2026 6)))
         (should (equal (aref (rary-panel-test--calendar-vector) 1) "June 2026"))
-        (should (equal (rary-panel-values) '((date 2026 12 18) (all))))
+        (should (equal (rary-panel-values) '((date 2026 12 18) (date-month 2026 6) (all))))
         (rary-panel-test--click (rary-panel-test--find "nav" 0 0))
         (should (equal (aref (rary-panel-test--calendar-vector) 1) "May 2026"))
-        (should (= (length calls) n)))
+        (should (= (length calls) (+ 2 n))))
       ;; A click on a day out of the month shows its month.
       (rary-panel-test--click (rary-panel-test--find "day" 0 0))
-      (should (equal (car calls) '(change ((date 2026 4 27) (all)))))
+      (should (equal (seq-take calls 2) '((month ((date 2026 4 27) (date-month 2026 4) (all)))
+                                          (change ((date 2026 4 27) (date-month 2026 4) (all))))))
       (should (equal (aref (rary-panel-test--calendar-vector) 1) "April 2026"))
       ;; A double click selects the day and presses the primary button.
       (let ((xy (rary-panel-test--find "day" 0 10)))
         (rary-panel-test--click xy)
         (rary-panel-test--click xy t))
-      (should (equal (car calls) '(ok ((date 2026 4 9) (all)))))
+      (should (equal (car calls) '(ok ((date 2026 4 9) (date-month 2026 4) (all)))))
       (should-not (rary-panel)))))
+
+(ert-deftest rary-panel-test-calendar-month ()
+  (rary-panel-test--with-board
+    (let ((calls nil) (updates 0))
+      ;; The client changes the marks of the month that shows, with no :month.
+      (rary-show-panel
+       (rary-panel-test--calendar :value '(2026 12 30))
+       (lambda (action values)
+         (push (list action values) calls)
+         (when (eq action 'month)
+           (pcase-let ((`(,y ,m) (alist-get 'date-month values)))
+             (cl-incf updates)
+             (rary-panel-update (rary-panel-test--calendar :marks (list (list y m 15))))))))
+      (let ((month (lambda () (alist-get 'date-month (rary-panel-values))))
+            (marked (lambda () (cl-position ["15" nil nil nil t] (aref (rary-panel-test--calendar-vector) 3)
+                                            :test #'equal))))
+        (should (equal (funcall month) '(2026 12)))
+        ;; An arrow in the month: `change' only.
+        (rary-panel-test--key "<left>")
+        (should (equal (mapcar #'car calls) '(change)))
+        ;; An arrow out of the month: `change', then `month'.
+        (rary-panel-test--key "<down>")
+        (should (equal (mapcar #'car calls) '(month change change)))
+        (should (equal (cadr (car calls)) '((date 2027 1 5) (date-month 2027 1) (all))))
+        ;; The update in the callback keeps the month and the value, and the panel stays.
+        (should (rary-panel))
+        (should (equal (funcall month) '(2027 1)))
+        (should (equal (alist-get 'date (rary-panel-values)) '(2027 1 5)))
+        (should (equal (aref (rary-panel-test--calendar-vector) 1) "January 2027"))
+        (should (funcall marked))
+        ;; PageDown: a new month.
+        (rary-panel-test--key "<next>")
+        (should (equal (seq-take (mapcar #'car calls) 2) '(month change)))
+        (should (equal (funcall month) '(2027 2)))
+        (should (= updates 2))
+        ;; The month buttons: `month' only, the value stays.
+        (setq calls nil)
+        (rary-panel--act '("nav" 0 1) nil)
+        (should (equal calls '((month ((date 2027 2 5) (date-month 2027 3) (all))))))
+        (should (equal (aref (rary-panel-test--calendar-vector) 1) "March 2027"))
+        (should (funcall marked))
+        (rary-panel--act '("nav" 0 0) nil)
+        (rary-panel--act '("nav" 0 0) nil)
+        (should (equal (funcall month) '(2027 1)))
+        (should (= updates 5))
+        ;; Home goes back to today: `change' and `month' when the month changes.
+        (setq calls nil)
+        (rary-panel-test--key "<home>")
+        (should (equal (mapcar #'car calls) (if (equal (take 2 (rary-panel--today nil)) '(2027 1))
+                                                '(change)
+                                              '(month change))))))
+    ;; No item can have the month key of a calendar.
+    (should-error (rary-show-panel (list :title "D"
+                                         :sections '((:items ((:type calendar :key date)
+                                                              (:type toggle :key date-month :label "M")))))
+                                   #'ignore))
+    ;; `month' is an action: no button has this key.
+    (should-error (rary-show-panel (list :title "D" :buttons '((:key month :label "M"))) #'ignore))
+    (should-error (rary-show-panel (list :title "D" :sections '((:items ((:type buttons :buttons ((:key month :label "M")))))))
+                                   #'ignore))))
 
 (provide 'rary-panel-test)
 ;;; rary-panel-test.el ends here
