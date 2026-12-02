@@ -72,7 +72,7 @@ fn scene(dark: bool) -> Scene {
     }
     s.set_node_opacity("far", 0.5);
     s.set_selection(["phone".to_string()].into(), Default::default());
-    s.hud = vec![HudItem { text: "Mardi 8 octobre".into(), fx: 0.5, py: 16.0, align: 0.5, size: 18.0, color: None }];
+    s.hud = vec![HudItem { text: "Mardi 8 octobre".into(), fx: 0.5, py: 16.0, align: 0.5, size: 18.0, color: None, image: None }];
     s
 }
 

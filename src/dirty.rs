@@ -329,6 +329,10 @@ impl Scene {
     /// The HUD item ITEM on a canvas of W x H pixels: its canvas box with its outline.
     fn hud_box(&self, item: &HudItem, w: f64, h: f64) -> Px {
         let s = self.pixel_scale;
+        if let Some(icon) = &item.image {
+            let [x, y, bw, bh] = hud_image_box(item, &icon.0, w, h, s);
+            return [(x - PAD_PX) as i32, (y - PAD_PX) as i32, (x + bw + PAD_PX) as i32, (y + bh + PAD_PX) as i32];
+        }
         let mut font = self.bold.clone();
         font.set_size((item.size * pango::SCALE as f64) as i32);
         let l = pango::Layout::new(&self.pango);
@@ -790,7 +794,7 @@ mod tests {
         edges.push(Edge { id: "long".into(), from: "n0".into(), to: "n11".into(), label: String::new(), kind: EdgeKind::Arrow });
         s.set_edges(edges);
         s.toolbar = Some(Toolbar { anchor: (1.0, 0.0), vertical: false, buttons: vec![button("a"), button("b"), button("c")] });
-        s.hud = vec![HudItem { text: "Board".into(), fx: 0.0, py: 8.0, align: 0.0, size: 10.0, color: None }];
+        s.hud = vec![HudItem { text: "Board".into(), fx: 0.0, py: 8.0, align: 0.0, size: 10.0, color: None, image: None }];
         s.set_minimap(true);
         s.time = 0.25;
         s
@@ -1037,7 +1041,9 @@ mod tests {
             step(|s| {
                 let fill = Fill::Solid((0xd6336c, 0.95));
                 s.decor.push(Decor { front: true, shape: Shape::Line([250.5, 0.0, 250.5, 600.0, 1.0]), fill, parallax: 1.0, saturation: false });
-                s.hud.push(HudItem { text: "40".into(), fx: 0.3, py: 300.0, align: 0.5, size: 8.0, color: Some(0xd6336c) });
+                s.hud.push(HudItem { text: "40".into(), fx: 0.3, py: 300.0, align: 0.5, size: 8.0, color: Some(0xd6336c), image: None });
+                let flag = crate::image::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets/flag-0.svg"));
+                s.hud.push(HudItem { text: String::new(), fx: 0.6, py: -40.0, align: 1.0, size: 20.0, color: None, image: flag.map(super::style::Icon) });
             }),
             step(|s| {
                 s.decor.clear();

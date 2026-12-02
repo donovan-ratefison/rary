@@ -54,6 +54,12 @@ pub enum Presence {
 #[derive(Clone)]
 pub struct Icon(pub Rc<Image>);
 
+impl std::fmt::Debug for Icon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Icon({})", self.0.id())
+    }
+}
+
 impl PartialEq for Icon {
     fn eq(&self, o: &Icon) -> bool {
         self.0.id() == o.0.id()

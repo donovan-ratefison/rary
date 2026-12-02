@@ -85,7 +85,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-popover-hover BOARD KEY)` | Set the key of the popover button under the pointer (a string), or nil for none. See "Popover" below. |
 | `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
-| `(rary-core-set-panel BOARD PANEL)` | Set or remove the panel. See "Panel" below. Return nil when an icon file cannot be read, else t. |
+| `(rary-core-set-panel BOARD PANEL)` | Set or remove the panel. See "Panel" below. Return nil when an icon or image file cannot be read, else t. |
 | `(rary-core-set-panel-hover BOARD HOVER)` | Set the part of the panel under the pointer, `[PART N I]` as `rary-core-hit` gives it, or nil. See "Panel" below. |
 | `(rary-core-set-panel-scroll BOARD SCROLL BAR)` | Set the scroll of the panel body in logical pixels and the opacity BAR (0.0 to 1.0) of its scroll bar. See "Panel" below. |
 | `(rary-core-panel-body BOARD)` | Return `[VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM]` of the panel body, or nil. See "Panel" below. |
@@ -413,8 +413,16 @@ Rules:
 
 `(rary-core-set-hud BOARD ITEMS)`
 
-- ITEMS: a vector of `[TEXT FX PY ALIGN SIZE COLOR]`. Each item is a text at
-  a fixed place on the canvas. The view and the zoom do not move it.
+- ITEMS: a vector of `[TEXT FX PY ALIGN SIZE COLOR]` or
+  `[TEXT FX PY ALIGN SIZE COLOR IMAGE]`. Each item is a text at a fixed place
+  on the canvas. The view and the zoom do not move it.
+- `IMAGE`: a file name or nil. With a file name, the item is that image in
+  its own colors in place of TEXT: it fits in a square of SIZE logical pixels
+  with its proportions, on whole pixels (a raster of the image cache, sharp
+  at all scales), with no outline. FX, PY and ALIGN place its box as the box
+  of a text. A file that cannot be read shows nothing. An image item that
+  does not change does not draw again (it is equal while the file load is
+  the same).
 - `FX`: the anchor x, a fraction from 0.0 to 1.0 of the canvas width.
 - `PY`: logical pixels from the top of the canvas to the top of the text.
   A negative PY is from the bottom of the canvas to the bottom of the text.
@@ -614,14 +622,15 @@ Rules:
 `(rary-core-set-panel BOARD PANEL)`
 
 - PANEL: nil (remove the panel) or
-  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS]`
-  (COLUMNS is optional).
+  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS COLORS]`
+  (COLUMNS and COLORS are optional; COLORS needs COLUMNS, which can be nil).
 
   | Element | Value |
   |---|---|
   | `TITLE` | A string, in the semibold font, 1.15 times the theme font size. |
   | `SUBTITLE`, `FOOTER` | A string or nil: the dim text below the title, the dim text at the bottom left. |
   | `ICON` | The absolute name of an SVG or PNG file, or nil. It draws in the title color, 20 logical pixels. A file that cannot be read gives no icon, and the function returns nil. |
+  | `COLORS` | Non-nil: ICON draws in the colors of its image (SVG, PNG, JPEG or GIF), centered in its square of 20 logical pixels with its proportions, not in the title color. |
   | `WIDTH` | Logical pixels, 120 to 2000. |
   | `ANCHOR` | nil: centered on the canvas, with a scrim on the board. A node ID: 10 logical pixels above the node, else below it, else at its right or its left side; no scrim, and no panel when the node is unknown or out of the view. |
   | `SECTIONS` | A vector of `[LABEL ITEMS]` or `[LABEL ITEMS COLUMN]`. LABEL is a string or nil, ITEMS a vector of items (below), COLUMN the index of its column, from 0 (default 0; an index past the last column is the last column). |
@@ -631,8 +640,8 @@ Rules:
 
   | Item | Elements |
   |---|---|
-  | `["choice" ROWS SELECTED SCROLL RADIO]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED COLOR]` (DETAIL and BADGE strings, `""` for none; COLOR an integer #xRRGGBB or nil: a filled dot of that color in the place of ICON when ICON is nil, with a rim mixed toward the title color until it has a contrast of 3 with the panel fill). When a row has an ICON or a COLOR, the titles of all rows of the item start after its place. SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. RADIO (optional, default t): nil for the rows of a menu, with no radio mark and no fill for the selected row; the focus ring stays. |
-  | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED COLOR]` or `[LABEL DISABLED COLOR ICON SAMPLE]`; COLOR, an integer #xRRGGBB or nil, draws a dot before LABEL, or a swatch when LABEL is empty. ICON, a file name or nil, draws a 16 pixel icon in the ink of the label before it, or an icon segment when LABEL is empty. SAMPLE (below) or nil: when an option has a SAMPLE, the item is a grid of tiles of the same width (72 logical pixels at least, the widest label plus 12 at most the column width), 48 high, with the label under each tile; a tile draws its card with the text as bars, and the selected tile has a border of 2 pixels in the selection color. SELECTED: an index or nil. |
+  | `["choice" ROWS SELECTED SCROLL RADIO]` | ROWS: a vector of `[TITLE DETAIL ICON BADGE DISABLED COLOR]` or `[TITLE DETAIL ICON BADGE DISABLED COLOR IMAGE]` (DETAIL and BADGE strings, `""` for none; COLOR an integer #xRRGGBB or nil: a filled dot of that color in the place of ICON when ICON is nil, with a rim mixed toward the title color until it has a contrast of 3 with the panel fill; IMAGE a file name or nil: a square thumbnail of 24 logical pixels in the colors of the image, centered with its proportions, in the place of ICON and COLOR; a file that cannot be read shows an empty box with a thin border). When a row has an ICON, a COLOR or an IMAGE, the titles of all rows of the item start after its place. SELECTED: a row index or nil. SCROLL: the first row that shows; 12 rows show at most. RADIO (optional, default t): nil for the rows of a menu, with no radio mark and no fill for the selected row; the focus ring stays. |
+  | `["chips" OPTIONS SELECTED]` | OPTIONS: a vector of `[LABEL DISABLED COLOR]`, `[LABEL DISABLED COLOR ICON SAMPLE]` or `[LABEL DISABLED COLOR ICON SAMPLE IMAGE]`; COLOR, an integer #xRRGGBB or nil, draws a dot before LABEL, or a swatch when LABEL is empty. ICON, a file name or nil, draws a 16 pixel icon in the ink of the label before it, or an icon segment when LABEL is empty. SAMPLE (below) or nil: when an option has a SAMPLE, the item is a grid of tiles of the same width (72 logical pixels at least, the widest label plus 12 at most the column width), 48 high, with the label under each tile; a tile draws its card with the text as bars, and the selected tile has a border of 2 pixels in the selection color. IMAGE, a file name or nil, also makes the item a grid of tiles: the tile draws the image in its own colors, centered with its proportions in the tile less a margin of 6, in place of the card of SAMPLE; a file that cannot be read shows an empty box with a thin border. A disabled tile or thumbnail has an opacity of 0.45. SELECTED: an index or nil. |
   | `["preview" SAMPLE HEIGHT]` | The card of SAMPLE on the background of the board (with its pattern), HEIGHT logical pixels high (20 to 2000) and as wide as the column, at the zoom that fits the card and its style with a margin of 14 (1 at most), with a thin border. |
   | `["buttons" BUTTONS]` | BUTTONS: a vector of `[LABEL HINT ICON DISABLED]`, small buttons 30 logical pixels high on as many rows as they need. HINT, a string (`""` for none), shows dim after LABEL. A disabled button has no hit. |
   | `["toggle" LABEL DETAIL ON]` | A switch: ON non-nil is on. |
@@ -709,10 +718,12 @@ Rules:
 
 `(rary-core-set-toast BOARD TOAST)`
 
-- TOAST: nil (remove the toast) or `[TEXT ICON ACTION HINT]`: a string, an
-  icon file or nil (16 logical pixels, in the ink color), and two strings
-  or nil (`""` is none): the label of a text button at the right and a dim
-  text after it.
+- TOAST: nil (remove the toast), `[TEXT ICON ACTION HINT]` or
+  `[TEXT ICON ACTION HINT COLORS]`: a string, an icon file or nil (16 logical
+  pixels, in the ink color), and two strings or nil (`""` is none): the label
+  of a text button at the right and a dim text after it. COLORS non-nil draws
+  ICON in the colors of its image, centered in its square with its
+  proportions.
 - A one-line box of 40 logical pixels, 480 wide at most (the text gets an
   ellipsis), centered in x, 24 logical pixels above the bottom of the canvas,
   or 12 above the minimap when the minimap shows and the toast would meet it.

@@ -180,7 +180,7 @@ pub struct Backdrop {
     pub bottom: u32,
 }
 
-/// A text at a fixed place on the canvas.
+/// A text or an image at a fixed place on the canvas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HudItem {
     pub text: String,
@@ -195,6 +195,20 @@ pub struct HudItem {
     pub size: f64,
     /// None is the title color of the theme.
     pub color: Option<u32>,
+    /// An image in its own colors in place of the text, in a square of SIZE logical pixels.
+    pub image: Option<style::Icon>,
+}
+
+/// The box [X Y W H] in pixels of the image IMG of the HUD item ITEM on a canvas of WIDTH x
+/// HEIGHT at the scale S: the image fits in a square of SIZE logical pixels with its
+/// proportions, on whole pixels, and has the place of a text.
+fn hud_image_box(item: &HudItem, img: &Image, width: f64, height: f64, s: f64) -> [f64; 4] {
+    let (iw, ih) = img.size();
+    let k = item.size * s / iw.max(ih);
+    let (w, h) = ((iw * k).round().max(1.0), (ih * k).round().max(1.0));
+    let x = (item.fx * width - item.align * w).round();
+    let y = (if item.py >= 0.0 { item.py * s } else { height + item.py * s - h }).round();
+    [x, y, w, h]
 }
 
 /// The look of the labels of image nodes. COLOR, OUTLINE and SIZE apply only to the text look.
@@ -2336,6 +2350,11 @@ impl Scene {
     fn draw_hud(&self, cr: &Context, width: f64, height: f64) -> Result<(), cairo::Error> {
         let s = self.pixel_scale;
         for item in &self.hud {
+            if let Some(icon) = &item.image {
+                cr.identity_matrix();
+                image::draw_box(cr, &icon.0, hud_image_box(item, &icon.0, width, height, s), 1.0)?;
+                continue;
+            }
             // ponytail: a new layout for each item and frame (some microseconds); cache them
             // in the scene if a HUD gets many items.
             let mut font = self.bold.clone();
@@ -3750,7 +3769,7 @@ mod tests {
     fn hud_text_is_fixed_on_the_canvas() {
         let mut s = Scene::default();
         s.put_node(node("a", 0.0, 0.0));
-        let item = HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000) };
+        let item = HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000), image: None };
         s.hud = vec![item.clone()];
         let red = |px: &[u32], x0: usize, x1: usize, y0: usize, y1: usize| {
             (y0..y1).any(|y| (x0..x1).any(|x| px[y * 400 + x] == 0xffff0000))
@@ -3764,6 +3783,33 @@ mod tests {
         s.hud = vec![HudItem { py: -8.0, align: 1.0, fx: 0.95, ..item }];
         let px = render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 });
         assert!(red(&px, 300, 380, 70, 92) && !red(&px, 0, 400, 0, 70) && !red(&px, 382, 400, 0, 100));
+    }
+
+    #[test]
+    fn hud_image_is_fixed_on_the_canvas_in_its_own_colors() {
+        const GREEN: u32 = 0xff16a34a;
+        let f = std::env::temp_dir().join(format!("rary-hud-{}-green.svg", std::process::id()));
+        std::fs::write(&f, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#16a34a"/></svg>"##).unwrap();
+        let mut s = Scene::default();
+        let empty = render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        // A 2:1 image in a square of 20: 20 x 10 pixels, centered on x 200, its top at y 30.
+        let item = HudItem { text: String::new(), fx: 0.5, py: 30.0, align: 0.5, size: 20.0, color: Some(0xff0000), image: image::load(&f).map(style::Icon) };
+        s.hud = vec![item.clone()];
+        let greens = |px: &[u32], x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).map(|y| (x0..x1).filter(|&x| px[y * 400 + x] == GREEN).count()).sum::<usize>();
+        let px = render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        assert_eq!(greens(&px, 190, 210, 30, 40), 200);
+        assert_eq!(greens(&px, 0, 400, 0, 100), 200);
+        // The view and the zoom do not move it.
+        let moved = render(&mut s, 400, 100, View { x: -30.0, y: 12.0, zoom: 2.0 });
+        assert_eq!(greens(&moved, 190, 210, 30, 40), 200);
+        // At the scale 2, it is sharp: 40 x 20 pixels at twice the place.
+        s.pixel_scale = 2.0;
+        let px2 = render(&mut s, 400, 200, View { x: 0.0, y: 0.0, zoom: 1.0 });
+        assert_eq!((0..200).map(|y| (0..400).filter(|&x| px2[y * 400 + x] == GREEN).count()).sum::<usize>(), 800);
+        s.pixel_scale = 1.0;
+        // A file that cannot be read shows nothing.
+        s.hud = vec![HudItem { image: None, ..item }];
+        assert_eq!(render(&mut s, 400, 100, View { x: 0.0, y: 0.0, zoom: 1.0 }), empty);
     }
 
     #[test]
@@ -4107,7 +4153,7 @@ mod tests {
     fn hud_outline_style() {
         let mut s = Scene {
             backdrop: vec![Backdrop { rect: [-1e6, -1e6, 1e6, 1e6], top: 0x336633, bottom: 0x336633 }],
-            hud: vec![HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000) }],
+            hud: vec![HudItem { text: "Mardi 8".into(), fx: 0.5, py: 8.0, align: 0.5, size: 14.0, color: Some(0xff0000), image: None }],
             ..Scene::default()
         };
         let v = View { x: 0.0, y: 0.0, zoom: 1.0 };

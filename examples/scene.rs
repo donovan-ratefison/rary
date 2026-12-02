@@ -169,7 +169,7 @@ fn scene(dark: bool) -> Scene {
         accent: 0xe8705e,
         buttons,
     });
-    s.hud = vec![HudItem { text: "Dimanche 29 novembre".into(), fx: 0.5, py: 28.0, align: 0.5, size: 14.0, color: None }];
+    s.hud = vec![HudItem { text: "Dimanche 29 novembre".into(), fx: 0.5, py: 28.0, align: 0.5, size: 14.0, color: None, image: None }];
     s.toolbar = Some(toolbar());
     s
 }

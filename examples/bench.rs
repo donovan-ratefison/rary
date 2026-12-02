@@ -82,7 +82,7 @@ fn sprite_scene() -> Scene {
         band([-1e6, 450.0, 1e6, 1e6], 0x86b46b, 0x4d7c3a),
         band([1000.0, 0.0, 2000.0, 450.0], 0xa5b4fc, 0xede9fe),
     ];
-    scene.hud = vec![HudItem { text: "Mardi 8 octobre".into(), fx: 0.5, py: 16.0, align: 0.5, size: 18.0, color: None }];
+    scene.hud = vec![HudItem { text: "Mardi 8 octobre".into(), fx: 0.5, py: 16.0, align: 0.5, size: 18.0, color: None, image: None }];
     scene
 }
 

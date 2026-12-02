@@ -103,14 +103,21 @@ WHAT names the plist in the message."
          (rary-panel--need (memq (plist-get item :radio) '(nil t)) "choice :radio (t or nil)" item)
          (rary-panel--need (and (consp list) (proper-list-p list)) (format "%s %s" type list-key) list)
          (dolist (r list)
-           (rary-panel--plist r (if choice '(:value :title :detail :icon :color :badge :disabled)
-                                  '(:value :label :color :icon :node :disabled))
+           (rary-panel--plist r (if choice '(:value :title :detail :icon :color :badge :disabled :image)
+                                  '(:value :label :color :icon :node :disabled :image))
                               (if choice "row" "option"))
            (rary-panel--need (stringp (plist-get r (if choice :title :label)))
                              (if choice "row :title" "option :label") r)
            (dolist (k (if choice '(:detail :icon :badge) '(:icon)))
              (rary-panel--need (string-or-null-p (plist-get r k)) (format "%s %s" (if choice "row" "option") k) r))
+           (let ((f (plist-get r :image)))
+             (rary-panel--need (or (null f) (rary--image-file-p f))
+                               (format "%s :image (an absolute file name of an SVG, PNG, JPEG or GIF image)"
+                                       (if choice "row" "option"))
+                               r))
            (unless choice
+             (rary-panel--need (not (and (plist-get r :node) (plist-get r :image)))
+                               "option, :node or :image (not the two)" r)
              (rary-panel--check-node (plist-get r :node) "option :node"))
            (let ((c (plist-get r :color)))
              (rary-panel--need (or (null c) (and (stringp c) (color-name-to-rgb c)))
@@ -231,8 +238,11 @@ or nil: nil is the theme or the pattern of the board."
 (defun rary-panel--check (spec)
   "Signal an error unless SPEC is a good panel spec.  Return its items.
 The items are those of all sections, in order."
-  (rary-panel--plist spec '(:title :subtitle :icon :width :columns :anchor :sections :buttons :footer :focus)
+  (rary-panel--plist spec '(:title :subtitle :icon :image :width :columns :anchor :sections :buttons :footer :focus)
                      "spec")
+  (let ((f (plist-get spec :image)))
+    (rary-panel--need (or (null f) (rary--image-file-p f))
+                      ":image (an absolute file name of an SVG, PNG, JPEG or GIF image)" f))
   (let ((c (plist-get spec :columns)))
     (rary-panel--need (and (proper-list-p c) (cl-every (lambda (w) (and (numberp w) (<= 60 w 2000))) c))
                       ":columns (widths of 60 to 2000)" c))
@@ -318,7 +328,8 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
   (let ((spec rary-panel--spec)
         (s (lambda (v) (or v ""))))
     (vector
-     (plist-get spec :title) (funcall s (plist-get spec :subtitle)) (plist-get spec :icon)
+     (plist-get spec :title) (funcall s (plist-get spec :subtitle))
+     (or (plist-get spec :image) (plist-get spec :icon))
      (float (or (plist-get spec :width) 480)) (plist-get spec :anchor)
      (vconcat
       (mapcar
@@ -336,7 +347,8 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                                                             (plist-get r :icon)
                                                             (funcall s (plist-get r :badge))
                                                             (and (plist-get r :disabled) t)
-                                                            (rary-panel--rgb (plist-get r :color))))
+                                                            (rary-panel--rgb (plist-get r :color))
+                                                            (plist-get r :image)))
                                                   (plist-get item :rows)))
                                  (rary-panel--index item)
                                  (alist-get (plist-get item :key) rary-panel--scroll 0)
@@ -347,7 +359,8 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                                                            (and (plist-get o :disabled) t)
                                                            (rary-panel--rgb (plist-get o :color))
                                                            (plist-get o :icon)
-                                                           (rary-panel--sample (plist-get o :node))))
+                                                           (rary-panel--sample (plist-get o :node))
+                                                           (plist-get o :image)))
                                                  (plist-get item :options)))
                                 (rary-panel--index item)))
                 ('preview (vector "preview" (rary-panel--sample (plist-get item :node))
@@ -380,7 +393,8 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
      (funcall s (plist-get spec :footer))
      (and rary-panel--focus
           (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key))))
-     (and (plist-get spec :columns) (vconcat (mapcar #'float (plist-get spec :columns)))))))
+     (and (plist-get spec :columns) (vconcat (mapcar #'float (plist-get spec :columns))))
+     (and (plist-get spec :image) t))))
 
 (defun rary-panel--send ()
   "Send the panel and its body scroll to the module, and redraw.
@@ -578,8 +592,11 @@ than the body shows its top."
 SPEC is a plist:
 
 - :title (a string), :subtitle (a string or nil), :icon (an absolute
-  SVG or PNG file name or nil), :width (logical pixels, 120 to 2000,
-  default 480), :footer (a short dim text at the bottom left or nil).
+  SVG or PNG file name or nil, drawn in the title color), :image (an
+  absolute SVG, PNG, JPEG or GIF file name or nil: the icon in the
+  colors of the image, in place of :icon), :width (logical pixels, 120
+  to 2000, default 480), :footer (a short dim text at the bottom left
+  or nil).
 - :columns: nil, or a list of column widths in logical pixels (60 to
   2000), left to right.  The sections then go in columns side by side,
   28 logical pixels apart, and the columns give the panel width in
@@ -592,10 +609,13 @@ SPEC is a plist:
   column of the section.  An item is one of:
   (:type choice :key K :rows ROWS :value V :radio B): selectable rows.  A row
     is a plist (:value V :title S :detail S :icon FILE :color C
-    :badge S :disabled BOOL).  :color, a color name such as
+    :badge S :disabled BOOL :image FILE).  :color, a color name such as
     \"#2563eb\" or \"orange\", shows a dot of that color in the place
-    of the icon; :icon wins when both are set.  When a row has an icon
-    or a dot, the titles of all rows start after that place.  A list of
+    of the icon; :icon wins when both are set.  :image, an absolute
+    SVG, PNG, JPEG or GIF file name, shows a square thumbnail of 24
+    logical pixels in the colors of the image in the place of the icon,
+    and wins over :icon and :color.  When a row has an icon, a dot or a
+    thumbnail, the titles of all rows start after that place.  A list of
     more than 12 rows scrolls.  With :radio nil, the rows are the rows
     of a menu: no radio mark, and the selected row has the light fill
     of a hovered row in place of the fill of a radio list.
@@ -608,7 +628,11 @@ SPEC is a plist:
     option is an icon segment.  :node, a node plist (see below), makes
     the item a grid of tiles: each tile shows the small drawing of its
     card, with its text as bars, and its label under it; the selected
-    tile has a border in the selection color.
+    tile has a border in the selection color.  :image, an absolute SVG,
+    PNG, JPEG or GIF file name, also makes the item a grid of tiles: the
+    tile shows the image in its own colors, centered and with its
+    proportions, in place of a card.  An option has :node or :image,
+    not the two.  A file that cannot be read shows an empty box.
   (:type preview :node NODE :height H): a card drawn by the code of the
     nodes on a piece of the board background, H logical pixels high
     (20 to 2000, default 180) and as wide as its column, at the zoom
@@ -680,7 +704,7 @@ item when the focus moves.
 
 A bad SPEC signals an error and changes nothing.  A new panel replaces
 the panel that shows, with no call of its callback.  Return nil when
-an icon file cannot be read, else t."
+an icon or image file cannot be read, else t."
   (rary--check)
   (cl-check-type callback function)
   (let ((items (rary-panel--check spec)))
@@ -1408,16 +1432,23 @@ PROPS is a plist:
   then the toast stays until `rary-hide-toast' or a new toast.  The
   pointer on the toast stops the timer; when it leaves, the toast stays
   2 seconds more at least.
-- :icon, an absolute SVG or PNG file name drawn before the text, or nil.
+- :icon, an absolute SVG or PNG file name drawn before the text in
+  the text color, or nil.
+- :image, an absolute SVG, PNG, JPEG or GIF file name, or nil: an icon
+  in the colors of the image, in place of :icon (it wins when both are
+  set).  A file that cannot be read shows no icon.
 
 The toast fades in with a rise of 8 pixels.  A new toast replaces the
 toast that shows, with no call of its callback.  A bad argument
 signals an error and changes nothing.  Return t."
   (rary--check)
-  (rary-panel--plist props '(:action :hint :callback :timeout :icon) "toast")
+  (rary-panel--plist props '(:action :hint :callback :timeout :icon :image) "toast")
   (rary-panel--need (stringp text) "toast text" text)
   (dolist (k '(:action :hint :icon))
     (rary-panel--need (string-or-null-p (plist-get props k)) (format "toast %s" k) props))
+  (let ((f (plist-get props :image)))
+    (rary-panel--need (or (null f) (rary--image-file-p f))
+                      "toast :image (an absolute file name of an SVG, PNG, JPEG or GIF image)" props))
   (let ((f (plist-get props :callback)))
     (rary-panel--need (or (null f) (functionp f)) "toast :callback" f))
   (let ((timeout (if (plist-member props :timeout) (plist-get props :timeout) 6)))
@@ -1426,8 +1457,9 @@ signals an error and changes nothing.  Return t."
     (let ((shown (and rary-toast--props (> rary-toast--alpha 0))))
       (rary-toast--cancel-timer)
       (setq rary-toast--props (cons :text (cons text props)))
-      (rary-core-set-toast rary--board (vector text (plist-get props :icon)
-                                               (plist-get props :action) (plist-get props :hint)))
+      (rary-core-set-toast rary--board (vector text (or (plist-get props :image) (plist-get props :icon))
+                                               (plist-get props :action) (plist-get props :hint)
+                                               (and (plist-get props :image) t)))
       (add-hook 'kill-buffer-hook #'rary-toast--cancel-timer nil t)
       (if shown
           (progn (rary--stop 'rary-toast)

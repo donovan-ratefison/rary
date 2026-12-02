@@ -740,6 +740,11 @@ Bind it around many mutations, then call `rary--sync'.")
   "Return non-nil when V is nil or an integer #xRRGGBB."
   (or (null v) (and (natnump v) (<= v #xffffff))))
 
+(defun rary--image-file-p (v)
+  "Return non-nil when V is an absolute SVG, PNG, JPEG or GIF file name."
+  (and (stringp v) (file-name-absolute-p v)
+       (string-match-p "\\.\\(svg\\|png\\|jpe?g\\|gif\\)\\'" (downcase v))))
+
 (defun rary--files-p (v)
   "Return non-nil when V is a list of strings."
   (and (proper-list-p v) (cl-every #'stringp v)))
@@ -1732,23 +1737,40 @@ text.  ALIGN is `left', `center' or `right': the side of the text that
 is on the anchor.  SIZE is the font size in points.  COLOR is an
 integer #xRRGGBB, or nil for the title color of the theme.  The view
 does not move the texts.  Nil removes them.  The HUD is not an undo
-step and is not saved.  `rary-clear' keeps it."
+step and is not saved.  `rary-clear' keeps it.
+
+An item can also be an image in its own colors:
+\=(TEXT FX PY ALIGN SIZE COLOR :image FILE :size PX).  FILE is an
+absolute SVG, PNG, JPEG or GIF file name.  The image fits in a square
+of PX logical pixels (default 20) with its proportions, and has the
+place of a text: FX, PY and ALIGN place it.  TEXT, SIZE and COLOR are
+not used and can be nil.  A file that cannot be read shows nothing."
   (rary--check)
   (cl-check-type items list)
   (dolist (it items)
     (unless (pcase it
-              (`(,text ,fx ,py ,align ,size ,color)
-               (and (stringp text) (numberp fx) (numberp py) (memq align '(left center right))
-                    (numberp size) (rary--color-p color))))
-      (error "Bad HUD item, need (TEXT FX PY ALIGN SIZE COLOR): %S" it)))
+              (`(,text ,fx ,py ,align ,size ,color . ,props)
+               (let ((image (plist-get props :image))
+                     (px (plist-get props :size)))
+                 (and (proper-list-p props) (cl-evenp (length props))
+                      (cl-loop for k in props by #'cddr always (memq k '(:image :size)))
+                      (numberp fx) (numberp py) (memq align '(left center right)) (rary--color-p color)
+                      (if image
+                          (and (rary--image-file-p image) (string-or-null-p text)
+                               (or (null size) (numberp size))
+                               (or (null px) (and (numberp px) (< 0 px) (<= px 1000))))
+                        (and (stringp text) (numberp size) (not (plist-member props :size))))))))
+      (error "Bad HUD item, need (TEXT FX PY ALIGN SIZE COLOR), or (TEXT FX PY ALIGN SIZE COLOR :image FILE :size PX) with an absolute SVG, PNG, JPEG or GIF file name and PX from 1 to 1000: %S" it)))
   (rary-core-set-hud rary--board (vconcat (mapcar #'rary--hud-vector items)))
   (setq rary--hud items)
   (rary--schedule))
 
 (defun rary--hud-vector (item)
-  "Return the module vector of the HUD ITEM (TEXT FX PY ALIGN SIZE COLOR)."
-  (pcase-let ((`(,text ,fx ,py ,align ,size ,color) item))
-    (vector text fx py (symbol-name align) size color)))
+  "Return the module vector of the HUD ITEM (TEXT FX PY ALIGN SIZE COLOR . PROPS)."
+  (pcase-let ((`(,text ,fx ,py ,align ,size ,color . ,props) item))
+    (if-let* ((image (plist-get props :image)))
+        (vector "" fx py (symbol-name align) (or (plist-get props :size) 20) color image)
+      (vector text fx py (symbol-name align) size color))))
 
 (defun rary-set-hud-style (outline width)
   "Set the outline of the HUD texts.
