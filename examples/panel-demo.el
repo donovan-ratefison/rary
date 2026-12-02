@@ -11,8 +11,9 @@
 ;; A board with some cards, a title pill at the top left and a send
 ;; dialog in the look of the Toko client.  On the board: `s' shows the
 ;; send dialog, `a' shows it next to the selected card, `m' shows a
-;; menu of actions next to it, `?' (or a click on the title) shows the
-;; help panel, `E' empties the board to show the empty hint, `n' adds a
+;; menu of actions next to it, `d' shows a drawing picker with image
+;; tiles and a library of images with thumbnails, `?' (or a click on
+;; the title) shows the help panel, `E' empties the board to show the empty hint, `n' adds a
 ;; card.  The dialog changes its preview when the context changes.  It
 ;; has two text fields (a model name with completions, extra arguments
 ;; that send with RET) and an Archive button that shows a toast with an
@@ -26,6 +27,10 @@
 (defconst rary-panel-demo--icons
   (expand-file-name "../icons/" (file-name-directory (or load-file-name buffer-file-name)))
   "Directory of the icons of rary.")
+
+(defconst rary-panel-demo--root
+  (expand-file-name "../" (file-name-directory (or load-file-name buffer-file-name)))
+  "Root directory of rary.")
 
 (defun rary-panel-demo--preview (context)
   "Return the prompt preview for the CONTEXT value."
@@ -143,6 +148,38 @@ The choice list has :radio nil: the rows of a menu, with no radio mark."
        (when (eq action 'run)
          (message "Run %s" (alist-get 'action values)))))))
 
+(defun rary-panel-demo-drawing ()
+  "Show a drawing picker: image tiles, and a library of images with thumbnails.
+The images are SVG and PNG files of rary in their own colors.  The last
+file does not exist: its tile and its row show an empty box."
+  (interactive)
+  (let* ((file (lambda (name) (expand-file-name name rary-panel-demo--root)))
+         (images `((fountain "Fountain" ,(funcall file "examples/assets/fountain-0.svg"))
+                   (flag "Flag" ,(funcall file "examples/assets/flag-0.svg"))
+                   (logo "Logo" ,(funcall file "docs/logo.svg"))
+                   (board "Board" ,(funcall file "docs/board.png"))
+                   (missing "Missing" ,(funcall file "examples/assets/missing.svg")))))
+    (rary-show-panel
+     (list :title "Drawing of the card"
+           :subtitle "Pick an image for \"Refactor the parser\"."
+           :width 460
+           :sections
+           `((:label "Drawing"
+              :items ((:type chips :key drawing :value fountain
+                       :options ,(mapcar (lambda (i) (list :value (nth 0 i) :label (nth 1 i) :image (nth 2 i)))
+                                         images))))
+             (:label "Library"
+              :items ((:type choice :key library :value fountain
+                       :rows ,(mapcar (lambda (i) (list :value (nth 0 i) :title (nth 1 i)
+                                                        :detail (file-name-nondirectory (nth 2 i))
+                                                        :image (nth 2 i)))
+                                      images)))))
+           :buttons '((:key cancel-button :label "Cancel" :hint "Esc")
+                      (:key pick :label "Use" :hint "RET" :primary t)))
+     (lambda (action values)
+       (when (eq action 'pick)
+         (message "Drawing %s" (alist-get 'drawing values)))))))
+
 (defun rary-panel-demo-help (&rest _)
   "Show the help panel with the keys of the demo."
   (interactive)
@@ -154,6 +191,7 @@ The choice list has :radio nil: the rows of a menu, with no radio mark."
                       :items ((:type keys :rows (("s" . "Send dialog, centered")
                                                  ("a" . "Send dialog next to the selected card")
                                                  ("m" . "Menu of actions next to the selected card")
+                                                 ("d" . "Drawing picker with images")
                                                  ("?" . "This help")
                                                  ("E" . "Empty the board")))))
                      (:label "In a panel"
@@ -182,6 +220,7 @@ The choice list has :radio nil: the rows of a menu, with no radio mark."
   "s" #'rary-panel-demo-send
   "a" #'rary-panel-demo-send-here
   "m" #'rary-panel-demo-more
+  "d" #'rary-panel-demo-drawing
   "?" #'rary-panel-demo-help
   "E" #'rary-panel-demo-empty)
 

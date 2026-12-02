@@ -20,6 +20,9 @@ pub struct Row {
     pub icon: Option<Rc<Image>>,
     /// A dot of this color #xRRGGBB in the place of the icon, when there is no icon.
     pub color: Option<u32>,
+    /// A square thumbnail in the colors of the image, in the place of the icon. Some(None):
+    /// the file cannot be read, an empty box shows.
+    pub image: Option<Option<Rc<Image>>>,
     /// A short pill at the right. Empty: none.
     pub badge: String,
     pub disabled: bool,
@@ -36,6 +39,9 @@ pub struct Chip {
     /// A card drawn by the node code: when an option of the item has one, the item is a grid of
     /// tiles, each with the small drawing of its card and its label under it.
     pub node: Option<Sample>,
+    /// An image in its own colors in the place of the card of NODE: the option is a tile.
+    /// Some(None): the file cannot be read, an empty box shows.
+    pub image: Option<Option<Rc<Image>>>,
 }
 
 /// A card that a panel draws with the code of the nodes: the node (its box gives the size
@@ -327,6 +333,9 @@ const TILE_R: f64 = 8.0;
 const TILE_GAP: f64 = 8.0;
 const TILE_ROW_GAP: f64 = 10.0;
 const TILE_LABEL_GAP: f64 = 4.0;
+/// The thumbnail of a choice row, and the corner radius of an empty image box.
+const ROW_THUMB: f64 = 24.0;
+const IMAGE_R: f64 = 4.0;
 /// The icon of a segment or of a button of a buttons item.
 const SEG_ICON: f64 = 16.0;
 /// The buttons of a buttons item: height and side padding.
@@ -407,6 +416,26 @@ enum Op {
     Disc(f64, f64, f64, u32),
     /// An image of whole pixels in the box [X Y W H] with rounded corners: radius, opacity.
     Image([f64; 4], f64, ImageSurface, f64),
+    /// An image file in its own colors in the box [X Y W H], with an opacity.
+    Picture([f64; 4], Rc<Image>, f64),
+}
+
+/// The steps of IMAGE in its own colors, centered in the box B with its proportions, with
+/// the opacity A. For None (the file cannot be read): an empty box in the ink C, the look of
+/// a missing image of a card body.
+fn picture(ops: &mut Vec<Op>, image: &Option<Rc<Image>>, [x, y, w, h]: [f64; 4], a: f64, fill: u32, c: u32) {
+    match image {
+        Some(img) => {
+            let (iw, ih) = img.size();
+            let k = (w / iw).min(h / ih);
+            let (pw, ph) = (iw * k, ih * k);
+            ops.push(Op::Picture([x + (w - pw) / 2.0, y + (h - ph) / 2.0, pw, ph], img.clone(), a));
+        }
+        None => {
+            ops.push(Op::Fill([x, y, w, h], IMAGE_R, c, 0.05 * a));
+            ops.push(Op::Stroke([x, y, w, h], IMAGE_R, mix(fill, c, 0.22 * a), 1.0));
+        }
+    }
 }
 
 /// What the display list depends on, besides the panel.
@@ -640,7 +669,8 @@ impl Scene {
                         let vis = rows.len().min(MAX_ROWS);
                         let first = (*scroll).min(rows.len() - vis);
                         // When a row has an icon or a dot, all titles start after its place.
-                        let lead = rows.iter().any(|r| r.icon.is_some() || r.color.is_some());
+                        let lead = rows.iter().any(|r| r.icon.is_some() || r.color.is_some() || r.image.is_some());
+                        let lead_w = if rows.iter().any(|r| r.image.is_some()) { ROW_THUMB } else { ROW_ICON };
                         let top = y;
                         for (i, r) in rows.iter().enumerate().skip(first).take(vis) {
                             let b = [x0, y, cw, rh];
@@ -667,7 +697,10 @@ impl Scene {
                                 ops.push(Op::Stroke([rx - RADIO / 2.0, cy - RADIO / 2.0, RADIO, RADIO], RADIO / 2.0, ink, 1.5));
                             }
                             let mut x = x0 + ROW_PAD + if *radio { RADIO + 10.0 } else { 0.0 };
-                            if let Some(icon) = &r.icon {
+                            if let Some(image) = &r.image {
+                                let tb = [x, (cy - ROW_THUMB / 2.0).round(), ROW_THUMB, ROW_THUMB];
+                                picture(&mut ops, image, tb, if r.disabled { 0.45 } else { 1.0 }, t.fill, t.text);
+                            } else if let Some(icon) = &r.icon {
                                 ops.push(Op::Icon([x, (cy - ROW_ICON / 2.0).round(), ROW_ICON, ROW_ICON], icon.clone(), if r.disabled { dim_ink } else { t.text }));
                             } else if let Some(c) = r.color {
                                 // A thin rim keeps a dot of the fill color in view.
@@ -677,7 +710,7 @@ impl Scene {
                                 ops.push(Op::Disc(dx, dy, DOT / 2.0 - 1.0, c));
                             }
                             if lead {
-                                x += ROW_ICON + 8.0;
+                                x += lead_w + 8.0;
                             }
                             let mut right = x0 + cw - ROW_PAD;
                             if !r.badge.is_empty() {
@@ -715,7 +748,7 @@ impl Scene {
                             ops.push(Op::Fill([x0 + cw + 6.0, by.round(), 3.0, bh.round()], 1.5, mix(t.fill, t.text, 0.3), 1.0));
                         }
                     }
-                    Item::Chips { options, selected } if options.iter().any(|o| o.node.is_some()) => {
+                    Item::Chips { options, selected } if options.iter().any(|o| o.node.is_some() || o.image.is_some()) => {
                         // Tiles of the same width in rows: the drawing of the card, the label under it.
                         let tw = options
                             .iter()
@@ -730,8 +763,12 @@ impl Scene {
                             let b = [bx, by, tw, TILE_H];
                             let sel = *selected == Some(k);
                             let hov = on(Part::Chip, k) && !o.disabled;
-                            if let Some(img) = o.node.as_ref().and_then(|sm| self.sample(sm, tw, TILE_H, TILE_MARGIN, false)) {
-                                ops.push(Op::Image(b, TILE_R, img, if o.disabled { 0.45 } else { 1.0 }));
+                            let a = if o.disabled { 0.45 } else { 1.0 };
+                            if let Some(image) = &o.image {
+                                let m = TILE_MARGIN;
+                                picture(&mut ops, image, [bx + m, by + m, tw - 2.0 * m, TILE_H - 2.0 * m], a, t.fill, t.text);
+                            } else if let Some(img) = o.node.as_ref().and_then(|sm| self.sample(sm, tw, TILE_H, TILE_MARGIN, false)) {
+                                ops.push(Op::Image(b, TILE_R, img, a));
                             }
                             let edge = if sel {
                                 t.selection
@@ -1636,6 +1673,10 @@ fn draw_ops(cr: &Context, ops: &[Op], x: f64, y: f64, s: f64, k: f64) -> Result<
                 cr.paint_with_alpha(*a)?;
                 cr.restore()?;
             }
+            Op::Picture([bx, by, bw, bh], img, a) => {
+                let (px, py) = (at(*bx, x).round(), at(*by, y).round());
+                image::draw_box(cr, img, [px, py, (bw * s).round().max(1.0), (bh * s).round().max(1.0)], *a)?;
+            }
         }
     }
     Ok(())
@@ -1674,11 +1715,11 @@ mod tests {
     }
 
     fn row(title: &str, detail: &str, badge: &str) -> Row {
-        Row { title: title.into(), detail: detail.into(), icon: None, color: None, badge: badge.into(), disabled: false }
+        Row { title: title.into(), detail: detail.into(), icon: None, color: None, image: None, badge: badge.into(), disabled: false }
     }
 
     fn chips(labels: &[&str], selected: usize) -> Item {
-        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false, color: None, icon: None, node: None }).collect(), selected: Some(selected) }
+        Item::Chips { options: labels.iter().map(|l| Chip { label: (*l).into(), disabled: false, color: None, icon: None, node: None, image: None }).collect(), selected: Some(selected) }
     }
 
     /// The send dialog of the README: a choice, chips, a toggle, a code text and two buttons.
@@ -2071,7 +2112,7 @@ mod tests {
         let t = Theme::default();
         let card = |color: Option<u32>| Node { id: "x".into(), x: 0.0, y: 0.0, w: 200.0, h: 120.0, title: "Title".into(), markup: "Text".into(), kind: NodeKind::Card, color, footer: String::new() };
         let rail = style::Style { outline: Some(style::Outline::Rail), color: Some(0xe11d48), ..Default::default() };
-        let tile = |label: &str, style: Option<style::Style>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: Some(Sample { node: card(None), style, theme: None, pattern: None }) };
+        let tile = |label: &str, style: Option<style::Style>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: Some(Sample { node: card(None), style, theme: None, pattern: None }), image: None };
         // A tile with a look of its own: a dark theme with no pattern.
         let night = 0x1b1c20;
         let dark = Chip { node: Some(Sample { theme: Some(Theme { background: night, ..Theme::default() }), pattern: Some(Pattern::None), ..tile("Dark", None).node.unwrap() }), ..tile("Dark", None) };
@@ -2099,7 +2140,7 @@ mod tests {
                 label: "Outline".into(),
                 items: vec![
                     Item::Chips { options: vec![tile("None", None), tile("Rail", Some(rail)), dark], selected: Some(1) },
-                    Item::Chips { options: vec![Chip { label: String::new(), disabled: false, color: None, icon: check, node: None }], selected: None },
+                    Item::Chips { options: vec![Chip { label: String::new(), disabled: false, color: None, icon: check, node: None, image: None }], selected: None },
                 ],
             },
         ];
@@ -2140,6 +2181,61 @@ mod tests {
         s.chrome.set_panel(p2);
         assert_eq!(render(&mut s, 900, 700), px);
         assert_eq!(SAMPLES.with(|c| c.borrow().1.len()), n);
+    }
+
+    /// An SVG file of a green square in the temporary directory.
+    fn green_svg() -> std::path::PathBuf {
+        let f = std::env::temp_dir().join(format!("rary-panel-{}-green.svg", std::process::id()));
+        std::fs::write(&f, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#16a34a"/></svg>"##).unwrap();
+        f
+    }
+
+    #[test]
+    fn image_tiles_and_row_thumbnails_draw_the_colors_of_the_image() {
+        const GREEN: u32 = 0x16a34a;
+        let green = image::load(&green_svg());
+        assert!(green.is_some());
+        let t = Theme::default();
+        let tile = |label: &str, image: Option<Rc<Image>>| Chip { label: label.into(), disabled: false, color: None, icon: None, node: None, image: Some(image) };
+        let mut s = Scene::default();
+        let mut p = send_panel(None);
+        p.focus = None;
+        p.sections.truncate(2);
+        p.sections[0].items[0] = Item::Choice { rows: vec![Row { image: Some(green.clone()), ..row("Green", "", "") }, Row { image: Some(None), ..row("Missing", "", "") }, row("Plain", "", "")], selected: None, scroll: 0, radio: false };
+        p.sections[1].items[0] = Item::Chips { options: vec![tile("Green", green.clone()), tile("Missing", None)], selected: Some(0) };
+        s.chrome.set_panel(Some(p));
+        let px = render(&mut s, 900, 700);
+        let hits = s.chrome.panel_map.clone().unwrap().1;
+        let hit = |spot: Spot| hits.iter().find(|h| h.0 == spot).map(|h| h.1).unwrap();
+        let area = |b: [f64; 4]| (b[1] as usize..b[3] as usize).flat_map(|y| (b[0] as usize..b[2] as usize).map(move |x| (x, y))).map(|(x, y)| px[y * 900 + x]).collect::<Vec<_>>();
+        let greens = |b: [f64; 4]| area(b).iter().filter(|&&p| near(p, GREEN, 2)).count();
+        // The tile draws the image in its own green with its proportions 2:1, fitted in the
+        // drawing zone of the tile (TILE_W - 12 x TILE_H - 12 = 60 x 36): 60 x 30, centered.
+        let gt = hit((Part::Chip, 1, 0));
+        let n = greens([gt[0], gt[1], gt[2], gt[1] + TILE_H]);
+        assert!((1700..=1800).contains(&n), "{n}");
+        let (cx, cy) = (((gt[0] + gt[2]) / 2.0) as usize, (gt[1] + TILE_H / 2.0) as usize);
+        assert!(near(px[cy * 900 + cx], GREEN, 2));
+        assert!(!near(px[(gt[1] + TILE_MARGIN + 1.0) as usize * 900 + cx], GREEN, 2));
+        // The selected tile keeps its border in the selection color, and both tiles hit.
+        let x = ((gt[0] + gt[2]) / 2.0) as usize;
+        assert!(near(px[(gt[1] + 1.0) as usize * 900 + x], t.selection, 8));
+        // A missing file: an empty box in the drawing zone, no green.
+        let mt = hit((Part::Chip, 1, 1));
+        let zone = [mt[0] + TILE_MARGIN + 2.0, mt[1] + TILE_MARGIN + 2.0, mt[2] - TILE_MARGIN - 2.0, mt[1] + TILE_H - TILE_MARGIN - 2.0];
+        assert_eq!(greens([mt[0], mt[1], mt[2], mt[1] + TILE_H]), 0);
+        assert!(area(zone).iter().all(|&p| !near(p, t.fill, 1)));
+        // The row thumbnail: the green in a square of ROW_THUMB in the place of the icon,
+        // and the titles of all rows start after it.
+        let r0 = hit((Part::Row, 0, 0));
+        let lead = [r0[0] + ROW_PAD, r0[1], r0[0] + ROW_PAD + ROW_THUMB, r0[3]];
+        let n = greens(lead);
+        assert!((ROW_THUMB as usize * 10..=ROW_THUMB as usize * 12).contains(&n), "{n}");
+        assert_eq!(greens([lead[2], r0[1], r0[2], r0[3]]), 0);
+        let r1 = hit((Part::Row, 0, 1));
+        assert!(area([r1[0] + ROW_PAD + 4.0, r1[1] + 12.0, r1[0] + ROW_PAD + ROW_THUMB - 4.0, r1[1] + ROW_H - 12.0]).iter().all(|&p| !near(p, t.fill, 1)));
+        let r2 = hit((Part::Row, 0, 2));
+        assert!(area([r2[0] + ROW_PAD, r2[1] + 4.0, r2[0] + ROW_PAD + ROW_THUMB + 8.0, r2[1] + ROW_H - 4.0]).iter().all(|&p| near(p, t.fill, 1)));
     }
 
     #[test]

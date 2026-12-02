@@ -7,6 +7,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Panels: the chips option key `:image` and the choice row key `:image`, an absolute SVG, PNG, JPEG or GIF file name. An option with `:image` is a tile that shows the image in its own colors, centered with its proportions, with its label under it; select, hover, focus and keys work as for a card tile. A row with `:image` shows a square thumbnail of 24 logical pixels in the colors of the image in the place of its icon. A file that cannot be read shows an empty box, with no error. The images come from the image cache of the module. Module: an optional sixth element IMAGE of a chip and a seventh element IMAGE of a choice row.
+
 - Panels: the spec key `:columns`, a list of column widths, and the section key `:column`. The sections go in columns side by side, and the columns give the panel width: a wide editor fits the screen without a scroll. Module: an optional tenth element COLUMNS of the panel and a third element COLUMN of a section.
 - Panels: the item `(:type preview :node NODE :height H)`, a card that the node code draws (with its style, the theme and the pattern of the board) at the zoom that fits it. NODE is a node plist (`:title`, `:text`, `:format`, `:color`, `:style`, `:footer`, `:data`, `:w`, `:h`).
 - Panels: the chips option keys `:node` and `:icon`. With `:node`, the item is a grid of tiles: each tile is a small drawing of its card with its label under it, and the selected tile has a border in the selection color. `:icon` draws an icon before the label, or an icon segment with the label `""`. Module: the optional elements ICON and SAMPLE of a chip.

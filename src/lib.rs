@@ -257,6 +257,15 @@ fn icon(v: Value<'_>) -> Result<(Option<std::rc::Rc<image::Image>>, bool)> {
     Ok((icon.clone(), file.is_none() || icon.is_some()))
 }
 
+/// The image of the file name V for a tile or a row thumbnail: None for nil, Some(None) when
+/// the file cannot be read (an empty box shows). And false when the file cannot be read.
+fn picture(v: Value<'_>) -> Result<(Option<Option<std::rc::Rc<image::Image>>>, bool)> {
+    let file = v.into_rust::<Option<String>>()?;
+    let image = file.as_ref().map(|f| image::load(std::path::Path::new(f)));
+    let read = image.as_ref().is_none_or(|i| i.is_some());
+    Ok((image, read))
+}
+
 /// The index V (nil or an integer below LEN).
 fn index(v: Value<'_>, len: usize, what: &str) -> Result<Option<usize>> {
     match v.into_rust::<Option<i64>>()? {
@@ -278,14 +287,18 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             let r: Vector = v.get(1)?;
             let rows = (0..r.len())
                 .map(|i| {
-                    let r = sized(r.get(i)?, 6, "Choice row")?;
+                    // IMAGE, the seventh element, is optional.
+                    let r: Vector = r.get(i)?;
+                    let r = if r.len() == 7 { r } else { sized(r, 6, "Choice row")? };
                     let (icon, read) = icon(r.get(2)?)?;
-                    ok &= read;
+                    let (image, read_image) = if r.len() == 7 { picture(r.get(6)?)? } else { (None, true) };
+                    ok &= read && read_image;
                     Ok(panel::Row {
                         title: r.get(0)?,
                         detail: r.get(1)?,
                         icon,
                         color: r.get::<Option<Value>>(5)?.map(color).transpose()?,
+                        image,
                         badge: r.get(3)?,
                         disabled: r.get::<Value>(4)?.is_not_nil(),
                     })
@@ -304,21 +317,23 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             let o: Vector = v.get(1)?;
             let options = (0..o.len())
                 .map(|i| {
-                    // ICON and NODE, the fourth and fifth elements, are optional.
+                    // ICON and NODE, the fourth and fifth elements, and IMAGE, the sixth, are optional.
                     let o: Vector = o.get(i)?;
-                    let o = if o.len() == 5 { o } else { sized(o, 3, "Chip")? };
-                    let (icon, read) = if o.len() == 5 { icon(o.get(3)?)? } else { (None, true) };
+                    let o = if o.len() == 5 || o.len() == 6 { o } else { sized(o, 3, "Chip")? };
+                    let (icon, read) = if o.len() >= 5 { icon(o.get(3)?)? } else { (None, true) };
                     let node = match o.len() {
-                        5 => o.get::<Option<Vector>>(4)?.map(sample).transpose()?,
+                        5 | 6 => o.get::<Option<Vector>>(4)?.map(sample).transpose()?,
                         _ => None,
                     };
-                    ok &= read && node.as_ref().is_none_or(|n| n.1);
+                    let (image, read_image) = if o.len() == 6 { picture(o.get(5)?)? } else { (None, true) };
+                    ok &= read && read_image && node.as_ref().is_none_or(|n| n.1);
                     Ok(panel::Chip {
                         label: o.get(0)?,
                         disabled: o.get::<Value>(1)?.is_not_nil(),
                         color: o.get::<Option<Value>>(2)?.map(color).transpose()?,
                         icon,
                         node: node.map(|n| n.0),
+                        image,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

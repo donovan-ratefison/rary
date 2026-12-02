@@ -160,12 +160,12 @@ PART is a string as `rary-panel--spot' gives it."
             (should (rary-show-panel menu #'cb))
             (should (rary-show-panel (rary-panel-test--spec) #'cb)))
           (should (equal (mapcar (lambda (v) (aref (aref (aref (aref v 5) 0) 1) 0)) (nreverse sent))
-                         '(["choice" [["Archive" "" nil "" nil #x2563eb] ["Delete" "" nil "" nil #xff0000]]
+                         '(["choice" [["Archive" "" nil "" nil #x2563eb nil] ["Delete" "" nil "" nil #xff0000 nil]]
                             nil 0 nil]
-                           ["choice" [["claude" "Continues conversation c3039ab9" nil "idle" nil nil]
-                                      ["pi" "New conversation" nil "" nil nil]
-                                      ["Off" "" nil "" t nil]
-                                      ["Custom..." "" nil "" nil nil]]
+                           ["choice" [["claude" "Continues conversation c3039ab9" nil "idle" nil nil nil]
+                                      ["pi" "New conversation" nil "" nil nil nil]
+                                      ["Off" "" nil "" t nil nil]
+                                      ["Custom..." "" nil "" nil nil nil]]
                             0 0 t]))))
         ;; An anchored panel needs a node of the board.
         (should (rary-show-panel (rary-panel-test--spec :anchor "a") #'cb))
@@ -713,7 +713,7 @@ The keys of PLIST go in the name field."
                    (lambda (b v) (push v sent) (funcall real b v))))
           (should (rary-show-panel spec #'cb)))
         (should (equal (aref (aref (aref (car sent) 5) 0) 1)
-                       [["chips" [["" nil #xe11d48 nil nil] ["Teal" nil #x0d9488 nil nil] ["None" nil nil nil nil]] nil]]))
+                       [["chips" [["" nil #xe11d48 nil nil nil] ["Teal" nil #x0d9488 nil nil nil] ["None" nil nil nil nil nil]] nil]]))
         (when (fboundp 'rary-core-render)
           (let ((xy (rary-panel-test--find "chip" 0 0)))
             (should xy)
@@ -796,7 +796,7 @@ The keys of PLIST go in the name field."
             ;; :background nil is the background of the palette of the board.
             (should (equal (aref plain 2) (rary--look-palette)))
             (should-not (aref plain 3)))
-          (should (equal (aref (aref (aref (aref sec2 1) 1) 1) 0) (vector "" nil nil icon nil))))
+          (should (equal (aref (aref (aref (aref sec2 1) 1) 1) 0) (vector "" nil nil icon nil nil))))
         ;; The key of a button of a buttons item: the panel stays.
         (rary-panel-test--key "u")
         (should (equal (car calls) '(up ((outline . none) (icon)))))
@@ -814,6 +814,35 @@ The keys of PLIST go in the name field."
           (should-not (rary-panel-test--find "action" 1 1))
           (rary-panel-test--click (rary-panel-test--find "chip" 2 1))
           (should (eq (alist-get 'outline (rary-panel-values)) 'rail)))))))
+
+;; :image of an option (a tile) and of a row (a thumbnail): the checks, the
+;; module vector, and a file that cannot be read (no error, the return is nil).
+(ert-deftest rary-panel-test-image ()
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (let* ((svg (expand-file-name "examples/assets/tree.svg" rary--directory))
+             (item (lambda (image)
+                     `(:title "A" :sections ((:items ((:type chips :key c :options ((:value a :label "A" :image ,image)))
+                                                      (:type choice :key r :rows ((:value a :title "A" :image ,image))))))))))
+        (dolist (bad (list 3 "tree.svg" "/tmp/tree.txt" "/tmp/tree"))
+          (should-error (rary-show-panel `(:title "A" :sections ((:items ((:type chips :key c :options ((:value a :label "A" :image ,bad)))))))
+                                         #'cb))
+          (should-error (rary-show-panel `(:title "A" :sections ((:items ((:type choice :key c :rows ((:value a :title "A" :image ,bad)))))))
+                                         #'cb)))
+        (should (string-match-p "absolute file name"
+                                (cadr (should-error (rary-show-panel (funcall item "tree.svg") #'cb)))))
+        (should-error (rary-show-panel `(:title "A" :sections ((:items ((:type chips :key c :options ((:value a :label "A" :image ,svg :node (:title "x")))))))) #'cb))
+        (let ((sent nil)
+              (real (symbol-function 'rary-core-set-panel)))
+          (cl-letf (((symbol-function 'rary-core-set-panel)
+                     (lambda (b v) (push v sent) (funcall real b v))))
+            (should (eq (rary-show-panel (funcall item svg) #'cb) t))
+            (let ((items (aref (aref (aref (car sent) 5) 0) 1)))
+              (should (equal (aref (aref (aref items 0) 1) 0) (vector "A" nil nil nil nil svg)))
+              (should (equal (aref (aref (aref items 1) 1) 0) (vector "A" "" nil "" nil nil svg))))
+            ;; A missing file: an empty box, no error, and the return is nil.
+            (should-not (rary-show-panel (funcall item "/nonexistent/tree.PNG") #'cb))
+            (should (rary-panel))))))))
 
 ;; A field with :list is the search field of a choice list: the arrows
 ;; select its rows during the edit, RET with :submit presses the primary

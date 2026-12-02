@@ -696,8 +696,8 @@ The items:
 
 | Item | Look |
 |---|---|
-| `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :color C :badge S :disabled BOOL)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). `:color`, a color name such as `"#2563eb"` or `"orange"`, shows a filled dot of that color in the place of the icon, for example the color of a tag; `:icon` wins when both are set. A thin rim keeps a white or a black dot in view on a light and a dark panel. When a row of the list has an icon or a dot, the titles of all its rows start after that place. 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark, and the selected row has the light hover fill in place of the fill of a radio list. |
-| `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :color C :icon FILE :node NODE :disabled BOOL)`. `:color`, a color name or nil, shows a dot of that color before the label; an option with the label `""` is a color swatch. `:icon`, an absolute SVG or PNG file name, shows the icon in the ink of the label before it; with the label `""` the option is an icon segment. `:node`, a node plist (below), makes the item a grid of tiles: each tile shows a small drawing of its card (the real card drawing, with the text as bars) on the board background, and its label under it; the selected tile has a border in the selection color. Use tiles when an option is a look: the user sees what he picks. |
+| `(:type choice :key K :rows ROWS :value V :radio BOOL)` | Selectable rows with a radio mark. A row is a plist `(:value V :title S :detail S :icon FILE :color C :badge S :disabled BOOL :image FILE)`: `:detail` is a second line in the dim color, `:badge` a short pill at the right (for example `"running"` or `"2 queued"`). `:color`, a color name such as `"#2563eb"` or `"orange"`, shows a filled dot of that color in the place of the icon, for example the color of a tag; `:icon` wins when both are set. A thin rim keeps a white or a black dot in view on a light and a dark panel. `:image`, an absolute SVG, PNG, JPEG or GIF file name, shows a square thumbnail of 24 logical pixels in the colors of the image in the place of the icon (it wins over `:icon` and `:color`). When a row of the list has an icon, a dot or a thumbnail, the titles of all its rows start after that place. 12 rows show, then the list scrolls (wheel, keys). With `:radio nil` the rows are the rows of a menu (as in a command menu): no radio mark, and the selected row has the light hover fill in place of the fill of a radio list. |
+| `(:type chips :key K :options OPTIONS :value V)` | A segmented control on one line, on more lines when it is too wide. An option is a plist `(:value V :label S :color C :icon FILE :node NODE :image FILE :disabled BOOL)`. `:color`, a color name or nil, shows a dot of that color before the label; an option with the label `""` is a color swatch. `:icon`, an absolute SVG or PNG file name, shows the icon in the ink of the label before it; with the label `""` the option is an icon segment. `:node`, a node plist (below), makes the item a grid of tiles: each tile shows a small drawing of its card (the real card drawing, with the text as bars) on the board background, and its label under it; the selected tile has a border in the selection color. `:image`, an absolute SVG, PNG, JPEG or GIF file name, also makes the item a grid of tiles: the tile shows the image in its own colors (not in the ink of the label), centered in the tile with its proportions, in place of a card. An option has `:node` or `:image`, not the two. Use tiles when an option is a look: the user sees what he picks. |
 | `(:type preview :node NODE :height H)` | A card on a piece of the board background, `H` logical pixels high (20 to 2000, default 180) and as wide as its column. The node code draws it, with its style, at the zoom that fits it (1 at most): it is the same card as on the board. |
 | `(:type buttons :buttons BUTTONS)` | A row of small buttons in the body. A button is a plist `(:key SYM :label S :icon FILE :hint S :disabled BOOL)`. A click calls CALLBACK with the key of the button and the values, and the panel stays (the client can update it). A `:hint` of one character is also a key. The keys `cancel` and `change` are not allowed. |
 | `(:type toggle :key K :label S :detail S :value BOOL)` | A switch with a label and a dim detail. |
@@ -745,6 +745,30 @@ with the background and its pattern at their real size around it.
                                   (:value rail :label "Rail" :node (:w 120 :h 76 :style (:outline rail)))
                                   (:value dashed :label "Dashed" :node (:w 120 :h 76 :style (:outline dashed)))))))))
  (lambda (action values) (message "%S %S" action values)))
+```
+
+An image tile and a row thumbnail show an image file in its own
+colors, for example the drawing of an entry. A file that cannot be
+read (no file, a bad file) shows an empty box with a thin border, as a
+missing image in the text of a card, and the panel shows with no
+error: `rary-show-panel` then returns nil. A bad `:image` value (not a
+string, a relative file name, an other extension) is an error. The
+images come from the image cache of the module: a file that changes
+on disk shows again.
+
+```elisp
+(let ((dir "/home/me/sprites/"))
+  (rary-show-panel
+   `(:title "Drawing"
+     :sections ((:label "Drawing"
+                 :items ((:type chips :key drawing :value tree
+                          :options ((:value tree :label "Tree" :image ,(concat dir "tree.svg"))
+                                    (:value home :label "Home" :image ,(concat dir "home.png"))))))
+                (:label "Library"
+                 :items ((:type choice :key pick :radio nil
+                          :rows ((:value tree :title "Tree" :detail "tree.svg" :image ,(concat dir "tree.svg"))
+                                 (:value home :title "Home" :detail "home.png" :image ,(concat dir "home.png"))))))))
+   (lambda (action values) (message "%S %S" action values))))
 ```
 
 CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
@@ -2190,9 +2214,12 @@ contract between Emacs Lisp and the module is in
 
 ### Boards
 
-- A panel has no text field: a value such as `custom` goes back to the
-  client, which asks for the text. A panel taller than the canvas is cut
-  at the bottom, and a choice list shows 12 rows at most.
+- A choice list shows 12 rows, then it scrolls in place. A panel
+  taller than the canvas keeps its header and its buttons, and its
+  sections scroll.
+- An image tile and a row thumbnail have a fixed size: the drawing
+  zone of a tile is 36 logical pixels high (as wide as the tile less
+  12), a thumbnail is 24 x 24. A GIF shows its first frame.
 - The zoom range is 0.1 to 4.0 for all boards.
 - A copied node keeps its source file name as it is. A relative name
   is relative to the board directory: a paste into a board in another
