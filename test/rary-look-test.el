@@ -379,5 +379,33 @@
       (switch-to-buffer old)
       (kill-buffer buf))))
 
+(ert-deftest rary-look-test-appearance-changed-hook ()
+  (rary-look-test--with-board
+    (let (looks)
+      (add-hook 'rary-appearance-changed-hook (lambda () (push (rary-dark-p) looks)) nil t)
+      ;; In batch, auto is the light default theme: light keeps the look.
+      (rary-set-appearance 'light)
+      (should-not looks)
+      (rary-set-appearance 'dark)
+      (should (equal looks '(t)))
+      (rary-toggle-appearance)
+      (should (equal looks '(nil t)))
+      ;; The same look again, a background or a font change: no run.
+      (rary-set-appearance 'auto)
+      (rary-set-background :pattern 'grid)
+      (rary-refresh-theme)
+      (should (equal looks '(nil t)))
+      ;; In auto, a theme change that gives a dark look runs it.
+      (let ((rary-theme-function (lambda () (let ((v (copy-sequence rary--dark-theme)))
+                                              (aset v 7 (aref rary--default-theme 7))
+                                              v))))
+        (rary--theme-changed))
+      (should (equal looks '(t nil t)))
+      ;; The hook runs in the board buffer.
+      (let (buffers)
+        (add-hook 'rary-appearance-changed-hook (lambda () (push (current-buffer) buffers)) nil t)
+        (with-temp-buffer (with-current-buffer buf (rary-set-appearance 'light)))
+        (should (equal buffers (list buf)))))))
+
 (provide 'rary-look-test)
 ;;; rary-look-test.el ends here

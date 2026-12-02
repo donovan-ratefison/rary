@@ -1941,6 +1941,12 @@ shows a tone of the same hue: a darker one on a light board, a less
 bright one on a dark board (a contrast of 3 to 6.5).
 `rary-exact-colors` turns the tone off.
 
+`rary-appearance-changed-hook` runs in the board buffer after each
+change of the light or dark look: `rary-set-appearance`, the button,
+`T`, and a change of the Emacs theme in the appearance `auto`. A change
+that keeps the look (for example from `auto` to `light` in a light Emacs
+theme) does not run it. `(rary-dark-p)` gives the new look.
+
 The board file keeps the appearance, the background and the edge
 colors. The background change is an undo step, the appearance is not.
 Set `rary-appearance-button` to nil to hide the button (with
@@ -2233,7 +2239,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Edges and linking | `(rary-link)`, `(rary-link-new-node)`, `rary-default-edge-kind`, `rary-flow-style` |
 | Backdrop, decor and HUD | `(rary-set-backdrop RECTS)`, `(rary-set-decor ITEMS)`, `(rary-set-hud ITEMS)`, `(rary-set-hud-style OUTLINE WIDTH)` |
 | Text look | `(rary-set-image-label-style &rest PLIST)`, `(rary-set-caption-style &rest PLIST)`, `(rary-set-text-min-px PX)`, `(rary-refresh-theme)` |
-| Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-dark-p &optional PALETTE)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
+| Appearance and background | `(rary-set-appearance APPEARANCE)`, `(rary-appearance)`, `(rary-dark-p &optional PALETTE)`, `(rary-toggle-appearance)`, `(rary-set-background &key COLOR PATTERN)`, `(rary-background)`, `(rary-set-edge-color COLOR)`, `rary-board-changed-hook`, `rary-appearance-changed-hook`, `rary-appearance-button`, `rary-background-colors` |
 | Action bar | `(rary-actions-show ID)`, `(rary-actions-hide &optional NOW)`, `(rary-actions-edit ID)`, `rary-action-bar`, `rary-node-actions-functions`, `rary-node-actions-filter-functions`, `rary-action-bar-functions` |
 | Images | `(rary-insert-image FILE &optional X Y)`, `(rary-image-add FILES &optional X Y)`, `(rary-image-paste &optional X Y)`, `(rary-image-yank &optional X Y)`, `(rary-image-replace ID FILE)`, `(rary-image-view ID)`, `(rary-image-import FILE)`, `(rary-image-directory &optional MAKE)`, `(rary-image-p FILE)`, `(rary-image-insert-into-card ID FILE)`, `(rary-image-edit-insert FILE)`, `(rary-image-edit-yank)`, `(rary-clean-assets &optional CONFIRM)`, `(rary-image-unused-assets)`, `(rary-image-files NODE)`, `rary-image-assets-directory` |
 | Groups | `(rary-group &optional IDS TITLE)`, `(rary-new-group &optional X Y TITLE)`, `(rary-ungroup &optional IDS)`, `(rary-group-select-members &optional ID)`, `(rary-group-p NODE)`, `(rary-group-parent NODE)`, `(rary-group-members ID &optional DEEP)` |

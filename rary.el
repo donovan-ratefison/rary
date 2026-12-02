@@ -689,6 +689,17 @@ The settings are the appearance (`rary-set-appearance') and the
 background (`rary-set-background').  The hook runs in the board
 buffer.  `rary-file-mode' uses it to mark the buffer modified.")
 
+(defvar rary-appearance-changed-hook nil
+  "Normal hook run after a change of the light or dark look of a board.
+It runs in the board buffer when `rary-dark-p' changes: after
+`rary-set-appearance', `rary-toggle-appearance' (the sun and moon
+button, the key \\`T'), and in the appearance `auto' after a change of
+the Emacs theme.  A change that keeps the look (for example `auto' to
+`light' in a light Emacs theme) does not run it.")
+
+(defvar-local rary--dark 'unknown
+  "The value of `rary-dark-p' at the last `rary-refresh-theme', or `unknown'.")
+
 (defvar rary--bulk nil
   "When non-nil, mutations do not update the module and do not record undo.
 Bind it around many mutations, then call `rary--sync'.")
@@ -1225,7 +1236,8 @@ palette in the `light' and `dark' appearances (see
 `rary-set-appearance').  Call it after a change of
 `rary-theme-function', `rary-exact-colors', `rary-flow-style' or
 `rary-appearance-button', for example a buffer-local theme function in
-a mode derived from `rary-mode'."
+a mode derived from `rary-mode'.  Run `rary-appearance-changed-hook'
+when the light or dark look changed."
   (interactive)
   (rary--check)
   (let ((theme (rary--look-theme)))
@@ -1236,7 +1248,12 @@ a mode derived from `rary-mode'."
   (rary-core-set-pattern rary--board (symbol-name rary--pattern))
   ;; The appearance button shows the other appearance.
   (rary--sync-toolbar)
-  (rary--schedule))
+  (rary--schedule)
+  (let ((dark (and (rary-dark-p) t))
+        (old rary--dark))
+    (setq rary--dark dark)
+    (unless (or (eq old 'unknown) (eq old dark))
+      (run-hooks 'rary-appearance-changed-hook))))
 
 (defalias 'rary--send-theme #'rary-refresh-theme)
 
