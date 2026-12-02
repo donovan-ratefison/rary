@@ -109,9 +109,11 @@ fn backdrop(v: Vector<'_>) -> Result<Backdrop> {
     Ok(Backdrop { rect, top: color(v.get(4)?)?, bottom: color(v.get(5)?)? })
 }
 
-/// [TEXT FX PY ALIGN SIZE COLOR]
+/// [TEXT FX PY ALIGN SIZE COLOR] or [TEXT FX PY ALIGN SIZE COLOR IMAGE]. With IMAGE, a file
+/// name, the item is that image in a square of SIZE logical pixels, and TEXT does not show;
+/// a file that cannot be read shows nothing.
 fn hud_item(v: Vector<'_>) -> Result<HudItem> {
-    let v = sized(v, 6, "HUD item")?;
+    let v = if v.len() == 7 { v } else { sized(v, 6, "HUD item")? };
     let align = match v.get::<String>(3)?.as_str() {
         "left" => 0.0,
         "center" => 0.5,
@@ -123,7 +125,10 @@ fn hud_item(v: Vector<'_>) -> Result<HudItem> {
         return Err(Error::msg(format!("Bad HUD item: FX {fx}, PY {py}, SIZE {size}")));
     }
     let color = v.get::<Option<Value>>(5)?.map(color).transpose()?;
-    Ok(HudItem { text: v.get(0)?, fx, py, align, size, color })
+    let file = if v.len() == 7 { v.get::<Option<String>>(6)? } else { None };
+    let image = file.as_ref().and_then(|f| image::load(std::path::Path::new(f))).map(render::style::Icon);
+    let text = if file.is_some() { String::new() } else { v.get(0)? };
+    Ok(HudItem { text, fx, py, align, size, color, image })
 }
 
 /// COLOR and ALPHA (0 to 1) of a decor fill.
@@ -410,10 +415,10 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
 /// [TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS] (see
 /// `rary-core-set-panel`), and false when an icon file cannot be read.
 fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
-    // COLUMNS, the tenth element, is optional.
-    let v = if v.len() == 10 { v } else { sized(v, 9, "Panel")? };
+    // COLUMNS, the tenth element, and COLORS, the eleventh, are optional.
+    let v = if v.len() == 10 || v.len() == 11 { v } else { sized(v, 9, "Panel")? };
     let columns = match v.len() {
-        10 => match v.get::<Option<Vector>>(9)? {
+        10 | 11 => match v.get::<Option<Vector>>(9)? {
             Some(c) => (0..c.len()).map(|i| num(c.get(i)?)).collect::<Result<Vec<_>>>()?,
             None => Vec::new(),
         },
@@ -464,6 +469,7 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
         buttons,
         footer: v.get::<Option<String>>(7)?.unwrap_or_default(),
         focus,
+        icon_colors: v.len() == 11 && v.get::<Value>(10)?.is_not_nil(),
     };
     Ok((p, ok))
 }
@@ -1029,15 +1035,17 @@ fn panel_body(env: &Env, board: i64) -> Result<Option<Value<'_>>> {
     env.vector((view, content, a, b)).map(Some)
 }
 
-/// Set the toast [TEXT ICON ACTION HINT], or remove it with nil. ICON is a file name or nil,
-/// ACTION and HINT are strings or nil. Return nil when the icon file cannot be read, else t.
+/// Set the toast [TEXT ICON ACTION HINT] or [TEXT ICON ACTION HINT COLORS], or remove it with
+/// nil. ICON is a file name or nil, ACTION and HINT are strings or nil, COLORS non-nil draws
+/// the icon in the colors of its image. Return nil when the icon file cannot be read, else t.
 #[defun]
 fn set_toast(board: i64, toast: Option<Vector<'_>>) -> Result<bool> {
     let t = toast
         .map(|v| {
-            let v = sized(v, 4, "Toast")?;
+            let v = if v.len() == 5 { v } else { sized(v, 4, "Toast")? };
             let (icon, ok) = icon(v.get(1)?)?;
-            let t = render::panel::Toast { text: v.get(0)?, icon, action: v.get::<Option<String>>(2)?.unwrap_or_default(), hint: v.get::<Option<String>>(3)?.unwrap_or_default() };
+            let icon_colors = v.len() == 5 && v.get::<Value>(4)?.is_not_nil();
+            let t = render::panel::Toast { text: v.get(0)?, icon, action: v.get::<Option<String>>(2)?.unwrap_or_default(), hint: v.get::<Option<String>>(3)?.unwrap_or_default(), icon_colors };
             Ok::<_, Error>((t, ok))
         })
         .transpose()?;

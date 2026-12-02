@@ -120,6 +120,8 @@ pub struct Panel {
     pub footer: String,
     /// The index of the focused item, all sections in order.
     pub focus: Option<usize>,
+    /// The icon in the colors of its image, not in the title color.
+    pub icon_colors: bool,
 }
 
 impl Panel {
@@ -207,11 +209,13 @@ pub struct Toast {
     pub action: String,
     /// A dim text after the action label. Empty: none.
     pub hint: String,
+    /// The icon in the colors of its image, not in the text color.
+    pub icon_colors: bool,
 }
 
 /// The toast in a `ToastKey`: the text, the icon, the action, the hint, the hover, and the
 /// opacity and rise bits.
-pub(super) type ToastKey = (String, Option<u64>, String, String, bool, u64, u64);
+pub(super) type ToastKey = (String, Option<(u64, bool)>, String, String, bool, u64, u64);
 
 /// The panel box and its parts in world units, each part with its box [X0 Y0 X1 Y1].
 type PanelMap = ([f64; 4], Vec<(Spot, [f64; 4])>);
@@ -618,7 +622,12 @@ impl Scene {
         let tx = if p.icon.is_some() { PAD + ICON + 10.0 } else { PAD };
         let (title, _, th) = self.line(&f.title, &p.title, w - PAD - tx, false);
         if let Some(icon) = &p.icon {
-            ops.push(Op::Icon([PAD, y + ((th - ICON) / 2.0).round(), ICON, ICON], icon.clone(), t.title));
+            let b = [PAD, y + ((th - ICON) / 2.0).round(), ICON, ICON];
+            if p.icon_colors {
+                picture(&mut ops, &Some(icon.clone()), b, 1.0, t.fill, t.text);
+            } else {
+                ops.push(Op::Icon(b, icon.clone(), t.title));
+            }
         }
         ops.push(Op::Text(tx, y, title, t.title));
         let mut head = th.max(if p.icon.is_some() { ICON } else { 0.0 });
@@ -1542,7 +1551,12 @@ impl Scene {
             ops.push(Op::Stroke([0.0, 0.0, w, TOAST_H], TOAST_RADIUS, t.border, 1.0));
         }
         if let Some(icon) = &toast.icon {
-            ops.push(Op::Icon([TOAST_PAD, ((TOAST_H - TOAST_ICON) / 2.0).round(), TOAST_ICON, TOAST_ICON], icon.clone(), ink));
+            let b = [TOAST_PAD, ((TOAST_H - TOAST_ICON) / 2.0).round(), TOAST_ICON, TOAST_ICON];
+            if toast.icon_colors {
+                picture(&mut ops, &Some(icon.clone()), b, 1.0, bg, ink);
+            } else {
+                ops.push(Op::Icon(b, icon.clone(), ink));
+            }
         }
         ops.push(Op::Text(lead, ((TOAST_H - th) / 2.0).round(), tl, ink));
         let mut action_box = None;
@@ -1604,7 +1618,7 @@ impl Scene {
     /// The state of the toast that its look depends on.
     pub(super) fn toast_key(&self) -> Option<ToastKey> {
         let c = &self.chrome;
-        c.toast.as_ref().map(|t| (t.text.clone(), t.icon.as_ref().map(|i| i.id()), t.action.clone(), t.hint.clone(), c.toast_hover, c.toast_alpha.to_bits(), c.toast_rise.to_bits()))
+        c.toast.as_ref().map(|t| (t.text.clone(), t.icon.as_ref().map(|i| (i.id(), t.icon_colors)), t.action.clone(), t.hint.clone(), c.toast_hover, c.toast_alpha.to_bits(), c.toast_rise.to_bits()))
     }
 
     /// The canvas box [X0 Y0 X1 Y1] of the toast with its shadow, for the partial redraw.
@@ -1756,6 +1770,7 @@ mod tests {
             ],
             footer: "Esc to cancel".into(),
             focus: Some(0),
+            icon_colors: false,
         }
     }
 
@@ -2498,7 +2513,33 @@ mod tests {
     }
 
     fn toast(action: &str) -> Toast {
-        Toast { text: "3 cards archived".into(), icon: None, action: action.into(), hint: "C-/".into() }
+        Toast { text: "3 cards archived".into(), icon: None, action: action.into(), hint: "C-/".into(), icon_colors: false }
+    }
+
+    #[test]
+    fn panel_and_toast_icon_in_the_colors_of_its_image() {
+        const GREEN: u32 = 0x16a34a;
+        let green = image::load(&green_svg());
+        let greens = |px: &[u32], b: [f64; 4]| area(px, b).iter().filter(|&&p| near(p, GREEN, 2)).count();
+        for colors in [true, false] {
+            let mut s = Scene::default();
+            s.chrome.set_panel(Some(Panel { icon: green.clone(), icon_colors: colors, ..send_panel(None) }));
+            s.chrome.toast = Some(Toast { icon: green.clone(), icon_colors: colors, ..toast("Undo") });
+            let px = render(&mut s, 900, 700);
+            let b = s.chrome.panel_map.as_ref().unwrap().0;
+            let head = [b[0], b[1], b[0] + PAD + ICON + 4.0, b[1] + TOP + ICON + 4.0];
+            let tb = s.chrome.toast_map.unwrap().0;
+            let lead = [tb[0], tb[1], tb[0] + TOAST_PAD + TOAST_ICON + 2.0, tb[3]];
+            if colors {
+                // The 2:1 image fits the square of the icon: 20 x 10 in the panel, 16 x 8 in the toast.
+                assert!((180..=200).contains(&greens(&px, head)), "{}", greens(&px, head));
+                assert!((112..=128).contains(&greens(&px, lead)), "{}", greens(&px, lead));
+            } else {
+                // The monochrome icon is in the ink of the title and of the toast text.
+                assert_eq!(greens(&px, head), 0);
+                assert_eq!(greens(&px, lead), 0);
+            }
+        }
     }
 
     #[test]

@@ -12,7 +12,9 @@
 ;; dialog in the look of the Toko client.  On the board: `s' shows the
 ;; send dialog, `a' shows it next to the selected card, `m' shows a
 ;; menu of actions next to it, `d' shows a drawing picker with image
-;; tiles and a library of images with thumbnails, `?' (or a click on
+;; tiles and a library of images with thumbnails (its header icon and
+;; its toast show an image in its own colors), a HUD shows a date with
+;; a color icon under it, `?' (or a click on
 ;; the title) shows the help panel, `E' empties the board to show the empty hint, `n' adds a
 ;; card.  The dialog changes its preview when the context changes.  It
 ;; has two text fields (a model name with completions, extra arguments
@@ -161,6 +163,7 @@ file does not exist: its tile and its row show an empty box."
                    (missing "Missing" ,(funcall file "examples/assets/missing.svg")))))
     (rary-show-panel
      (list :title "Drawing of the card"
+           :image (funcall file "examples/assets/fountain-0.svg")
            :subtitle "Pick an image for \"Refactor the parser\"."
            :width 460
            :sections
@@ -178,7 +181,8 @@ file does not exist: its tile and its row show an empty box."
                       (:key pick :label "Use" :hint "RET" :primary t)))
      (lambda (action values)
        (when (eq action 'pick)
-         (message "Drawing %s" (alist-get 'drawing values)))))))
+         (let ((i (assq (alist-get 'drawing values) images)))
+           (rary-show-toast (format "Drawing: %s" (nth 1 i)) :image (nth 2 i))))))))
 
 (defun rary-panel-demo-help (&rest _)
   "Show the help panel with the keys of the demo."
@@ -251,6 +255,10 @@ file does not exist: its tile and its row show an empty box."
                            "Add a card to start. Paste text from another program to make a card of it."
                            '(("n" . "New card") ("C-y" . "Paste") ("?" . "Help")))
       (rary-panel-demo--count)
+      (rary-set-hud `(("Wednesday 2 December" 0.5 14 center 13 nil)
+                      (nil 0.5 38 center nil nil
+                           :image ,(expand-file-name "examples/assets/flag-0.svg" rary-panel-demo--root)
+                           :size 22)))
       (add-hook 'rary-change-functions #'rary-panel-demo--count nil t)
       (add-hook 'rary-board-title-functions #'rary-panel-demo-help nil t)
       (rary--fit (selected-window))

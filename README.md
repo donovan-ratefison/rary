@@ -684,6 +684,7 @@ SPEC is a plist:
 | `:title` | A string. |
 | `:subtitle` | A string or nil, in the dim color below the title. |
 | `:icon` | An absolute SVG or PNG file name or nil, drawn in the title color at the left of the title. |
+| `:image` | An absolute SVG, PNG, JPEG or GIF file name or nil: the icon in the colors of the image (for example a colored weather icon), at the same size and place. It wins over `:icon`. A file that cannot be read shows no icon. |
 | `:width` | Logical pixels, 120 to 2000. Default 480. |
 | `:columns` | Nil, or a list of column widths in logical pixels (60 to 2000), left to right. The sections then go in columns side by side, 28 logical pixels apart, and the columns give the panel width in place of `:width`. Use it for a wide panel that must not scroll, for example an editor with a preview at the left. |
 | `:anchor` | Nil: the panel is centered on the canvas and a scrim dims the board. A node ID: the panel is next to the node (above it, below it, else at its side), with no scrim. |
@@ -913,7 +914,8 @@ one optional text button, for example to undo an action:
 | `:hint` | A dim text after the action label. It shows only: it is not a key. |
 | `:callback` | A function or nil. |
 | `:timeout` | The seconds before the toast hides, default 6. Nil: it stays until `rary-hide-toast` or a new toast. The pointer on the toast stops the timer; when it leaves, the toast stays 2 s more at least. |
-| `:icon` | An absolute SVG or PNG file name before the text. |
+| `:icon` | An absolute SVG or PNG file name before the text, in the text color. |
+| `:image` | An absolute SVG, PNG, JPEG or GIF file name: the icon in the colors of the image, at the same size and place. It wins over `:icon`. A file that cannot be read shows no icon. |
 
 The toast is one line, 480 logical pixels wide at most (the text ends
 with an ellipsis), 24 pixels above the bottom of the canvas, on top of
@@ -2035,7 +2037,15 @@ The `data` slot is a free plist for your application.
 below the scene, `rary-set-decor` draws shapes (rectangles, ellipses,
 polygons, lines) with plain, linear or radial fills below the nodes or
 above them, with a parallax, and `rary-set-hud` draws texts at fixed
-places on the canvas, with the outline of `rary-set-hud-style`.
+places on the canvas, with the outline of `rary-set-hud-style`. A HUD
+item `(TEXT FX PY ALIGN SIZE COLOR :image FILE :size PX)` is an image
+in its own colors (an absolute SVG, PNG, JPEG or GIF file name) in a
+square of PX logical pixels (default 20), at the place of a text: for
+example a weather icon under a date,
+`(rary-set-hud '(("Wednesday 2" 0.5 12 center 14 nil) (nil 0.5 40 center nil nil :image "/path/to/sun.svg" :size 22)))`.
+TEXT, SIZE and COLOR of an image item are not used and can be nil. The
+image is sharp at all scales and has no outline. A file that cannot be
+read shows nothing.
 `rary-clear` keeps them. `rary-set-text-min-px` sets the screen size
 under which text shows as bars (7 logical pixels by default).
 `rary-refresh-theme` sends the theme of `rary-theme-function` again,

@@ -1029,9 +1029,24 @@ In batch, the selected window is on a visible frame, so the clock can run."
         (should-error (rary-set-hud '(("x" 0.5 10 middle 14 nil))))
         (should-error (rary-set-hud '((x 0.5 10 left 14 nil))))
         (should-error (rary-set-hud '(("x" 0.5 10 left 14 "red"))))
+        (should-error (rary-set-hud '(("x" 0.5 10 left 14 nil :size 20))))
+        (should-error (rary-set-hud '((nil 0.5 10 left nil nil :image "sun.svg"))))
+        (should-error (rary-set-hud '((nil 0.5 10 left nil nil :image "/tmp/sun.txt"))))
+        (should-error (rary-set-hud '((nil 0.5 10 left nil nil :image "/tmp/sun.svg" :size 0))))
+        (should-error (rary-set-hud '((nil 0.5 10 left nil nil :image "/tmp/sun.svg" :bad 1))))
+        (should-error (rary-set-hud '((nil 0.5 10 left nil nil :image))))
         (should-not sent)
         (should (equal rary--backdrop rects))
         (should (equal rary--hud items))
+        ;; An image item: the vector has TEXT "", the size in pixels (default 20) and the
+        ;; file.  A missing file is no error.
+        (let ((images '((nil 0.5 40 center nil nil :image "/tmp/rary-no-sun.svg")
+                        ("Rain" 0.5 -10 right 12 #xff0000 :image "/tmp/rary-no-rain.PNG" :size 32))))
+          (rary-set-hud images)
+          (should (equal (car sent) [["" 0.5 40 "center" 20 nil "/tmp/rary-no-sun.svg"]
+                                     ["" 0.5 -10 "right" 32 #xff0000 "/tmp/rary-no-rain.PNG"]]))
+          (rary-set-hud items)
+          (setq sent nil))
         ;; `rary-clear' keeps them, nil removes them.
         (rary-clear)
         (should (equal (list rary--backdrop rary--hud) (list rects items)))

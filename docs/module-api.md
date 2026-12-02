@@ -413,8 +413,16 @@ Rules:
 
 `(rary-core-set-hud BOARD ITEMS)`
 
-- ITEMS: a vector of `[TEXT FX PY ALIGN SIZE COLOR]`. Each item is a text at
-  a fixed place on the canvas. The view and the zoom do not move it.
+- ITEMS: a vector of `[TEXT FX PY ALIGN SIZE COLOR]` or
+  `[TEXT FX PY ALIGN SIZE COLOR IMAGE]`. Each item is a text at a fixed place
+  on the canvas. The view and the zoom do not move it.
+- `IMAGE`: a file name or nil. With a file name, the item is that image in
+  its own colors in place of TEXT: it fits in a square of SIZE logical pixels
+  with its proportions, on whole pixels (a raster of the image cache, sharp
+  at all scales), with no outline. FX, PY and ALIGN place its box as the box
+  of a text. A file that cannot be read shows nothing. An image item that
+  does not change does not draw again (it is equal while the file load is
+  the same).
 - `FX`: the anchor x, a fraction from 0.0 to 1.0 of the canvas width.
 - `PY`: logical pixels from the top of the canvas to the top of the text.
   A negative PY is from the bottom of the canvas to the bottom of the text.
@@ -614,14 +622,15 @@ Rules:
 `(rary-core-set-panel BOARD PANEL)`
 
 - PANEL: nil (remove the panel) or
-  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS]`
-  (COLUMNS is optional).
+  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS COLORS]`
+  (COLUMNS and COLORS are optional; COLORS needs COLUMNS, which can be nil).
 
   | Element | Value |
   |---|---|
   | `TITLE` | A string, in the semibold font, 1.15 times the theme font size. |
   | `SUBTITLE`, `FOOTER` | A string or nil: the dim text below the title, the dim text at the bottom left. |
   | `ICON` | The absolute name of an SVG or PNG file, or nil. It draws in the title color, 20 logical pixels. A file that cannot be read gives no icon, and the function returns nil. |
+  | `COLORS` | Non-nil: ICON draws in the colors of its image (SVG, PNG, JPEG or GIF), centered in its square of 20 logical pixels with its proportions, not in the title color. |
   | `WIDTH` | Logical pixels, 120 to 2000. |
   | `ANCHOR` | nil: centered on the canvas, with a scrim on the board. A node ID: 10 logical pixels above the node, else below it, else at its right or its left side; no scrim, and no panel when the node is unknown or out of the view. |
   | `SECTIONS` | A vector of `[LABEL ITEMS]` or `[LABEL ITEMS COLUMN]`. LABEL is a string or nil, ITEMS a vector of items (below), COLUMN the index of its column, from 0 (default 0; an index past the last column is the last column). |
@@ -709,10 +718,12 @@ Rules:
 
 `(rary-core-set-toast BOARD TOAST)`
 
-- TOAST: nil (remove the toast) or `[TEXT ICON ACTION HINT]`: a string, an
-  icon file or nil (16 logical pixels, in the ink color), and two strings
-  or nil (`""` is none): the label of a text button at the right and a dim
-  text after it.
+- TOAST: nil (remove the toast), `[TEXT ICON ACTION HINT]` or
+  `[TEXT ICON ACTION HINT COLORS]`: a string, an icon file or nil (16 logical
+  pixels, in the ink color), and two strings or nil (`""` is none): the label
+  of a text button at the right and a dim text after it. COLORS non-nil draws
+  ICON in the colors of its image, centered in its square with its
+  proportions.
 - A one-line box of 40 logical pixels, 480 wide at most (the text gets an
   ellipsis), centered in x, 24 logical pixels above the bottom of the canvas,
   or 12 above the minimap when the minimap shows and the toast would meet it.

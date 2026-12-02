@@ -842,7 +842,32 @@ The keys of PLIST go in the name field."
               (should (equal (aref (aref (aref items 1) 1) 0) (vector "A" "" nil "" nil nil svg))))
             ;; A missing file: an empty box, no error, and the return is nil.
             (should-not (rary-show-panel (funcall item "/nonexistent/tree.PNG") #'cb))
-            (should (rary-panel))))))))
+            (should (rary-panel))))
+        ;; The :image of a panel and of a toast: in the ICON place, with COLORS t; it wins
+        ;; over :icon.
+        (let ((icon (expand-file-name "icons/marks/check.svg" rary--directory))
+              (sent nil)
+              (real (symbol-function 'rary-core-set-panel))
+              (real-toast (symbol-function 'rary-core-set-toast)))
+          (dolist (bad (list 3 "tree.svg" "/tmp/tree.txt"))
+            (should-error (rary-show-panel `(:title "A" :image ,bad :sections nil) #'cb))
+            (should-error (rary-show-toast "A" :image bad)))
+          (cl-letf (((symbol-function 'rary-core-set-panel)
+                     (lambda (b v) (push v sent) (funcall real b v)))
+                    ((symbol-function 'rary-core-set-toast)
+                     (lambda (b v) (push v sent) (funcall real-toast b v))))
+            (should (rary-show-panel `(:title "A" :icon ,icon :image ,svg :sections nil) #'cb))
+            (should (equal (aref (car sent) 2) svg))
+            (should (eq (aref (car sent) 10) t))
+            (should (rary-show-panel `(:title "A" :icon ,icon :sections nil) #'cb))
+            (should (equal (aref (car sent) 2) icon))
+            (should-not (aref (car sent) 10))
+            ;; A missing file: no icon, no error.
+            (should-not (rary-show-panel '(:title "A" :image "/nonexistent/sun.svg" :sections nil) #'cb))
+            (should (eq (rary-show-toast "Rain" :icon icon :image svg) t))
+            (should (equal (car sent) (vector "Rain" svg nil nil t)))
+            (should (eq (rary-show-toast "Rain" :image "/nonexistent/sun.svg") t))
+            (rary-hide-toast)))))))
 
 ;; A field with :list is the search field of a choice list: the arrows
 ;; select its rows during the edit, RET with :submit presses the primary
@@ -923,7 +948,7 @@ The keys of PLIST go in the name field."
         (should (eq (rary-show-toast "3 cards archived" :action "Undo" :hint "C-/"
                                      :callback (lambda () (setq undone (1+ undone))))
                     t)))
-      (should (equal (car sent) ["3 cards archived" nil "Undo" "C-/"]))
+      (should (equal (car sent) ["3 cards archived" nil "Undo" "C-/" nil]))
       ;; At the bottom center, on top: the hit of its action and of the rest.
       (let ((xy (rary-panel-test--toast-at)))
         (should xy)
