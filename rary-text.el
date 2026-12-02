@@ -58,7 +58,8 @@ editors of the session open at that place."
 (defcustom rary-text-edit-min-size '(520 . 320)
   "Smallest size (WIDTH . HEIGHT) of the editor child frame, in pixels.
 The child frame has the size of the node on the screen, at least this
-size, and at most the size of the parent frame."
+size, and at most the size of the parent frame.  Next to its node, it
+can be narrower or lower to fit: see `rary-text--beside'."
   :type '(cons natnum natnum)
   :group 'rary)
 
@@ -1419,32 +1420,55 @@ at the window edge, and it never changes the text."
         (rary-text--schedule-watch)))
     (rary-text--edit-setup buf (or (rary-node-title node) (rary-node-id node)))))
 
+(defconst rary-text--beside-min '(360 . 200)
+  "Smallest size (WIDTH . HEIGHT) of a frame next to its node, in pixels.
+When a frame of full size has no room next to its node,
+`rary-text--beside' makes it narrower or lower, down to this size.")
+
 (defun rary-text--beside (node-box size box gap)
-  "Return the position (X Y) of a frame of SIZE next to NODE-BOX.
+  "Return the place (X Y WIDTH HEIGHT) of a frame of SIZE next to NODE-BOX.
 NODE-BOX and BOX are (LEFT TOP RIGHT BOTTOM), SIZE is (WIDTH . HEIGHT),
 all in pixels.  BOX is the room for the frame.  The frame goes GAP
 pixels at the right of the node if it fits in BOX, else at the left,
-else below, else above, else over the node.  At the right or the left,
-its top is at the top of the node; below or above, its left is at the
-left of the node.  Then the position moves into BOX."
+else below, else above.  At the right or the left, its top is at the
+top of the node; below or above, its left is at the left of the node.
+When the frame fits on no side, it goes at the right or the left, on
+the side with more room, with the width of that room if it is at
+least the width of `rary-text--beside-min'.  Else it goes below or
+above in the same way, with a lower height.  Else it goes over the
+node, with SIZE.  Then the position moves into BOX."
   (pcase-let* ((`(,l ,top ,r ,b) node-box)
                (`(,bl ,bt ,br ,bb) box)
                (`(,w . ,h) size)
                (wide (<= w (- br bl)))
                (high (<= h (- bb bt)))
-               (`(,x ,y)
-                (cond ((and high (<= (+ r gap w) br)) (list (+ r gap) top))
-                      ((and high (>= (- l gap w) bl)) (list (- l gap w) top))
-                      ((and wide (<= (+ b gap h) bb)) (list l (+ b gap)))
-                      ((and wide (>= (- top gap h) bt)) (list l (- top gap h)))
-                      (t (list l top)))))
+               (right (- br r gap))
+               (left (- l gap bl))
+               (below (- bb b gap))
+               (above (- top gap bt))
+               (`(,x ,y ,w ,h)
+                (cond ((and high (<= w right)) (list (+ r gap) top w h))
+                      ((and high (<= w left)) (list (- l gap w) top w h))
+                      ((and wide (<= h below)) (list l (+ b gap) w h))
+                      ((and wide (<= h above)) (list l (- top gap h) w h))
+                      ((and high (>= (max right left) (car rary-text--beside-min)))
+                       (if (>= right left)
+                           (list (+ r gap) top right h)
+                         (list bl top left h)))
+                      ((and wide (>= (max below above) (cdr rary-text--beside-min)))
+                       (if (>= below above)
+                           (list l (+ b gap) w below)
+                         (list l bt w above)))
+                      (t (list l top w h)))))
     (list (max bl (min x (- br w)))
-          (max bt (min y (- bb h))))))
+          (max bt (min y (- bb h)))
+          w h)))
 
 (defun rary-text--child-frame (buf node)
   "Show BUF in a child frame next to NODE of the current board, and return it.
 The frame goes next to the node when there is room in the board window,
-else over the node: see `rary-text--beside'.  When NODE is nil, put the
+narrower or lower when it must, else over the node: see
+`rary-text--beside'.  When NODE is nil, put the
 child frame at the center of the board window."
   (let* ((win (or (get-buffer-window nil) (error "The board has no window")))
          (parent (window-frame win))
@@ -1467,9 +1491,12 @@ child frame at the center of the board window."
                      ;; The outer size has the same room as PW and PH.
                      (cons (+ w 48) (+ h 64)) edges 16))
                 (list (/ (- (+ (nth 0 edges) (nth 2 edges)) w) 2)
-                      (/ (- (+ (nth 1 edges) (nth 3 edges)) h) 2))))
+                      (/ (- (+ (nth 1 edges) (nth 3 edges)) h) 2)
+                      (+ w 48) (+ h 64))))
          (x (nth 0 pos))
          (y (nth 1 pos))
+         (w (- (nth 2 pos) 48))
+         (h (- (nth 3 pos) 64))
          (frame (make-frame
                  `((parent-frame . ,parent)
                    (minibuffer . ,(minibuffer-window parent))

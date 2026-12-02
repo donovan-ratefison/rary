@@ -429,7 +429,9 @@ least 520 x 320 pixels (option `rary-text-edit-min-size`), and it
 stays in the frame of the board. It opens next to the node, 16 pixels
 from it, so that the node stays in view: at the right when there is
 room in the board window, else at the left, else below, else above.
-When there is no room around the node, it opens over the node. Its header line has the buttons
+When it fits on no side, it opens narrower at the right or the left
+(the side with more room, at least 360 pixels), else lower below or
+above (at least 200 pixels). Else it opens over the node. Its header line has the buttons
 Save (save and close, also on an Org check box), Cancel (it asks before
 it drops changed text), Image (with an image icon, in an Org or
 Markdown text) and Move, then the Wrap check box, then the node

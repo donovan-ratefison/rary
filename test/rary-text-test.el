@@ -576,17 +576,27 @@ Other text.
   ;; Board window 1000 x 800, gap 16.
   (let ((box '(0 0 1000 800)))
     ;; At the right, the top at the top of the node.
-    (should (equal (rary-text--beside '(100 100 300 200) '(300 . 200) box 16) '(316 100)))
+    (should (equal (rary-text--beside '(100 100 300 200) '(300 . 200) box 16) '(316 100 300 200)))
     ;; No room at the right: at the left.
-    (should (equal (rary-text--beside '(600 100 800 200) '(300 . 200) box 16) '(284 100)))
+    (should (equal (rary-text--beside '(600 100 800 200) '(300 . 200) box 16) '(284 100 300 200)))
     ;; No room at the sides: below, the left at the left of the node.
-    (should (equal (rary-text--beside '(300 100 700 200) '(400 . 300) box 16) '(300 216)))
+    (should (equal (rary-text--beside '(300 100 700 200) '(400 . 300) box 16) '(300 216 400 300)))
     ;; No room below: above.
-    (should (equal (rary-text--beside '(300 500 700 700) '(400 . 300) box 16) '(300 184)))
+    (should (equal (rary-text--beside '(300 500 700 700) '(400 . 300) box 16) '(300 184 400 300)))
     ;; No room around the node: over it.
-    (should (equal (rary-text--beside '(100 100 900 700) '(400 . 300) box 16) '(100 100)))
+    (should (equal (rary-text--beside '(100 100 900 700) '(400 . 300) box 16) '(100 100 400 300)))
     ;; The frame stays in the window.
-    (should (equal (rary-text--beside '(100 700 300 780) '(300 . 200) box 16) '(316 600)))))
+    (should (equal (rary-text--beside '(100 700 300 780) '(300 . 200) box 16) '(316 600 300 200)))
+    ;; The full size fits on no side: at the side with more room, narrower.
+    (should (equal (rary-text--beside '(250 100 620 600) '(500 . 300) box 16) '(636 100 364 300)))
+    (should (equal (rary-text--beside '(450 100 600 600) '(500 . 300) box 16) '(0 100 434 300)))
+    ;; Too narrow at the sides: below or above, lower.
+    (should (equal (rary-text--beside '(100 300 900 500) '(500 . 300) box 16) '(100 516 500 284)))
+    ;; Too little room on all sides: over the node.
+    (should (equal (rary-text--beside '(200 200 850 600) '(500 . 300) box 16) '(200 200 500 300))))
+  ;; A new card at the center of a board window of 1240 x 740 pixels.
+  (should (equal (rary-text--beside '(521 310 741 430) '(520 . 320) '(22 0 1240 740) 16)
+                 '(757 310 483 320))))
 
 (ert-deftest rary-text-test-edit-cycle ()
   ;; Batch has no child frame: test the side windows.  The child frame
