@@ -648,6 +648,7 @@ Rules:
   | `["field" LABEL VALUE PLACEHOLDER DETAIL CARET ERROR]` | A one-line text box, 34 logical pixels high, with LABEL above it and DETAIL (small, dim) below it; `""` for none. ERROR (`""` for none) shows in place of DETAIL, in the danger color: the red `#dc2626` mixed toward the title color until its contrast with the panel fill is 4.5 or more. The box border, and the focus ring of the box, then have the danger color. VALUE shows in the box, with an ellipsis when it is too long; PLACEHOLDER shows dim while VALUE is `""`. CARET: nil, or the character index (0 or more, clamped to the end) of a thin caret in the title color: during an edit. The text then has no ellipsis and moves left so that the caret shows; the box clips it. The focus ring is on the box edge. |
   | `["text" TEXT FACE]` | FACE `"dim"`, `"normal"` or `"code"` (mono font, a fill, 6 lines at most). |
   | `["keys" ROWS]` | ROWS: a vector of `[KEY DESCRIPTION]`. |
+  | `["calendar" TITLE NAMES DAYS]` | A month. A header of 32 logical pixels: TITLE (the month and the year) in the semibold font, centered, between two buttons of 28 logical pixels with `‹` and `›` at the sides (a light fill under the pointer). Then NAMES, a vector of 7 strings (small, dim), centered in 7 columns of the column width, and a grid of 6 rows of 36 logical pixels. DAYS: a vector of 42 `[LABEL OUT SELECTED TODAY MARK]`, row by row: the LABEL (a string, small, centered in a disc of 28 logical pixels at most), OUT non-nil for a pale day (the dim ink), SELECTED non-nil for a full disc in the selection color with the label in a readable ink on it, TODAY non-nil for a ring of 1.5 logical pixels in the selection color (inside the disc in the label ink on a selected day) and a semibold label, MARK non-nil for a dot of 3.5 logical pixels under the label. A hovered day has a border of 1 logical pixel, the border color mixed half toward the text color (the hover look of a tile). The focus ring is around the selected day, else around the grid. |
 
 - SAMPLE: `[NODE STYLE]` or `[NODE STYLE THEME PATTERN]`, a node vector
   as in `rary-core-put-node` (its W and H give the size of the card, more
@@ -660,7 +661,9 @@ Rules:
   images at most, keyed by the sample, the size, the theme, the pattern
   and the scale.
 - `rary-core-hit` gives `["panel" "action" N I]` on the button I of the
-  buttons item N, and `["panel" "chip" N I]` on a tile.
+  buttons item N, `["panel" "chip" N I]` on a tile, `["panel" "day" N I]`
+  on the day I (0 to 41) of the calendar item N, and `["panel" "nav" N I]`
+  on its button I (0 the previous month, 1 the next month).
 - An error (a bad length, kind, face, index or width) does not change the
   panel.
 - The panel has a constant size on the canvas (logical pixels times the pixel
@@ -705,7 +708,8 @@ Rules:
 `(rary-core-set-panel-hover BOARD HOVER)`
 
 - HOVER `[PART N I]` with PART `"row"`, `"chip"`, `"toggle"`, `"field"`
-  (a darker border) or `"button"` gives that part a hover look. nil: none.
+  (a darker border), `"button"`, `"action"`, `"day"` or `"nav"` gives that
+  part a hover look. nil: none.
 
 `(rary-core-set-panel-fade BOARD ALPHA RISE)`
 

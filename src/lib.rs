@@ -407,6 +407,20 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
             }
             panel::Item::Buttons { buttons }
         }
+        "calendar" => {
+            let v = sized(v, 4, "Calendar item")?;
+            let names = sized(v.get(2)?, 7, "Calendar day names")?;
+            let names = (0..7).map(|i| names.get(i)).collect::<Result<Vec<String>>>()?;
+            let days = sized(v.get(3)?, 42, "Calendar days")?;
+            let days = (0..42)
+                .map(|i| {
+                    let d = sized(days.get(i)?, 5, "Calendar day")?;
+                    let flag = |k| Ok::<bool, Error>(d.get::<Value>(k)?.is_not_nil());
+                    Ok(panel::Day { label: d.get(0)?, out: flag(1)?, selected: flag(2)?, today: flag(3)?, mark: flag(4)? })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            panel::Item::Calendar { title: v.get(1)?, names, days }
+        }
         k => return Err(Error::msg(format!("Bad panel item kind {k}"))),
     };
     Ok((item, ok))

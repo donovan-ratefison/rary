@@ -86,6 +86,22 @@ pub enum Item {
     Preview { sample: Sample, height: f64 },
     /// A row of buttons.
     Buttons { buttons: Vec<ItemButton> },
+    /// A month: a header with the TITLE between two buttons (previous and next month), the
+    /// 7 NAMES of the days, and a grid of 6 weeks of 7 DAYS.
+    Calendar { title: String, names: Vec<String>, days: Vec<Day> },
+}
+
+/// A day of a calendar item.
+pub struct Day {
+    pub label: String,
+    /// Out of the month that shows: pale.
+    pub out: bool,
+    /// A full disc in the selection color.
+    pub selected: bool,
+    /// A ring in the selection color.
+    pub today: bool,
+    /// A small dot under the label.
+    pub mark: bool,
 }
 
 pub struct Section {
@@ -153,6 +169,10 @@ pub enum Part {
     Button,
     /// Button I of the buttons item N.
     Action,
+    /// Day I of the calendar item N.
+    Day,
+    /// The button of the calendar item N: I 0 is the previous month, 1 the next month.
+    Nav,
 }
 
 impl Part {
@@ -165,6 +185,8 @@ impl Part {
             Part::Field => "field",
             Part::Button => "button",
             Part::Action => "action",
+            Part::Day => "day",
+            Part::Nav => "nav",
         }
     }
 
@@ -177,6 +199,8 @@ impl Part {
             "field" => Part::Field,
             "button" => Part::Button,
             "action" => Part::Action,
+            "day" => Part::Day,
+            "nav" => Part::Nav,
             _ => return None,
         })
     }
@@ -350,6 +374,11 @@ const PREVIEW_MARGIN: f64 = 14.0;
 const TILE_MARGIN: f64 = 6.0;
 /// The gap between two columns of the body.
 const COL_GAP: f64 = 28.0;
+/// A calendar: the header, the row of the day names, a row of the grid, a day disc.
+const CAL_HEAD_H: f64 = 32.0;
+const CAL_NAMES_H: f64 = 24.0;
+const CAL_ROW_H: f64 = 36.0;
+const CAL_DAY: f64 = 28.0;
 /// The panel shadow: a tight contact layer, then STEPS layers that grow by 2 logical pixels
 /// and go down by 1.25, each with a small opacity, so that the edge is soft. It reaches
 /// SHADOW_PX out of the panel.
@@ -1014,6 +1043,64 @@ impl Scene {
                             x += bw + BUTTON_GAP;
                         }
                         y += ITEM_BUTTON_H;
+                    }
+                    Item::Calendar { title, names, days } => {
+                        let dw = cw / 7.0;
+                        // The previous and the next month at the sides, the month title between them.
+                        let side = CAL_HEAD_H - 4.0;
+                        for (k, (glyph, bx)) in [("\u{2039}", x0), ("\u{203a}", x0 + cw - side)].into_iter().enumerate() {
+                            let b = [bx, y + 2.0, side, side];
+                            if on(Part::Nav, k) {
+                                ops.push(Op::Fill(b, ROW_RADIUS, soft(0.06), 1.0));
+                            }
+                            let (l, lw, lh) = self.line(&f.title, glyph, side, false);
+                            ops.push(Op::Text(bx + ((side - lw) / 2.0).round(), b[1] + ((side - lh) / 2.0).round(), l, t.title));
+                            hits.push(((Part::Nav, n, k), b));
+                        }
+                        let (l, lw, lh) = self.line(&f.bold, title, cw - 2.0 * side, false);
+                        ops.push(Op::Text(x0 + ((cw - lw) / 2.0).round(), y + ((CAL_HEAD_H - lh) / 2.0).round(), l, t.title));
+                        y += CAL_HEAD_H;
+                        for (c, name) in names.iter().enumerate() {
+                            let (l, lw, lh) = self.line(&f.small, name, dw, false);
+                            ops.push(Op::Text((x0 + c as f64 * dw + (dw - lw) / 2.0).round(), y + ((CAL_NAMES_H - lh) / 2.0).round(), l, t.text));
+                        }
+                        y += CAL_NAMES_H;
+                        let d = CAL_DAY.min(dw - 2.0).floor();
+                        let r = d / 2.0;
+                        for (i, day) in days.iter().enumerate() {
+                            let (cx, cy) = (x0 + (i % 7) as f64 * dw, y + (i / 7) as f64 * CAL_ROW_H);
+                            let b = [(cx + (dw - d) / 2.0).round(), (cy + (CAL_ROW_H - d) / 2.0).round(), d, d];
+                            // The hover of a day has the look of the hover of a tile.
+                            let hov = on(Part::Day, i);
+                            if day.selected {
+                                let fill = if hov { mix(t.selection, if dark { 0xffffff } else { 0x000000 }, 0.1) } else { t.selection };
+                                ops.push(Op::Fill(b, r, fill, 1.0));
+                            } else if hov {
+                                ops.push(Op::Stroke(b, r, mix(t.border, t.text, 0.5), 1.0));
+                            }
+                            let on_sel = on_color(t.selection);
+                            if day.today {
+                                // On the disc of the selected day, the ring is inside it in the ink of the disc.
+                                let (rb, ink) = if day.selected { ([b[0] + 2.5, b[1] + 2.5, d - 5.0, d - 5.0], on_sel) } else { (b, t.selection) };
+                                ops.push(Op::Stroke(rb, rb[2] / 2.0, ink, 1.5));
+                            }
+                            let ink = if day.selected { on_sel } else if day.out { dim_ink } else { t.title };
+                            let (l, lw, lh) = self.line(if day.today { &f.small_bold } else { &f.small }, &day.label, dw, false);
+                            ops.push(Op::Text(b[0] + ((d - lw) / 2.0).round(), b[1] + ((d - lh) / 2.0).round(), l, ink));
+                            if day.mark {
+                                let c = if day.selected { on_sel } else if day.out { dim_ink } else { t.selection };
+                                ops.push(Op::Disc(b[0] + r, b[1] + d - 4.0, 1.75, c));
+                            }
+                            hits.push(((Part::Day, n, i), [cx, cy, dw, CAL_ROW_H]));
+                            if focus && day.selected {
+                                ring = Some((b, r, RING_GAP, t.selection));
+                            }
+                        }
+                        let gh = (days.len().div_ceil(7)) as f64 * CAL_ROW_H;
+                        if focus && !days.iter().any(|d| d.selected) {
+                            ring = Some(([x0, y, cw, gh], ROW_RADIUS, 0.0, t.selection));
+                        }
+                        y += gh;
                     }
                     Item::Keys { rows } => {
                         let caps: Vec<_> = rows.iter().map(|(k, _)| self.line(&f.mono, k, 200.0, false)).collect();
@@ -2397,6 +2484,75 @@ mod tests {
         let ink = (b[1] as usize..b[3] as usize).filter(|&y| px[y * 700 + col] != 0xff000000 | s.theme.fill).count();
         assert!(ink > 30, "{ink}");
         assert_ne!(px, plain);
+    }
+
+    /// A panel with one calendar item: day 0 and 1 out of the month, day 10 selected, day 12
+    /// today, a mark on day 15, and no buttons.
+    fn calendar_panel() -> Panel {
+        let mut p = send_panel(None);
+        p.buttons.clear();
+        p.footer.clear();
+        let days = (0..42)
+            .map(|i: usize| Day { label: if i < 2 { (30 + i).to_string() } else { (i - 1).to_string() }, out: i < 2 || i > 32, selected: i == 10, today: i == 12, mark: i == 15 })
+            .collect();
+        let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(String::from).to_vec();
+        p.sections = vec![Section { column: 0, label: String::new(), items: vec![Item::Calendar { title: "December 2026".into(), names, days }] }];
+        p.focus = Some(0);
+        p
+    }
+
+    /// The darkest pixel of the box B [X0 Y0 X1 Y1], as the sum of its channels.
+    fn darkest(px: &[u32], w: usize, b: [f64; 4]) -> u32 {
+        let mut m = u32::MAX;
+        for y in b[1].ceil() as usize..b[3].floor() as usize {
+            for x in b[0].ceil() as usize..b[2].floor() as usize {
+                let p = px[y * w + x];
+                m = m.min((p & 0xff) + ((p >> 8) & 0xff) + ((p >> 16) & 0xff));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn calendar_draws_six_weeks_the_selected_day_and_today() {
+        let (w, h) = (700, 700);
+        let mut s = Scene::default();
+        s.chrome.set_panel(Some(calendar_panel()));
+        let px = render(&mut s, w, h);
+        let t = s.theme.clone();
+        let (_, hits) = s.chrome.panel_map.clone().unwrap();
+        let day = |i: usize| hits.iter().find(|h| h.0 == (Part::Day, 0, i)).unwrap().1;
+        // 42 days in 6 rows of 7, from the left edge, and the two buttons of the header.
+        assert_eq!(hits.iter().filter(|h| h.0.0 == Part::Day).count(), 42);
+        assert!(hits.iter().any(|h| h.0 == (Part::Nav, 0, 0)) && hits.iter().any(|h| h.0 == (Part::Nav, 0, 1)));
+        assert_eq!(day(7)[0], day(0)[0]);
+        assert_eq!(day(35)[0], day(0)[0]);
+        assert!(day(1)[0] > day(0)[0] && day(1)[1] == day(0)[1]);
+        assert!(day(7)[1] > day(0)[1] && day(41)[1] > day(34)[1]);
+        let nav = hits.iter().find(|h| h.0 == (Part::Nav, 0, 0)).unwrap().1;
+        assert!(nav[3] <= day(0)[1], "the header is above the grid");
+        // The selected day is a full disc in the selection color.
+        let (cx, cy) = center(&s, (Part::Day, 0, 10));
+        assert!(near(px[cy as usize * w as usize + (cx - 9.0) as usize], t.selection, 2));
+        // Today has a ring: its edge has the selection color, its inside the panel fill.
+        let (tx, ty) = center(&s, (Part::Day, 0, 12));
+        let edge = (tx - 13.5) as usize;
+        let ring = px[ty as usize * w as usize + edge];
+        let plain = px[ty as usize * w as usize + (center(&s, (Part::Day, 0, 13)).0 - 13.5) as usize];
+        assert!(!near(ring, plain, 20), "{ring:x} {plain:x}");
+        assert!(near(px[ty as usize * w as usize + (tx - 9.0) as usize], t.fill, 2));
+        // The days out of the month are pale: their darkest ink is lighter.
+        assert!(darkest(&px, w as usize, day(0)) > darkest(&px, w as usize, day(3)) + 60);
+        // The mark is a dot under the label.
+        let (mx, my) = center(&s, (Part::Day, 0, 15));
+        assert!(near(px[(my + 10.0) as usize * w as usize + mx as usize], t.selection, 40));
+        // A hovered button and a hovered day change their look.
+        s.chrome.hover = Some((Part::Nav, 0, 1));
+        assert_ne!(render(&mut s, w, h), px);
+        s.chrome.hover = Some((Part::Day, 0, 20));
+        let hov = render(&mut s, w, h);
+        let (hx, hy) = center(&s, (Part::Day, 0, 20));
+        assert_ne!(hov[hy as usize * w as usize + (hx - 13.5) as usize], px[hy as usize * w as usize + (hx - 13.5) as usize]);
     }
 
     /// A panel with one field item and no buttons.

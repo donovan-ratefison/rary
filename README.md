@@ -696,7 +696,7 @@ SPEC is a plist:
 | `:sections` | A list of plists `(:label STRING-OR-NIL :items ITEMS :column N)`. `:column`, 1 to the number of `:columns` (default 1), is the column of the section. |
 | `:buttons` | A list of plists `(:key SYM :label STRING :primary BOOL :hint STRING)` at the bottom right. One button at most is primary (filled in the accent color). `:hint` shows dim after the label; a hint of one character is also a key that presses the button. The keys `cancel` and `change` are not allowed. |
 | `:footer` | A short dim text at the bottom left, or nil. |
-| `:focus` | The key of the item that has the focus first. Default: the first choice, chips or toggle item. |
+| `:focus` | The key of the item that has the focus first. Default: the first choice, chips, toggle, field or calendar item. |
 
 The items:
 
@@ -710,6 +710,7 @@ The items:
 | `(:type field :key K :label S :value STRING :placeholder S :detail S :error S :history SYMBOL :completions LIST :submit BOOL :list K)` | A one-line text box. See [Text fields](#text-fields). With `:list`, the key of a choice item, the field is the search field of that list: during its edit, `<up>`, `<down>`, `C-p` and `C-n` select its rows, and `<escape>` and `C-g` close the panel. |
 | `(:type text :text S :face dim\|normal\|code)` | A paragraph that wraps. `code` is in the mono font with a light fill, 6 lines at most with an ellipsis. |
 | `(:type keys :rows ((KEY . DESCRIPTION) ...))` | Key hints: the key in a key cap, the description at its right. |
+| `(:type calendar :key K :value DATE :month (YEAR MONTH) :today DATE :first-day N :day-names NAMES :month-names NAMES :marks DATES)` | A month picker. See [Calendar](#calendar). |
 
 A node plist of a tile or a preview has the keys `:title`, `:text`,
 `:format`, `:color`, `:style`, `:footer` and `:data` of a node (see
@@ -781,7 +782,7 @@ CALLBACK gets ACTION and VALUES. ACTION is the key of a pressed button,
 `cancel` (`<escape>`, `C-g`, a click out of the panel) or `change`
 (after each change of a value: the client can update the panel, for
 example a preview). VALUES is the alist `(KEY . VALUE)` of the choice,
-chips, toggle and field items. A button and a cancel close the panel before
+chips, toggle, field and calendar items. A button and a cancel close the panel before
 the call; a button of a buttons item does not. `rary-hide-panel` calls nothing. A row or an option with a
 value such as `custom` is a normal value: the client decides what to do
 (rary does not prompt). A bad SPEC (a type, a key or a value) is an
@@ -800,9 +801,10 @@ still work.
 | Wheel on a long choice list | Scroll it by one row, while it can scroll that way. |
 | Wheel or touchpad on the rest of the panel | Scroll the sections of a tall panel. |
 | `TAB`, `S-TAB` | Move the focus to the next or the previous item. |
-| `<up>`, `<down>`, `C-p`, `C-n` | Select the previous or the next row of the focused choice list (on another item: move the focus). |
-| `<left>`, `<right>`, `C-b`, `C-f` | Select the previous or the next segment of the focused segmented control. |
+| `<up>`, `<down>`, `C-p`, `C-n` | Select the previous or the next row of the focused choice list, or move the value of the focused calendar by a week (on another item: move the focus). |
+| `<left>`, `<right>`, `C-b`, `C-f` | Select the previous or the next segment of the focused segmented control, or move the value of the focused calendar by a day. |
 | `SPC` | Turn the focused switch. |
+| `<prior>`, `<next>`, `<home>` | On the focused calendar: the previous month, the next month, today. See [Calendar](#calendar). |
 | `1` to `9` | Select that row of the focused choice list. |
 | `RET` | Press the primary button, from any item. |
 | `<escape>`, `C-g` | Cancel. |
@@ -844,9 +846,64 @@ stay in place and the sections scroll between them:
 `rary-hit` gives `(panel nil)` on the panel, `(panel choice KEY VALUE)`
 or `(panel chips KEY VALUE)` on a row or a segment, `(panel toggle KEY)`
 on a switch, `(panel field KEY)` on a text field, `(panel button KEY)`
-on a button, and nil out of the panel. `(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
+on a button, `(panel calendar KEY DATE)` on a day of a calendar,
+`(panel calendar KEY previous)` and `(panel calendar KEY next)` on its
+month buttons, and nil out of the panel. `(rary-panel)` returns the SPEC that shows and `(rary-panel-values)` its
 values. `examples/panel-demo.el` (`make panel-demo`) has a send dialog,
-a menu of actions (`:radio nil`) and a help panel.
+a menu of actions (`:radio nil`), a calendar and a help panel.
+
+### Calendar
+
+A calendar item picks a day. It shows the month and the year between
+two buttons (`‹` the previous month, `›` the next month), the names of
+the days and a grid of 6 weeks.
+
+```elisp
+(rary-show-panel
+ '(:title "Move the task"
+   :sections ((:items ((:type calendar :key date :value (2026 12 2)
+                        :today (2026 12 2) :marks ((2026 12 15) (2026 12 24))
+                        :day-names ("L" "M" "M" "J" "V" "S" "D")
+                        :month-names ("Janvier" "Février" "Mars" "Avril" "Mai" "Juin" "Juillet"
+                                      "Août" "Septembre" "Octobre" "Novembre" "Décembre")))))
+   :buttons ((:key move :label "Move" :primary t)))
+ (lambda (action values)
+   (when (eq action 'move)
+     (message "Move to %S" (alist-get 'date values)))))
+```
+
+| Key | Value |
+|---|---|
+| `:key` | A symbol, the key of the value. |
+| `:value` | The selected day, a date `(YEAR MONTH DAY)`, or nil. The value in VALUES is a date or nil. |
+| `:month` | The month that shows, `(YEAR MONTH)`. Default: the month of `:value`, else of `:today`, else of today. |
+| `:today` | A date or nil. This day has a ring. |
+| `:first-day` | The first day of a week: 0 for Sunday to 6 for Saturday. Default 1 (Monday). |
+| `:day-names` | 7 strings, from `:first-day`. Default: `"Mo"` to `"Su"` from the first day. |
+| `:month-names` | 12 strings, January first. Default: the English names. |
+| `:marks` | A list of dates. Each one has a small dot under its number. |
+
+The days out of the month are pale. The selected day is a full disc in
+the selection color, today has a ring in the selection color, and the
+day under the pointer has the thin border of a hovered tile. The focus
+ring is around the selected day.
+
+| Key or mouse | Action |
+|---|---|
+| Click a day | Select it: CALLBACK gets `change`. A day out of the month also shows its month. |
+| Double click a day | Select it and press the primary button. |
+| Click `‹` or `›` | Show the previous or the next month. The value does not change. |
+| `<left>`, `<right>` | Move the value by a day. |
+| `<up>`, `<down>` | Move the value by a week. |
+| `<prior>`, `<next>` | Move the value by a month (PageUp, PageDown). The day stays, at most the last day of the month. |
+| `<home>` | Select `:today`, else today. |
+| `RET` | Press the primary button. |
+| `TAB`, `S-TAB` | Move the focus to the next or the previous item. |
+
+The month that shows follows the value. `rary-panel-update` keeps the
+month that shows when the spec has no `:month`. A bad key or value (a
+date that does not exist, a `:first-day` out of 0 to 6, a list of names
+of a bad length) is an error with the name of the key.
 
 ## Text fields
 
@@ -2232,6 +2289,9 @@ contract between Emacs Lisp and the module is in
 
 ### Boards
 
+- A calendar always shows 6 weeks, and its buttons move one month: no
+  year picker, no range of days that the user cannot pick. The dates are
+  the dates of `encode-time` (the Gregorian calendar).
 - A choice list shows 12 rows, then it scrolls in place. A panel
   taller than the canvas keeps its header and its buttons, and its
   sections scroll.

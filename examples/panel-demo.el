@@ -14,7 +14,7 @@
 ;; menu of actions next to it, `d' shows a drawing picker with image
 ;; tiles and a library of images with thumbnails (its header icon and
 ;; its toast show an image in its own colors), a HUD shows a date with
-;; a color icon under it, `?' (or a click on
+;; a color icon under it, `c' shows a calendar, `?' (or a click on
 ;; the title) shows the help panel, `E' empties the board to show the empty hint, `n' adds a
 ;; card.  The dialog changes its preview when the context changes.  It
 ;; has two text fields (a model name with completions, extra arguments
@@ -184,6 +184,28 @@ file does not exist: its tile and its row show an empty box."
          (let ((i (assq (alist-get 'drawing values) images)))
            (rary-show-toast (format "Drawing: %s" (nth 1 i)) :image (nth 2 i))))))))
 
+(defun rary-panel-demo-calendar ()
+  "Show a calendar to pick the day of the selected card.
+Today has a ring, and two days have a mark."
+  (interactive)
+  (let* ((day (lambda (n)
+                (let ((tm (decode-time (time-add nil (* n 86400)))))
+                  (list (decoded-time-year tm) (decoded-time-month tm) (decoded-time-day tm)))))
+         (today (funcall day 0)))
+    (rary-show-panel
+     (list :title "Due date"
+           :subtitle "Pick the day of \"Refactor the parser\"."
+           :width 360
+           :sections `((:label "Day"
+                        :items ((:type calendar :key date :value ,today :today ,today
+                                 :marks (,(funcall day 3) ,(funcall day 10))))))
+           :buttons '((:key cancel-button :label "Cancel" :hint "Esc")
+                      (:key pick :label "Set" :hint "RET" :primary t)))
+     (lambda (action values)
+       (when (eq action 'pick)
+         (pcase-let ((`(,y ,m ,d) (alist-get 'date values)))
+           (rary-show-toast (format "Due on %d-%02d-%02d" y m d))))))))
+
 (defun rary-panel-demo-help (&rest _)
   "Show the help panel with the keys of the demo."
   (interactive)
@@ -196,6 +218,7 @@ file does not exist: its tile and its row show an empty box."
                                                  ("a" . "Send dialog next to the selected card")
                                                  ("m" . "Menu of actions next to the selected card")
                                                  ("d" . "Drawing picker with images")
+                                                 ("c" . "Calendar")
                                                  ("?" . "This help")
                                                  ("E" . "Empty the board")))))
                      (:label "In a panel"
@@ -225,6 +248,7 @@ file does not exist: its tile and its row show an empty box."
   "a" #'rary-panel-demo-send-here
   "m" #'rary-panel-demo-more
   "d" #'rary-panel-demo-drawing
+  "c" #'rary-panel-demo-calendar
   "?" #'rary-panel-demo-help
   "E" #'rary-panel-demo-empty)
 

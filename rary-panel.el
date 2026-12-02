@@ -21,6 +21,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'time-date)
 (require 'rary)
 
 (declare-function rary-core-set-panel "rary-core" (board panel))
@@ -55,6 +56,7 @@
   "The items of the panel, all sections in order, a list of plists.")
 (defvar-local rary-panel--values nil "Alist (KEY . VALUE) of the panel items.")
 (defvar-local rary-panel--scroll nil "Alist (KEY . FIRST-ROW) of the choice lists.")
+(defvar-local rary-panel--months nil "Alist (KEY . (YEAR MONTH)) of the month that each calendar shows.")
 (defvar-local rary-panel--focus nil "Key of the focused item, or nil.")
 (defvar-local rary-panel--hover nil "The hovered part [PART N I] in the module, or nil.")
 (defvar-local rary-panel--alpha 0.0 "Opacity of the panel in the module.")
@@ -165,14 +167,33 @@ WHAT names the plist in the message."
            (rary-panel--need (stringp (plist-get b :label)) "item button :label" b)
            (dolist (k '(:icon :hint))
              (rary-panel--need (string-or-null-p (plist-get b k)) (format "item button %s" k) b)))))
+      ('calendar
+       (rary-panel--plist item '(:type :key :value :month :today :first-day :day-names :month-names :marks)
+                          "item")
+       (dolist (k '(:value :today))
+         (rary-panel--need (or (null (plist-get item k)) (rary-panel--date-p (plist-get item k)))
+                           (format "calendar %s (a date (YEAR MONTH DAY) or nil)" k) item))
+       (let ((m (plist-get item :month)))
+         (rary-panel--need (or (null m) (and (proper-list-p m) (= (length m) 2) (cl-every #'natnump m)
+                                             (<= 1 (nth 1 m) 12)))
+                           "calendar :month (a month (YEAR MONTH) or nil)" item))
+       (rary-panel--need (memq (plist-get item :first-day) '(nil 0 1 2 3 4 5 6))
+                         "calendar :first-day (0 for Sunday to 6 for Saturday)" item)
+       (dolist (k '((:day-names . 7) (:month-names . 12)))
+         (let ((v (plist-get item (car k))))
+           (rary-panel--need (or (null v) (and (proper-list-p v) (= (length v) (cdr k)) (cl-every #'stringp v)))
+                             (format "calendar %s (a list of %d strings)" (car k) (cdr k)) item)))
+       (rary-panel--need (and (proper-list-p (plist-get item :marks))
+                              (cl-every #'rary-panel--date-p (plist-get item :marks)))
+                         "calendar :marks (a list of dates (YEAR MONTH DAY))" item))
       ('keys
        (rary-panel--plist item '(:type :rows) "item")
        (rary-panel--need (and (proper-list-p (plist-get item :rows))
                               (cl-every (lambda (r) (and (consp r) (stringp (car r)) (stringp (cdr r))))
                                         (plist-get item :rows)))
                          "keys :rows, need ((KEY . DESCRIPTION) ...)" item))
-      (_ (error "Bad panel item :type %S, need choice, chips, toggle, field, text, keys, preview or buttons" type)))
-    (when (memq type '(choice chips toggle field))
+      (_ (error "Bad panel item :type %S, need choice, chips, toggle, field, calendar, text, keys, preview or buttons" type)))
+    (when (memq type '(choice chips toggle field calendar))
       (rary-panel--need (and (plist-get item :key) (symbolp (plist-get item :key))) "item :key" item))))
 
 (defconst rary-panel--node-keys '(:title :text :format :color :style :w :h :footer :data
@@ -285,6 +306,92 @@ The items are those of all sections, in order."
       (rary-panel--need (or (null f) (memq f keys)) ":focus (the key of an item)" f))
     (nreverse items)))
 
+;;; Calendar
+
+(defconst rary-panel--day-names '("Su" "Mo" "Tu" "We" "Th" "Fr" "Sa")
+  "Default names of the days of a calendar item, from Sunday.")
+
+(defconst rary-panel--month-names
+  '("January" "February" "March" "April" "May" "June" "July" "August"
+    "September" "October" "November" "December")
+  "Default names of the months of a calendar item.")
+
+(defun rary-panel--date-p (date)
+  "Return non-nil when DATE is a good date (YEAR MONTH DAY)."
+  (and (proper-list-p date) (= (length date) 3) (cl-every #'natnump date)
+       (<= 1 (nth 1 date) 12) (<= 1 (nth 2 date) (date-days-in-month (nth 0 date) (nth 1 date)))))
+
+(defun rary-panel--time (year month day)
+  "Return the decoded time of noon UTC of YEAR MONTH DAY.
+A day or a month out of range goes to the next or the previous month or year."
+  (decode-time (encode-time (list 0 0 12 day month year nil nil t)) t))
+
+(defun rary-panel--date (year month day)
+  "Return the date (YEAR MONTH DAY).
+A DAY or a MONTH out of range goes to the next or the previous month or year."
+  (let ((tm (rary-panel--time year month day)))
+    (list (decoded-time-year tm) (decoded-time-month tm) (decoded-time-day tm))))
+
+(defun rary-panel--today (item)
+  "Return the :today of the calendar ITEM, else the date of today."
+  (or (plist-get item :today)
+      (let ((tm (decode-time)))
+        (list (decoded-time-year tm) (decoded-time-month tm) (decoded-time-day tm)))))
+
+(defun rary-panel--grid (item month)
+  "Return the 42 dates of the 6 weeks of the calendar ITEM for MONTH.
+MONTH is (YEAR MONTH).  The first date is the first day of the week
+\(:first-day) of the week of the first day of MONTH."
+  (pcase-let* ((`(,y ,m) month)
+               (wd (decoded-time-weekday (rary-panel--time y m 1)))
+               (off (mod (- wd (or (plist-get item :first-day) 1)) 7)))
+    (cl-loop for i below 42 collect (rary-panel--date y m (+ 1 (- off) i)))))
+
+(defun rary-panel--calendar-months (items old)
+  "Return the alist (KEY . (YEAR MONTH)) of the months of the calendar ITEMS.
+A month is the :month of the item, else its month in the alist OLD,
+else the month of its value, else the month of its :today or of today."
+  (cl-loop for i in items
+           for k = (plist-get i :key)
+           when (eq (plist-get i :type) 'calendar)
+           collect (cons k (or (plist-get i :month) (cdr (assq k old))
+                               (take 2 (or (alist-get k rary-panel--values) (rary-panel--today i)))))))
+
+(defun rary-panel--calendar-vector (item)
+  "Return the module vector of the calendar ITEM."
+  (let* ((key (plist-get item :key))
+         (month (alist-get key rary-panel--months))
+         (value (alist-get key rary-panel--values))
+         (today (plist-get item :today))
+         (marks (plist-get item :marks))
+         (first (or (plist-get item :first-day) 1))
+         (names (or (plist-get item :day-names)
+                    (cl-loop for i below 7 collect (nth (mod (+ first i) 7) rary-panel--day-names)))))
+    (vector "calendar"
+            (format "%s %d" (nth (1- (nth 1 month)) (or (plist-get item :month-names) rary-panel--month-names))
+                    (car month))
+            (vconcat names)
+            (vconcat (mapcar (lambda (d)
+                               (vector (number-to-string (nth 2 d)) (/= (nth 1 d) (nth 1 month))
+                                       (equal d value) (equal d today) (and (member d marks) t)))
+                             (rary-panel--grid item month))))))
+
+(defun rary-panel--calendar-move (days &optional months)
+  "Move the value of the focused calendar by DAYS days, or by MONTHS months.
+A move by months keeps the day, at most the last day of the new month.
+Without a value, start from :today or today.  The month that shows
+follows the value."
+  (let ((item (rary-panel--focused)))
+    (when (eq (plist-get item :type) 'calendar)
+      (pcase-let ((`(,y ,m ,d) (or (alist-get rary-panel--focus rary-panel--values) (rary-panel--today item))))
+        (rary-panel--set rary-panel--focus
+                         (if months
+                             (let ((first (rary-panel--date y (+ m months) 1)))
+                               (list (car first) (nth 1 first)
+                                     (min d (date-days-in-month (car first) (nth 1 first)))))
+                           (rary-panel--date y m (+ d days))))
+        (rary-panel--reveal)))))
+
 ;;; State
 
 (defun rary-panel--rgb (color)
@@ -317,7 +424,7 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
 (defun rary-panel--focusable ()
   "Return the keys of the items that take the focus, in order."
   (cl-loop for i in rary-panel--items
-           when (memq (plist-get i :type) '(choice chips toggle field)) collect (plist-get i :key)))
+           when (memq (plist-get i :type) '(choice chips toggle field calendar)) collect (plist-get i :key)))
 
 (defun rary-panel--values ()
   "Return the alist (KEY . VALUE) of all items with a value, in order."
@@ -380,6 +487,7 @@ A \"#RRGGBB\" name gives its value also without a graphic display."
                                   (funcall s (plist-get item :detail))
                                   (and (eq key (nth 1 rary-panel--edit)) rary-panel--caret)
                                   (funcall s (plist-get item :error)))))
+                ('calendar (rary-panel--calendar-vector item))
                 ('text (vector "text" (plist-get item :text)
                                (symbol-name (or (plist-get item :face) 'normal))))
                 ('keys (vector "keys" (vconcat (mapcar (lambda (r) (vector (car r) (cdr r)))
@@ -426,7 +534,9 @@ When the value changes, send the panel, call the callback with
     (setf (alist-get key rary-panel--values) value)
     (let ((item (rary-panel--item key)))
       (when (eq (plist-get item :type) 'choice)
-        (rary-panel--scroll-to item (rary-panel--index item))))
+        (rary-panel--scroll-to item (rary-panel--index item)))
+      (when (and value (eq (plist-get item :type) 'calendar))
+        (setf (alist-get key rary-panel--months) (take 2 value))))
     (rary-panel--send)
     (funcall rary-panel--callback 'change (rary-panel--values))
     t))
@@ -488,7 +598,7 @@ The keys and the mouse stay with the panel until the end of the fade.
 The body keeps its scroll during the fade."
   (rary-panel--drop-edit)
   (setq rary-panel--spec nil rary-panel--callback nil rary-panel--items nil
-        rary-panel--values nil rary-panel--scroll nil rary-panel--focus nil)
+        rary-panel--values nil rary-panel--scroll nil rary-panel--months nil rary-panel--focus nil)
   (rary-panel--reset-scroll)
   (rary-panel--motion nil))
 
@@ -657,6 +767,20 @@ SPEC is a plist:
     `<up>', `<down>', \\`C-p' and \\`C-n' select the rows of the list,
     and `<escape>' and \\`C-g' close the panel (a cancel).  While the
     panel has no choice item with that key, the arrows do nothing.
+  (:type calendar :key K :value (YEAR MONTH DAY) :month (YEAR MONTH)
+    :today (YEAR MONTH DAY) :first-day N :day-names NAMES
+    :month-names NAMES :marks DATES): a month, with the month name
+    and the year between two buttons that show the previous and the
+    next month, the names of the days and a grid of 6 weeks.  :value
+    is the selected day (a full disc) or nil.  :month is the month
+    that shows, by default the month of :value.  :today, a date or
+    nil, has a ring.  :first-day is the first day of a week, 0 for
+    Sunday to 6 for Saturday (default 1).  :day-names is a list of 7
+    strings from :first-day, :month-names a list of 12 strings.
+    :marks is a list of dates with a small dot under their number.
+    A click on a day selects it, a double click also presses the
+    primary button; the two buttons change the month, not the value.
+    The value in VALUES is a date (YEAR MONTH DAY) or nil.
   (:type text :text S :face dim|normal|code): a paragraph.  `code' is
     in a mono font with a fill, 6 lines at most.
   (:type keys :rows ((KEY . DESCRIPTION) ...)): key hints.
@@ -669,13 +793,13 @@ SPEC is a plist:
   dim after the label; a :hint of one character is also a key that
   presses the button.
 - :focus: the key of the item that has the focus first (default: the
-  first choice, chips or toggle item).
+  first choice, chips, toggle, field or calendar item).
 
 CALLBACK is called with ACTION and VALUES.  ACTION is the key of a
 pressed button, `cancel' (`<escape>', \\`C-g', a click out of the
 panel), or `change' after each change of a value.  VALUES is the
-alist (KEY . VALUE) of the choice, chips, toggle and field items (the
-value of a field is a string).  A button
+alist (KEY . VALUE) of the choice, chips, toggle, field and calendar
+items (the value of a field is a string).  A button
 or a cancel closes the panel before the call.  A value such as
 `custom' is a normal value: the client decides what to do with it.
 
@@ -683,9 +807,12 @@ While the panel shows, the keys and the mouse of the board go to it:
 `TAB' and `S-TAB' move the focus, `<up>' and `<down>' move in a
 choice list, `<left>' and `<right>' in a segmented control, `SPC'
 turns a switch, `RET' presses the primary button, a digit 1 to 9
-selects that row of the focused choice list.  A double click on a row
-presses the primary button.  The keys of Emacs that the board does not
-bind still work.
+selects that row of the focused choice list.  On a focused calendar,
+`<left>' and `<right>' move the value by a day, `<up>' and `<down>'
+by a week, `<prior>' and `<next>' by a month, and `<home>' selects
+:today (else today); the month that shows follows the value.  A
+double click on a row presses the primary button.  The keys of Emacs
+that the board does not bind still work.
 
 A field is edited in the minibuffer, and the panel shows its text and
 its caret at each command: all the editing keys of Emacs work.  A
@@ -716,7 +843,8 @@ an icon or image file cannot be read, else t."
           rary-panel--values (cl-loop for i in items
                                       when (plist-get i :key)
                                       collect (cons (plist-get i :key) (rary-panel--initial i)))
-          rary-panel--focus (or (plist-get spec :focus) (car (rary-panel--focusable))))
+          rary-panel--focus (or (plist-get spec :focus) (car (rary-panel--focusable)))
+          rary-panel--months (rary-panel--calendar-months items nil))
     (dolist (i items)
       (when (and (eq (plist-get i :type) 'choice) (rary-panel--index i))
         (rary-panel--scroll-to i (rary-panel--index i))))
@@ -739,7 +867,8 @@ an icon or image file cannot be read, else t."
 (defun rary-panel-update (spec)
   "Change the panel that shows to SPEC, in place, with no motion.
 SPEC is as in `rary-show-panel'.  An item with a :value key takes that
-value; an item without it keeps its value when it is still good.  The
+value; an item without it keeps its value when it is still good.  A
+calendar without :month keeps the month that it shows.  The
 focus stays on its item when that item still exists, and the sections
 keep their scroll.  A field in edit stays in edit and keeps the text
 typed, whatever its :value; the edit ends when the field goes.  A bad
@@ -760,7 +889,7 @@ shows.  Return nil when an icon file cannot be read, else t."
                                           (alist-get k rary-panel--values))
                                          ((plist-member i :value) (rary-panel--initial i))
                                          ((and (assq k rary-panel--values) same
-                                               (or (memq (plist-get i :type) '(toggle field))
+                                               (or (memq (plist-get i :type) '(toggle field calendar))
                                                    (cl-member (alist-get k rary-panel--values)
                                                               (rary-panel--choices i)
                                                               :key (lambda (r) (plist-get r :value))
@@ -770,6 +899,8 @@ shows.  Return nil when an icon file cannot be read, else t."
           rary-panel--spec spec
           rary-panel--items items
           rary-panel--scroll (cl-remove-if-not (lambda (c) (memq (car c) keys)) rary-panel--scroll)
+          ;; A calendar of the old panel with the same key keeps its month, without :month.
+          rary-panel--months (rary-panel--calendar-months items rary-panel--months)
           rary-panel--focus (if (memq rary-panel--focus (rary-panel--focusable))
                                 rary-panel--focus
                               (or (plist-get spec :focus) (car (rary-panel--focusable)))))
@@ -837,6 +968,10 @@ See `rary-hit'."
           ((equal part "toggle") (list 'panel 'toggle (plist-get item :key)))
           ((equal part "field") (list 'panel 'field (plist-get item :key)))
           ((equal part "action") (list 'panel 'action (plist-get (nth i (plist-get item :buttons)) :key)))
+          ((equal part "day")
+           (list 'panel 'calendar (plist-get item :key)
+                 (nth i (rary-panel--grid item (alist-get (plist-get item :key) rary-panel--months)))))
+          ((equal part "nav") (list 'panel 'calendar (plist-get item :key) (if (= i 0) 'previous 'next)))
           (t (list 'panel (plist-get item :type) (plist-get item :key)
                    (plist-get (nth i (rary-panel--choices item)) :value))))))
 
@@ -844,7 +979,7 @@ See `rary-hit'."
   "Show the hover look of the panel part or of the board title at PX, PY.
 HIT is the element of `rary-hit'.  This is in `rary-hover-functions'."
   (let* ((spot (and rary-panel--spec px (rary-panel--spot px py)))
-         (v (and spot (member (car spot) '("row" "chip" "toggle" "field" "button" "action")) (vconcat spot))))
+         (v (and spot (member (car spot) '("row" "chip" "toggle" "field" "button" "action" "day" "nav")) (vconcat spot))))
     (unless (equal v rary-panel--hover)
       (setq rary-panel--hover v)
       (rary-core-set-panel-hover rary--board v)
@@ -878,6 +1013,21 @@ DOUBLE non-nil: a double click; on a row it presses the primary button."
      (let ((key (plist-get (nth n rary-panel--items) :key)))
        (setq rary-panel--focus key)
        (rary-panel--set key (not (alist-get key rary-panel--values)))))
+    (`("day" ,n ,i)
+     (let* ((item (nth n rary-panel--items))
+            (key (plist-get item :key)))
+       (setq rary-panel--focus key)
+       (unless (rary-panel--set key (nth i (rary-panel--grid item (alist-get key rary-panel--months))))
+         (rary-panel--send))
+       (when (and double rary-panel--spec (rary-panel--primary))
+         (rary-panel--press (rary-panel--primary)))))
+    (`("nav" ,n ,i)
+     ;; The month changes, the value stays.
+     (let ((key (plist-get (nth n rary-panel--items) :key)))
+       (setq rary-panel--focus key)
+       (pcase-let ((`(,y ,m) (alist-get key rary-panel--months)))
+         (setf (alist-get key rary-panel--months) (take 2 (rary-panel--date y (+ m (if (= i 0) -1 1)) 1))))
+       (rary-panel--send)))
     (`("field" ,n ,_)
      (rary-panel-edit (plist-get (nth n rary-panel--items) :key)))
     (`("button" ,n ,_)
@@ -918,7 +1068,7 @@ toast presses it.  During the edit of a field, end the edit first."
               (rary-toast--press))
           (rary-panel--act spot (memq 'double (event-modifiers event)))
           ;; An item at the edge of the body scrolls into view.
-          (when (member (car spot) '("row" "chip" "toggle"))
+          (when (member (car spot) '("row" "chip" "toggle" "day" "nav"))
             (rary-panel--reveal)))))))
 
 (defun rary-panel--scroll-list (item up)
@@ -988,13 +1138,15 @@ DELTA is 1 or -1.  Without a selection, select the first enabled one."
 
 (defun rary-panel-down (&optional up)
   "Select the next row of the focused choice list, or the previous with UP.
-On another item, move the focus to the next or previous item."
+On a focused calendar, move its value one week later, or earlier with
+UP.  On another item, move the focus to the next or previous item."
   (interactive)
   (let ((item (rary-panel--focused)))
-    (if (eq (plist-get item :type) 'choice)
-        (progn (rary-panel--step item (if up -1 1))
+    (pcase (plist-get item :type)
+      ('choice (rary-panel--step item (if up -1 1))
                (rary-panel--reveal))
-      (rary-panel-next-item up))))
+      ('calendar (rary-panel--calendar-move (if up -7 7)))
+      (_ (rary-panel-next-item up)))))
 
 (defun rary-panel-up ()
   "Select the previous row of the focused choice list."
@@ -1003,17 +1155,38 @@ On another item, move the focus to the next or previous item."
 
 (defun rary-panel-right (&optional left)
   "Select the next option of the focused segmented control.
-With LEFT, select the previous option."
+With LEFT, select the previous option.  On a focused calendar, move
+its value one day later, or earlier with LEFT."
   (interactive)
   (let ((item (rary-panel--focused)))
-    (when (eq (plist-get item :type) 'chips)
-      (rary-panel--step item (if left -1 1))
-      (rary-panel--reveal))))
+    (pcase (plist-get item :type)
+      ('chips (rary-panel--step item (if left -1 1))
+              (rary-panel--reveal))
+      ('calendar (rary-panel--calendar-move (if left -1 1))))))
 
 (defun rary-panel-left ()
   "Select the previous option of the focused segmented control."
   (interactive)
   (rary-panel-right t))
+
+(defun rary-panel-next-month (&optional back)
+  "Move the value of the focused calendar one month later.
+With BACK, move it one month earlier."
+  (interactive)
+  (rary-panel--calendar-move 0 (if back -1 1)))
+
+(defun rary-panel-previous-month ()
+  "Move the value of the focused calendar one month earlier."
+  (interactive)
+  (rary-panel-next-month t))
+
+(defun rary-panel-today ()
+  "Select :today, else today, in the focused calendar."
+  (interactive)
+  (let ((item (rary-panel--focused)))
+    (when (eq (plist-get item :type) 'calendar)
+      (rary-panel--set rary-panel--focus (rary-panel--today item))
+      (rary-panel--reveal))))
 
 (defun rary-panel-toggle ()
   "Turn the focused switch on or off."
@@ -1095,6 +1268,9 @@ A button of a buttons item that is not disabled acts and the panel stays."
   "C-f" #'rary-panel-right
   "C-b" #'rary-panel-left
   "SPC" #'rary-panel-toggle
+  "<prior>" #'rary-panel-previous-month
+  "<next>" #'rary-panel-next-month
+  "<home>" #'rary-panel-today
   "RET" #'rary-panel-accept
   "<return>" #'rary-panel-accept
   "<escape>" #'rary-panel-cancel
