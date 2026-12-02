@@ -51,6 +51,8 @@ pub(super) struct Global {
     crossfade: bool,
     /// The opacity of the scrim of a centered panel: it covers the canvas.
     scrim: u64,
+    /// The veil of a screen transition: it covers the canvas.
+    veil: Option<Veil>,
 }
 
 /// The state of a node that its look depends on, besides the `Node` fields.
@@ -447,6 +449,7 @@ impl Scene {
             minimap: self.minimap,
             crossfade: self.crossfade.is_some(),
             scrim: self.scrim().to_bits(),
+            veil: self.veil,
         };
         let old = self.last.take();
         // A new view (a pan, a zoom) or look: a full frame, and most likely another one next.

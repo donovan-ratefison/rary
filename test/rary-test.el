@@ -1992,5 +1992,121 @@ In BODY, `calls' is the list of the module calls, the last one first."
         (kill-buffer other))
       (should (equal (rary-selected-nodes) '("a"))))))
 
+;;; Screen transition
+
+(declare-function rary-core-set-veil "rary-core" (board veil))
+
+(defmacro rary-test--veils (var &rest body)
+  "Run BODY with the veils sent to the module pushed on VAR."
+  (declare (indent 1))
+  `(let ((real (symbol-function 'rary-core-set-veil)))
+     (cl-letf (((symbol-function 'rary-core-set-veil)
+                (lambda (board veil) (push veil ,var) (funcall real board veil))))
+       ,@body)))
+
+(ert-deftest rary-test-transition-args ()
+  (rary-test--with-board
+    (dolist (bad '((wipe) (iris :color 3) (iris :color "no-such-color") (iris :close -1) (fade :open "1")
+                   (iris :x 1) (iris :x2 1 :y2 "2") (iris :midpoint 3) (fade :done "f") (iris :foo 1) (iris :x)))
+      (should-error (apply #'rary-run-transition bad)))
+    (should-not (rary-transition-active-p))
+    ;; Nothing to stop: no error.
+    (rary-stop-transition)))
+
+(ert-deftest rary-test-transition-at-once ()
+  ;; With `rary-animate' nil (or no window), a transition ends at once.
+  (rary-test--with-board
+    (let ((rary-animate nil) order veils)
+      (rary-test--veils veils
+        (should (eq (rary-run-transition 'fade :midpoint (lambda () (push (list 'mid (rary-transition-active-p)) order))
+                                         :done (lambda () (push (list 'done (rary-transition-active-p)) order)))
+                    t)))
+      (should (equal (reverse order) '((mid t) (done nil))))
+      (should-not (rary-transition-active-p))
+      ;; The veil covered the canvas at the midpoint, and it is gone at the end.
+      (should (equal (car (last veils)) [0 1.0 nil nil nil]))
+      (should-not (car veils)))))
+
+(ert-deftest rary-test-transition-clock ()
+  (rary-test--with-shown-board
+    (let ((rary-animate t) order veils)
+      (rary-test--veils veils
+        (rary-run-transition 'iris :x 100 :y 50 :x2 300 :y2 200 :color "#102030"
+                             :close 0.1 :hold 0.05 :open 0.1
+                             :midpoint (lambda () (push 'mid order) (rary-set-view 0 0 2))
+                             :done (lambda () (push 'done order)))
+        (should (rary-transition-active-p))
+        ;; The clicks do not reach the board; the keys do.
+        (should (eq (key-binding [down-mouse-1]) #'ignore))
+        (should (eq (key-binding [double-mouse-1]) #'ignore))
+        (should (eq (key-binding [S-down-mouse-1]) #'ignore))
+        (should (eq (key-binding "n") #'rary-new-node))
+        (with-timeout (5 (ert-fail "The transition did not end"))
+          (while (rary-transition-active-p)
+            (accept-process-output nil 0.01))))
+      (should (equal (reverse order) '(mid done)))
+      (should (eq (key-binding [down-mouse-1]) #'rary-mouse-down))
+      (let* ((veils (delq nil (reverse veils)))
+             (full (cl-position-if (lambda (v) (equal (aref v 2) 0.0)) veils))
+             (last-full (cl-position-if (lambda (v) (equal (aref v 2) 0.0)) veils :from-end t)))
+        ;; The iris closes on the pixel of (100, 50), then opens on the pixel
+        ;; of (300, 200) in the view of the midpoint.
+        (should full)
+        (should (cl-every (lambda (v) (and (= (aref v 0) #x102030) (= (aref v 1) 1.0))) veils))
+        (let ((close (seq-take veils full))
+              (open (seq-drop veils (1+ last-full))))
+          (should (cl-every (lambda (v) (equal (cons (aref v 3) (aref v 4)) (rary-test--px 100 50 1))) close))
+          (should (cl-every (lambda (v) (equal (cons (aref v 3) (aref v 4)) (rary-test--px 300 200 2))) open))
+          ;; The radius gets smaller, then larger.
+          (should (equal (mapcar (lambda (v) (aref v 2)) close)
+                         (sort (mapcar (lambda (v) (aref v 2)) close) #'>)))
+          (should (equal (mapcar (lambda (v) (aref v 2)) open)
+                         (sort (mapcar (lambda (v) (aref v 2)) open) #'<)))))
+      (should-not (car veils)))))
+
+(defun rary-test--px (x y zoom)
+  "Return the canvas pixel of the world point X, Y in the view (0 0 ZOOM)."
+  (let ((s (* zoom rary--scale)))
+    (cons (* x s) (* y s))))
+
+(ert-deftest rary-test-transition-stop ()
+  (rary-test--with-shown-board
+    (let ((rary-animate t) order veils)
+      (rary-test--veils veils
+        ;; A stop before the midpoint calls :midpoint, then :done.
+        (rary-run-transition 'iris :close 10 :midpoint (lambda () (push 'mid order))
+                             :done (lambda () (push 'done order)))
+        (rary-test--frames 0.05)
+        (should-not order)
+        (rary-stop-transition)
+        (should (equal (reverse order) '(mid done)))
+        (should-not (rary-transition-active-p))
+        (should-not (car veils))
+        ;; After the midpoint: only :done.
+        (setq order nil)
+        (rary-run-transition 'fade :close 0 :hold 10 :midpoint (lambda () (push 'mid order))
+                             :done (lambda () (push 'done order)))
+        (with-timeout (5 (ert-fail "No midpoint"))
+          (while (not order)
+            (accept-process-output nil 0.01)))
+        (should (equal order '(mid)))
+        (should (rary-transition-active-p))
+        (rary-stop-transition)
+        (should (equal (reverse order) '(mid done)))
+        ;; A stop in the midpoint ends the transition there, and calls :done once.
+        (setq order nil)
+        (rary-run-transition 'fade :close 0.02 :midpoint (lambda () (push 'mid order) (rary-stop-transition))
+                             :done (lambda () (push 'done order)))
+        (rary-test--frames 0.2)
+        (should (equal (reverse order) '(mid done)))
+        ;; A new transition ends the running one first.
+        (setq order nil)
+        (rary-run-transition 'fade :close 10 :done (lambda () (push 'first order)))
+        (rary-run-transition 'fade :close 10 :done (lambda () (push 'second order)))
+        (should (equal order '(first)))
+        (rary-stop-transition)
+        (should (equal order '(second first)))
+        (should-not (rary-transition-active-p))))))
+
 (provide 'rary-test)
 ;;; rary-test.el ends here

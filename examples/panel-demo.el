@@ -14,7 +14,8 @@
 ;; menu of actions next to it, `d' shows a drawing picker with image
 ;; tiles and a library of images with thumbnails (its header icon and
 ;; its toast show an image in its own colors), a HUD shows a date with
-;; a color icon under it, `c' shows a calendar, `?' (or a click on
+;; a color icon under it, `c' shows a calendar, `i' runs an iris
+;; transition from the selected card to the last card, `?' (or a click on
 ;; the title) shows the help panel, `E' empties the board to show the empty hint, `n' adds a
 ;; card.  The dialog changes its preview when the context changes.  It
 ;; has two text fields (a model name with completions, extra arguments
@@ -206,6 +207,27 @@ Today has a ring, and two days have a mark."
          (pcase-let ((`(,y ,m ,d) (alist-get 'date values)))
            (rary-show-toast (format "Due on %d-%02d-%02d" y m d))))))))
 
+(defun rary-panel-demo-iris ()
+  "Close an iris on the selected card (else the first), open it on the last card.
+At the midpoint, the view jumps to the last card and selects it."
+  (interactive)
+  (let* ((nodes (rary-nodes))
+         (from (or (and (rary-selected-nodes) (rary-node (car (rary-selected-nodes)))) (car nodes)))
+         (to (car (last nodes)))
+         (mid (lambda (n) (list (+ (rary-node-x n) (/ (rary-node-w n) 2.0))
+                                (+ (rary-node-y n) (/ (rary-node-h n) 2.0))))))
+    (when to
+      (pcase-let ((`(,x ,y) (funcall mid from))
+                  (`(,x2 ,y2) (funcall mid to)))
+        (rary-run-transition
+         'iris :x x :y y :x2 x2 :y2 y2
+         :midpoint (lambda ()
+                     (rary-select (list (rary-node-id to)))
+                     (apply #'rary-set-view
+                            (rary-fit-target 200 1.2 (vector (rary-node-x to) (rary-node-y to)
+                                                             (rary-node-w to) (rary-node-h to)))))
+         :done (lambda () (rary-show-toast (format "Now on \"%s\"" (rary-node-title to)))))))))
+
 (defun rary-panel-demo-help (&rest _)
   "Show the help panel with the keys of the demo."
   (interactive)
@@ -219,6 +241,7 @@ Today has a ring, and two days have a mark."
                                                  ("m" . "Menu of actions next to the selected card")
                                                  ("d" . "Drawing picker with images")
                                                  ("c" . "Calendar")
+                                                 ("i" . "Iris transition to the last card")
                                                  ("?" . "This help")
                                                  ("E" . "Empty the board")))))
                      (:label "In a panel"
@@ -249,6 +272,7 @@ Today has a ring, and two days have a mark."
   "m" #'rary-panel-demo-more
   "d" #'rary-panel-demo-drawing
   "c" #'rary-panel-demo-calendar
+  "i" #'rary-panel-demo-iris
   "?" #'rary-panel-demo-help
   "E" #'rary-panel-demo-empty)
 

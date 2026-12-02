@@ -94,6 +94,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-toast-look BOARD HOVER ALPHA RISE)` | Set the hover look of the toast action, the opacity of the toast and its rise. See "Toast" below. |
 | `(rary-core-set-board-title BOARD TITLE)` | Set or remove the board title pill. See "Board title and empty hint" below. Return nil when the icon file cannot be read, else t. |
 | `(rary-core-set-empty-hint BOARD HINT)` | Set or remove the empty hint. See "Board title and empty hint" below. |
+| `(rary-core-set-veil BOARD VEIL)` | Set or remove the veil of a screen transition. See "Transition veil" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
 | `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, raster pixels), or nil when FILE cannot be read as an image (see `set-node-image` for the formats). It uses the image cache of `set-node-image`. |
@@ -766,6 +767,24 @@ Rules:
   The module draws it whatever the node count: the client sends it only for
   an empty board.
 
+## Transition veil
+
+`(rary-core-set-veil BOARD VEIL)`
+
+- VEIL: nil (no veil) or `[COLOR ALPHA RADIUS CX CY]`. COLOR is an integer
+  #xRRGGBB, ALPHA the opacity of the veil (0.0 to 1.0). RADIUS nil: a
+  uniform veil. RADIUS 0.0 to 1.0: the veil has a round hole, and 1.0 is the
+  distance from the center of the hole to the farthest corner of the canvas
+  (the hole then shows all the canvas). CX and CY: the center of the hole in
+  canvas pixels, or nil for the canvas center.
+- The veil draws above the scene, the front decor, the popover, the action
+  bar, the HUD, the board title, the minimap and the toolbar, and below the
+  panel (with its scrim) and the toast.
+- A change of the veil draws a full frame (see "Partial redraw"). Without a
+  veil, the frame draws nothing more.
+- A bad length, opacity or radius is an error and does not change the veil.
+  `rary-run-transition` in Elisp animates it.
+
 ## Drawing
 
 `(rary-core-render BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
@@ -910,8 +929,8 @@ Look (all colors come from the theme, so light and dark themes both work):
   dirty when a node or an edge changed.
 - A full draw happens when the view, the canvas size or the pixel buffer,
   the theme, the pattern, the backdrop, the pixel scale, the HUD style, the
-  image label look, the caption style, the text threshold, the dark tones, the flow style or
-  the minimap switch changed, during a theme crossfade, when two nodes or
+  image label look, the caption style, the text threshold, the dark tones, the flow style,
+  the minimap switch, the scrim or the transition veil changed, during a theme crossfade, when two nodes or
   two edges changed their order, when more than 32 edges of the draw groups
   changed, when more than 96 nodes and edges changed, and when the dirty
   region covers more than 40 % of the canvas (for example the focus fade

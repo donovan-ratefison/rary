@@ -2488,6 +2488,173 @@ See `rary-run-animation'."
   (rary--check)
   (rary--stop key finish))
 
+;;; Screen transition
+
+(declare-function rary-core-set-veil "rary-core" (board veil))
+
+(defvar-local rary--transition nil
+  "The running screen transition, a plist, or nil.
+See `rary-run-transition'.")
+
+(defvar rary--transition-map
+  (let ((map (make-sparse-keymap)))
+    (dolist (mod '("" "S-" "C-" "M-" "A-"))
+      (dolist (kind '("down-mouse" "mouse" "double-down-mouse" "double-mouse"
+                      "triple-down-mouse" "triple-mouse" "drag-mouse"))
+        (dotimes (i 3)
+          (keymap-set map (format "%s<%s-%d>" mod kind (1+ i)) #'ignore))))
+    map)
+  "Keys of a board during a transition: the mouse buttons do nothing.
+It is in `minor-mode-overriding-map-alist' with the variable
+`rary--transition', after the keys of a panel.")
+
+(defun rary--world-pixel (x y)
+  "Return the canvas pixel (PX . PY) of the world point X, Y."
+  (let ((s (* rary--zoom rary--scale)))
+    (cons (* (- x rary--view-x) s) (* (- y rary--view-y) s))))
+
+(defun rary--transition-veil (tr amount center)
+  "Send the veil of the transition TR to the module, and redraw.
+AMOUNT is 0 (open) to 1 (covered), CENTER the canvas pixel (PX . PY)
+of the iris or nil for the canvas center."
+  (rary-core-set-veil
+   rary--board
+   (and (> amount 0)
+        (let ((iris (eq (plist-get tr :kind) 'iris))
+              (a (min 1.0 (float amount))))
+          (vector (plist-get tr :rgb) (if iris 1.0 a) (and iris (- 1.0 a))
+                  (car center) (cdr center)))))
+  (rary--schedule))
+
+(defun rary--transition-step (tr now)
+  "Draw the frame at the time NOW of the transition TR.
+Return nil when the transition ended.  NOW nil or 1.0e+INF ends it at
+once: it calls :midpoint when it did not run yet, then :done."
+  (when (eq rary--transition tr)
+    (let* ((e (- (or now 1.0e+INF) (plist-get tr :start)))
+           (close (plist-get tr :close))
+           (hold (plist-get tr :hold))
+           (open (plist-get tr :open))
+           (at (lambda (x y) (and x (rary--world-pixel x y)))))
+      (if (< e close)
+          (progn (rary--transition-veil tr (rary--ease (/ e close))
+                                        (funcall at (plist-get tr :x) (plist-get tr :y)))
+                 t)
+        (unless (plist-get tr :mid)
+          ;; The screen is covered: the client changes the scene and the view.
+          (let ((center (funcall at (plist-get tr :x) (plist-get tr :y))))
+            (rary--transition-veil tr 1.0 center)
+            (setq tr (plist-put tr :mid t))
+            (setq tr (plist-put tr :at center))
+            (when-let* ((f (plist-get tr :midpoint)))
+              (funcall f))))
+        (cond
+         ;; The midpoint can stop the transition.
+         ((not (eq rary--transition tr)) nil)
+         ((< e (+ close hold)) (rary--transition-veil tr 1.0 (plist-get tr :at)) t)
+         ((< e (+ close hold open))
+          (rary--transition-veil tr (- 1.0 (rary--ease (/ (- e close hold) open)))
+                                 (if (plist-get tr :x2)
+                                     (funcall at (plist-get tr :x2) (plist-get tr :y2))
+                                   (plist-get tr :at)))
+          t)
+         (t (rary--transition-veil tr 0 nil)
+            (setq rary--transition nil)
+            (when-let* ((f (plist-get tr :done)))
+              (funcall f))
+            nil))))))
+
+(defun rary-run-transition (kind &rest props)
+  "Cover the canvas, call :midpoint, then show it again.
+KIND is `iris' (a veil with a round hole that closes on a point, then
+opens on a point) or `fade' (a uniform veil that fades in, then out).
+The veil draws above the board, the decor and the HUD, below the
+panel and the toast.  PROPS is a plist:
+
+- :x :y, a world point: the center of the iris that closes (default:
+  the center of the view).
+- :x2 :y2, a world point: the center of the iris that opens, at its
+  place after :midpoint (default: the screen point of :x :y).
+- :color, the color of the veil (default \"#000000\").
+- :close, :hold and :open, the seconds of the close, of the full veil
+  and of the open (default 0.35, 0.08 and 0.35).
+- :midpoint, a function with no argument, called once in the board
+  buffer while the veil covers the canvas: the client changes the
+  scene and the view there.
+- :done, a function with no argument, called at the end.
+
+The radius of the iris goes from the distance to the farthest corner
+of the canvas to 0, then back, with an ease-in-out; the fade goes from
+0 to 1 opacity, then back.  The animation runs on the animation clock
+of the board.  During a transition, a mouse press on the board does
+nothing; the keys work.  A new transition first ends the running one
+\(see `rary-stop-transition').  With `rary-animate' nil or no window on
+the board, the transition ends at once: :midpoint, then :done.  A bad
+argument signals an error.  Return t."
+  (rary--check)
+  (unless (memq kind '(iris fade))
+    (error "Bad transition kind, need iris or fade: %S" kind))
+  (unless (and (proper-list-p props) (cl-evenp (length props))
+               (cl-loop for k in props by #'cddr
+                        always (memq k '(:x :y :x2 :y2 :color :close :hold :open :midpoint :done))))
+    (error "Bad transition props, the keys are :x :y :x2 :y2 :color :close :hold :open :midpoint :done: %S"
+           props))
+  (dolist (p '((:x . :y) (:x2 . :y2)))
+    (let ((x (plist-get props (car p))) (y (plist-get props (cdr p))))
+      (unless (or (and (null x) (null y)) (and (numberp x) (numberp y)))
+        (error "Bad transition %s %s, need two numbers or nil: %S %S" (car p) (cdr p) x y))))
+  (dolist (k '(:close :hold :open))
+    (let ((v (plist-get props k)))
+      (unless (or (null v) (and (numberp v) (>= v 0)))
+        (error "Bad transition %s, need seconds (0 or more): %S" k v))))
+  (dolist (k '(:midpoint :done))
+    (unless (or (null (plist-get props k)) (functionp (plist-get props k)))
+      (error "Bad transition %s, need a function: %S" k (plist-get props k))))
+  (let ((color (or (plist-get props :color) "#000000")))
+    (unless (and (stringp color)
+                 (or (string-match-p "\\`#[[:xdigit:]]\\{6\\}\\'" color) (color-name-to-rgb color)))
+      (error "Bad transition :color, need a color name: %S" color))
+    (when rary--transition
+      (rary-stop-transition))
+    (let ((tr (list :kind kind :start (float-time)
+                    :rgb (if (string-prefix-p "#" color) (string-to-number (substring color 1) 16) (rary--rgb color))
+                    :x (plist-get props :x) :y (plist-get props :y)
+                    :x2 (plist-get props :x2) :y2 (plist-get props :y2)
+                    :close (float (or (plist-get props :close) 0.35))
+                    :hold (float (or (plist-get props :hold) 0.08))
+                    :open (float (or (plist-get props :open) 0.35))
+                    :midpoint (plist-get props :midpoint) :done (plist-get props :done)
+                    :mid nil :at nil))
+          (buffer (current-buffer)))
+      (setq rary--transition tr)
+      ;; The keys of a panel stay first: a panel shows above the veil.
+      (unless (assq 'rary--transition minor-mode-overriding-map-alist)
+        (setq-local minor-mode-overriding-map-alist
+                    (append minor-mode-overriding-map-alist
+                            (list (cons 'rary--transition rary--transition-map)))))
+      (rary--animate 'rary-transition
+                     (lambda (now)
+                       (and (buffer-live-p buffer)
+                            (with-current-buffer buffer
+                              (rary--transition-step tr now)))))))
+  t)
+
+(defun rary-transition-active-p ()
+  "Return non-nil while a transition of `rary-run-transition' runs."
+  (rary--check)
+  (and rary--transition t))
+
+(defun rary-stop-transition ()
+  "End the running transition at once.
+Call its :midpoint when it did not run yet, then its :done.  Do
+nothing when no transition runs."
+  (rary--check)
+  (when-let* ((tr rary--transition))
+    (unless (assoc 'rary-transition rary--anims)
+      ;; Not on the clock (for example during its own :midpoint): end it here.
+      (rary--transition-step tr nil))
+    (rary--stop 'rary-transition t)))
+
 (defun rary--input ()
   "Stop the view animation and the layout.  This is in `pre-command-hook'.
 A mouse movement does not stop them."

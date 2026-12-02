@@ -361,6 +361,19 @@ struct PopoverMap {
     buttons: Vec<(String, [f64; 4])>,
 }
 
+/// The veil of a screen transition: a color over the canvas, with an opacity, and an
+/// optional round hole (an iris).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Veil {
+    pub color: u32,
+    pub alpha: f64,
+    /// The radius of the hole, 0 to 1 of the distance from its center to the farthest canvas
+    /// corner. None: no hole.
+    pub radius: Option<f64>,
+    /// The center of the hole in canvas pixels. None: the canvas center.
+    pub center: Option<(f64, f64)>,
+}
+
 #[derive(Clone, Copy)]
 pub struct View {
     pub x: f64,
@@ -562,6 +575,8 @@ pub struct Scene {
     focus: Option<Focus>,
     /// A copy of a frame and its opacity over the next frames (`crossfade_start`).
     crossfade: Option<(ImageSurface, f64)>,
+    /// The veil of a screen transition, above the board and the HUD, below the panel.
+    pub veil: Option<Veil>,
     /// The background pattern. The backdrop hides it.
     pub pattern: Pattern,
     /// The colors of the edges by edge ID. An edge without an entry has the theme edge color.
@@ -1523,6 +1538,7 @@ impl Default for Scene {
             edge_fx: HashMap::new(),
             focus: None,
             crossfade: None,
+            veil: None,
             pattern: Pattern::Dots,
             edge_colors: HashMap::new(),
             decor_cache: None,
@@ -1734,6 +1750,21 @@ impl Scene {
         let copy = ImageSurface::create_for_data(data, Format::ARgb32, w, h, w * 4)?;
         self.crossfade = Some((copy, 1.0));
         Ok(())
+    }
+
+    /// Draws the veil of a screen transition over the canvas. CR has the identity matrix.
+    fn draw_veil(&self, cr: &Context, width: f64, height: f64) -> Result<(), cairo::Error> {
+        let Some(v) = self.veil else { return Ok(()) };
+        rgba(cr, v.color, v.alpha);
+        cr.rectangle(0.0, 0.0, width, height);
+        if let Some(r) = v.radius {
+            // The hole: 1 is the distance from its center to the farthest corner of the canvas.
+            let (cx, cy) = v.center.unwrap_or((width / 2.0, height / 2.0));
+            let far = cx.max(width - cx).hypot(cy.max(height - cy));
+            cr.new_sub_path();
+            cr.arc_negative(cx, cy, r * far, 0.0, -std::f64::consts::TAU);
+        }
+        cr.fill()
     }
 
     /// Sets the opacity of the crossfade copy, 0 to 1. 0 drops the copy.
@@ -3263,6 +3294,7 @@ impl Scene {
             self.draw_minimap(cr, width, height, view)?;
         }
         self.draw_toolbar(cr, width, height, view)?;
+        self.draw_veil(cr, width, height)?;
         self.draw_panel(cr, width, height, view)?;
         self.draw_toast(cr, width, height, view)?;
         // A partial frame does not use all the halos of the view: keep them.

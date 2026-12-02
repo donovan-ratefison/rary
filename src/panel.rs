@@ -2555,6 +2555,56 @@ mod tests {
         assert_ne!(hov[hy as usize * w as usize + (hx - 13.5) as usize], px[hy as usize * w as usize + (hx - 13.5) as usize]);
     }
 
+    #[test]
+    fn veil_covers_the_board_and_the_hud_but_not_the_panel() {
+        let (w, h) = (900, 700);
+        let mut s = Scene::default();
+        s.put_node(Node { id: "n".into(), x: 0.0, y: 0.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: Some(0x88cc88), footer: String::new() });
+        let plain = render(&mut s, w, h);
+        // No transition: no veil, and the frame is the same.
+        assert_eq!(render(&mut s, w, h), plain);
+        // An iris: black out of the circle, the board in it.
+        s.veil = Some(Veil { color: 0x000000, alpha: 1.0, radius: Some(0.3), center: Some((300.0, 300.0)) });
+        let px = render(&mut s, w, h);
+        let at = |px: &[u32], x: usize, y: usize| px[y * w as usize + x];
+        assert_eq!(at(&px, 5, 5), 0xff000000);
+        assert_eq!(at(&px, 895, 695), 0xff000000);
+        assert_eq!(at(&px, 300, 300), at(&plain, 300, 300));
+        // 1 is the distance to the farthest corner: 0.3 of it is about 223 pixels.
+        assert_eq!(at(&px, 300 + 215, 300), at(&plain, 300 + 215, 300));
+        assert_eq!(at(&px, 300 + 232, 300), 0xff000000);
+        // A closed iris covers all; the default center is the canvas center.
+        s.veil = Some(Veil { color: 0x102030, alpha: 1.0, radius: Some(0.0), center: None });
+        assert!(render(&mut s, w, h).iter().all(|&p| p == 0xff102030));
+        s.veil = Some(Veil { color: 0x000000, alpha: 1.0, radius: Some(0.1), center: None });
+        let px = render(&mut s, w, h);
+        assert_eq!(at(&px, 450, 350), at(&plain, 450, 350));
+        assert_eq!(at(&px, 300, 300), 0xff000000);
+        // A fade: a uniform veil at half opacity.
+        s.veil = Some(Veil { color: 0x000000, alpha: 0.5, radius: None, center: None });
+        let px = render(&mut s, w, h);
+        assert!(near(at(&px, 450, 350), crate::render::mix(at(&plain, 450, 350) & 0xffffff, 0, 0.5), 2));
+        // The panel draws above the veil.
+        s.chrome.set_panel(Some(send_panel(None)));
+        s.veil = None;
+        let open = render(&mut s, w, h);
+        s.veil = Some(Veil { color: 0x000000, alpha: 1.0, radius: Some(0.0), center: None });
+        let veiled = render(&mut s, w, h);
+        let (b, _) = s.chrome.panel_map.clone().unwrap();
+        let (x, y) = (((b[0] + b[2]) / 2.0) as usize, ((b[1] + b[3]) / 2.0) as usize);
+        assert_eq!(at(&veiled, x, y), at(&open, x, y));
+        assert_eq!(at(&veiled, 5, 5), 0xff000000);
+        // Back to no veil: the frame of the board again, and partial frames stay exact.
+        s.chrome.set_panel(None);
+        s.veil = None;
+        assert_eq!(render(&mut s, w, h), plain);
+        partial_equals_full(&mut s, vec![
+            Box::new(|s: &mut Scene| s.veil = Some(Veil { color: 0, alpha: 1.0, radius: Some(0.5), center: None })),
+            Box::new(|s: &mut Scene| s.veil = Some(Veil { color: 0, alpha: 1.0, radius: Some(0.4), center: None })),
+            Box::new(|s: &mut Scene| s.veil = None),
+        ]);
+    }
+
     /// A panel with one field item and no buttons.
     fn field_panel(value: &str, placeholder: &str, caret: Option<usize>) -> Panel {
         let mut p = send_panel(None);

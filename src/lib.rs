@@ -1384,6 +1384,28 @@ fn set_crossfade(board: i64, alpha: Value<'_>) -> Result<()> {
     with_board(board, |s| Ok(s.set_crossfade(a)))
 }
 
+/// Set the veil of a screen transition, [COLOR ALPHA RADIUS CX CY], or remove it with nil.
+/// See docs/module-api.md, "Transition veil".
+#[defun]
+fn set_veil(board: i64, veil: Option<Vector<'_>>) -> Result<()> {
+    let veil = veil
+        .map(|v| {
+            let v = sized(v, 5, "Veil")?;
+            let alpha = num(v.get(1)?)?;
+            let radius = v.get::<Option<Value>>(2)?.map(num).transpose()?;
+            if !(0.0..=1.0).contains(&alpha) || radius.is_some_and(|r| !(0.0..=1.0).contains(&r)) {
+                return Err(Error::msg(format!("Bad veil opacity {alpha} or radius {radius:?}")));
+            }
+            let (cx, cy) = (v.get::<Option<Value>>(3)?.map(num).transpose()?, v.get::<Option<Value>>(4)?.map(num).transpose()?);
+            Ok(render::Veil { color: color(v.get(0)?)?, alpha, radius, center: cx.zip(cy) })
+        })
+        .transpose()?;
+    with_board(board, |s| {
+        s.veil = veil;
+        Ok(())
+    })
+}
+
 /// Follow the keys held down (see docs/module-api.md, "Keys"). Return t when it works, else nil.
 #[defun]
 fn key_tracking_start() -> Result<bool> {

@@ -1741,6 +1741,49 @@ Each animation frame draws once: an animation that starts in a frame
 (for example a view motion that starts from another animation) joins
 the clock of the board and does not start a second clock.
 
+### Screen transition
+
+`(rary-run-transition KIND &rest PROPS)` covers the canvas with a veil,
+calls a function while it is covered, then shows the canvas again. Use
+it for a change of scene, for example a game that goes to another room:
+
+```elisp
+(rary-run-transition 'iris :x 420 :y 180 :x2 60 :y2 300
+                     :midpoint (lambda () (my-build-room 2) (rary-set-view 0 0 1.0))
+                     :done (lambda () (message "In room 2")))
+```
+
+KIND is `iris` or `fade`:
+
+- `iris`: a veil with a round hole. The hole closes on the world point
+  `:x :y` (its radius goes from the distance to the farthest canvas
+  corner to 0, with an ease-in-out), the veil stays, then the hole
+  opens on the world point `:x2 :y2`. The open point is in the view
+  after `:midpoint`: the view can change there.
+- `fade`: a uniform veil that goes from 0 to 1 opacity, stays, then
+  goes back to 0.
+
+| Key | Value |
+|---|---|
+| `:x`, `:y` | A world point, the center of the iris that closes. Default: the center of the view. |
+| `:x2`, `:y2` | A world point, the center of the iris that opens. Default: the screen point of `:x :y`. |
+| `:color` | The color of the veil, a color name. Default `"#000000"`. |
+| `:close`, `:hold`, `:open` | The seconds of the close, of the full veil and of the open. Default 0.35, 0.08 and 0.35. |
+| `:midpoint` | A function with no argument. It runs once, in the board buffer, while the veil covers the canvas: the client changes the scene and the view there. |
+| `:done` | A function with no argument. It runs at the end. |
+
+The module draws the veil above the board, the decor and the HUD, and
+below the panel and the toast. The transition runs on the animation
+clock of the board (see `rary-run-animation`), with the key
+`rary-transition`. While it runs, a mouse press on the board does
+nothing; the keys work, the client decides what they do.
+`(rary-transition-active-p)` is non-nil during a transition.
+`(rary-stop-transition)` ends it at once: it calls `:midpoint` when it
+did not run yet, then `:done`. A new transition ends the running one
+first. With `rary-animate` nil, or with no window on the board, a
+transition ends at once: `:midpoint`, then `:done`. Without a
+transition, the module draws no veil and the frames cost nothing more.
+
 ### Partial redraw
 
 A frame with the same view and the same canvas size as the last frame
@@ -2201,7 +2244,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Toolbar | `(rary-set-toolbar PLACE BUTTONS)`, `(rary-update-toolbar-button KEY &rest PLIST)`, `(rary-toolbar)`, `rary-toolbar-functions` |
 | Pointer | `rary-hover-functions`, `(rary-hovered)`, `rary-drop-functions`, `rary-pointer-move-functions` |
 | Visual feedback | `(rary-fx-tween KEY TO SECONDS &optional EASE FROM DELAY DONE)`, `(rary-fx-value KEY)`, `rary-node-enter-functions`, `rary-delete-functions`, `rary-fx`, `rary-hover-focus`, `rary-fx-focus-delay`, `rary-fx-durations` |
-| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-layout &optional NODE-IDS)`, `rary-animate`, `rary-ambient-fps` |
+| Animation and layout | `(rary-fade-node ID FROM TO &optional SECONDS)`, `(rary-run-animation KEY FN)`, `(rary-stop-animation KEY &optional FINISH)`, `(rary-run-transition KIND &rest PROPS)`, `(rary-transition-active-p)`, `(rary-stop-transition)`, `(rary-layout &optional NODE-IDS)`, `rary-animate`, `rary-ambient-fps` |
 | Undo | `(rary-undo)`, `(rary-redo)`, `(rary-undo-group &rest BODY)`, `(rary-record-undo ENTRY)`, `(rary-last-undo-step)`, `rary-inhibit-undo`, `rary-undo-limit` |
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-text-face`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
@@ -2292,6 +2335,11 @@ contract between Emacs Lisp and the module is in
 - A calendar always shows 6 weeks, and its buttons move one month: no
   year picker, no range of days that the user cannot pick. The dates are
   the dates of `encode-time` (the Gregorian calendar).
+- During a transition, the mouse buttons 1 to 3 do nothing on the board,
+  alone or with one modifier (Shift, Control, Meta, Alt). A press with
+  two modifiers still goes to the board. Each frame of a transition
+  draws the whole board (no partial redraw), and a slow `:midpoint`
+  delays the frame that runs it.
 - A choice list shows 12 rows, then it scrolls in place. A panel
   taller than the canvas keeps its header and its buttons, and its
   sections scroll.
