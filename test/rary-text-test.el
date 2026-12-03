@@ -624,7 +624,7 @@ Other text.
              (side (lambda () (window-parameter (get-buffer-window ed) 'window-side))))
         (with-current-buffer ed
           (let ((header (rary-text-test--header ed)))
-            (should (string-match-p "\\`  Save    Cancel   .*To bottom   .* Wrap    Edit: a\\'"
+            (should (string-match-p "\\` Save  Cancel  .*To bottom  .* Wrap   Edit: a\\'"
                                     (substring-no-properties header)))
             (should (equal (get-text-property 2 'help-echo header)
                            "Save the text and close the editor (C-c C-c)")))
@@ -795,7 +795,7 @@ Other text.
               (should (string-prefix-p "* TODO First heading" (buffer-string)))
               (should (string-search "Child text." (buffer-string)))
               (should-not (string-search "Second" (buffer-string)))
-              (should (string-match-p "  Save    Cancel   .*To bottom   .* Wrap    Edit: First heading\\'"
+              (should (string-match-p " Save  Cancel  .*To bottom  .* Wrap   Edit: First heading\\'"
                                       (substring-no-properties (rary-text-test--header ed)))))
             (with-current-buffer src
               (should-not (buffer-narrowed-p)))
@@ -891,7 +891,7 @@ Other text.
          (eq (key-binding (kbd "C-c C-d")) #'rary-text-edit-cycle-display)
          (eq (key-binding (kbd "C-c C-x w")) #'rary-text-edit-toggle-wrap)
          (memq #'rary-text--edit-killed kill-buffer-hook)
-         (string-match-p (concat "\\`  Save    Cancel .* Wrap    Edit: " (regexp-quote title) "\\'")
+         (string-match-p (concat "\\` Save  Cancel .* Wrap   Edit: " (regexp-quote title) "\\'")
                          (substring-no-properties (rary-text-test--header ed))))))
 
 (ert-deftest rary-text-test-edit-mode-change ()
@@ -975,8 +975,8 @@ Other text.
                (pos (string-search " Wrap" header)))
           (should (equal (get-text-property pos 'help-echo header)
                          "Do not wrap long lines (C-c C-x w)"))
-          ;; A check box: no button box.
-          (should-not (get-text-property pos 'face header)))
+          ;; A flat button, as the other buttons.
+          (should (eq (get-text-property pos 'face header) 'rary-text-button)))
         ;; A click on the check box turns the wrap off and the header shows it.
         (select-window (get-buffer-window ed))
         (rary-text-test--click "Wrap")

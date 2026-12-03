@@ -1164,6 +1164,13 @@ check box.  The editor stays on after a change of the major mode.
 \\{rary-text-edit-mode-map}"
   :lighter nil)
 
+(defface rary-text-button
+  '((t :inherit variable-pitch :box (:line-width (6 . 5) :style flat-button)))
+  "Face of a button in the header line of an editor.
+The box has the color of the background: it is a padding.  Under the
+mouse, the button and its padding get the face `header-line-highlight'."
+  :group 'rary)
+
 (defun rary-text--button (label command help &optional key-command)
   "Return LABEL as a header line button that runs COMMAND on a click.
 HELP is the tooltip.  The tooltip also shows the key of KEY-COMMAND
@@ -1180,8 +1187,8 @@ the child frame, and a drag that starts on the button does nothing."
                   ;; A click on a header line does not select its window.
                   (select-window (posn-window (event-start event)))
                   (call-interactively command)))
-    (propertize (concat " " label " ")
-                'face '(:box (:line-width (1 . -1) :style released-button))
+    (propertize label
+                'face 'rary-text-button
                 'mouse-face 'header-line-highlight
                 'help-echo (if key (format "%s (%s)" help (key-description key)) help)
                 'keymap map)))
@@ -1229,14 +1236,14 @@ part is the handle to move the child frame."
                                   #'rary-text-edit-cycle-display
                                   "Move the editor to a floating frame next to the node")))
           "  "
-          ;; A check box, not a button: no box around it.
-          (propertize (rary-text--button (concat (rary-text--check visual-line-mode) " Wrap")
-                                         #'rary-text-edit-toggle-wrap
-                                         (if visual-line-mode
-                                             "Do not wrap long lines"
-                                           "Wrap long lines at the window edge"))
-                      'face nil)
-          "   Edit: " (string-replace "%" "%%" title)))
+          (rary-text--button (concat (rary-text--check visual-line-mode) " Wrap")
+                             #'rary-text-edit-toggle-wrap
+                             (if visual-line-mode
+                                 "Do not wrap long lines"
+                               "Wrap long lines at the window edge"))
+          "   "
+          (propertize (concat "Edit: " (string-replace "%" "%%" title))
+                      'face '(:inherit (variable-pitch shadow)))))
 
 (defun rary-text--editor (board id)
   "Return the live editor of node ID of BOARD, or nil.

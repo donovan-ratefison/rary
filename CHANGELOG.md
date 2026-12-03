@@ -75,6 +75,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The header line of an editor has flat text buttons in place of boxed buttons: the face `rary-text-button` gives them the `variable-pitch` family and a padding of the header color, and the face `header-line-highlight` shows under the mouse. The Wrap check box is a button of the same look, and the node title is dim. The labels have no spaces around them any more: the padding does it.
 - The floating editor (`child-frame`) opens next to its node, 16 pixels from it, so that the node stays in view: at the right when there is room in the board window, else at the left, else below, else above. When it fits on no side, it opens narrower at the right or the left (the side with more room, at least 360 pixels), else lower below or above (at least 200 pixels): a new card at the center of the view keeps its editor next to it. Else it opens over the node, as before.
 - Toasts: in a dark theme, the toast has a raised dark surface (the panel fill, a bit lighter) with a thin border and light text. In a light theme it keeps its inverse dark surface. Before, a dark theme gave a light pill.
 - Panels: in a menu (a choice item with `:radio nil`), the selected row has the light fill of a hovered row. The arrows of a search field show the row that `RET` runs.
