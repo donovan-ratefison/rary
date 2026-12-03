@@ -781,6 +781,30 @@ In batch, the selected window is on a visible frame, so the clock can run."
   ;; The kill of the board cancels its clock.
   (should-not (rary-test--clock-p)))
 
+(ert-deftest rary-test-spin-clock ()
+  (rary-test--with-shown-board
+    (rary-test--frames)
+    (should-not (rary-test--clock-p))
+    ;; A spinning toolbar button starts the clock, at `rary--spin-fps'.
+    (rary-set-toolbar 'top '((:key run :spin t :color "#d97706")))
+    (should (rary-test--clock-p))
+    (rary-test--frames)
+    (should (rary-test--clock-p))
+    ;; The clock stops when the last spin stops, and when the toolbar goes.
+    (rary-update-toolbar-button 'run :spin nil)
+    (rary-test--frames)
+    (should-not (rary-test--clock-p))
+    (rary-update-toolbar-button 'run :spin t)
+    (should (rary-test--clock-p))
+    (rary-set-toolbar nil nil)
+    (rary-test--frames)
+    (should-not (rary-test--clock-p))
+    ;; No clock when `rary-animate' is nil.
+    (let ((rary-animate nil))
+      (rary-set-toolbar 'top '((:key run :spin t)))
+      (rary-test--frames)
+      (should-not (rary-test--clock-p)))))
+
 (ert-deftest rary-test-ease ()
   (should (eql (rary--ease 0) 0.0))
   (should (eql (rary--ease 1) 1.0))
@@ -1324,6 +1348,13 @@ EVENTS is a list of (X . Y).  The last position is the release."
                                 ["mail" nil "" "normal" "4" nil]
                                 ["off" nil "" "off" "" nil]]]))
         (should (equal (nth 2 (cadr (rary-toolbar))) '(:key mail :badge "4" :progress nil)))
+        ;; :color and :spin add two elements to the vector of the button.
+        (should (eq (rary-update-toolbar-button 'mail :color "#16a34a" :spin t) t))
+        (should (equal (aref (aref (car sent) 1) 2) ["mail" nil "" "normal" "4" nil #x16a34a t]))
+        (should (eq (rary-update-toolbar-button 'mail :spin nil) t))
+        (should (equal (aref (aref (car sent) 1) 2) ["mail" nil "" "normal" "4" nil #x16a34a nil]))
+        (should (eq (rary-update-toolbar-button 'mail :color nil) t))
+        (should (equal (aref (aref (car sent) 1) 2) ["mail" nil "" "normal" "4" nil]))
         ;; A file that cannot be read gives nil, and the toolbar shows.
         (should-not (rary-update-toolbar-button 'cal :icon "/no/icon.svg"))
         (should (equal (aref (aref (aref (car sent) 1) 0) 1) "/no/icon.svg"))
@@ -1339,6 +1370,9 @@ EVENTS is a list of (X . Y).  The last position is the release."
                          (top ((:key a :badge 3)))
                          (top ((:key a :icon icon)))
                          (top ((:key a :color 1)))
+                         (top ((:key a :color "#zzzzzz")))
+                         (top ((:key a :color "16a34a")))
+                         (top ((:key a :spin 1)))
                          (top ((:key a :tip)))))
             (should-error (apply #'rary-set-toolbar bad)))
           (should-error (rary-update-toolbar-button 'nope :badge "1"))

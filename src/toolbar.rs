@@ -18,6 +18,8 @@ const TB_SEP_LINE: f64 = 20.0;
 /// Progress ring: radius and width, in logical pixels.
 const RING_R: f64 = 15.0;
 const RING_W: f64 = 2.5;
+/// Spin: the length of the arc in turns. It turns once per second of the board time.
+const SPIN_ARC: f64 = 0.25;
 /// Badge: height in logical pixels and font size in points.
 const BADGE_H: f64 = 16.0;
 const BADGE_PT: f64 = 7.5;
@@ -49,6 +51,10 @@ pub struct ToolButton {
     pub badge: String,
     /// A ring around the icon, 0 to 1, or None.
     pub progress: Option<f64>,
+    /// The color of the ring arc and of the badge, or None for the selection color.
+    pub color: Option<u32>,
+    /// A quarter ring that turns once per second (the board time) in place of the progress.
+    pub spin: bool,
 }
 
 pub struct Toolbar {
@@ -225,29 +231,38 @@ impl Scene {
             let ink = if b.state == ButtonState::Off { mix(t.fill, t.text, 0.35) } else { t.text };
             let (cx, cy) = (bx + bs / 2.0, by + bs / 2.0);
             let ring_r = RING_R * m.button / TB_BUTTON;
-            if let Some(p) = b.progress {
+            let accent = b.color.unwrap_or(t.selection);
+            let tau = 2.0 * std::f64::consts::PI;
+            // The arc from the angle A0 to A1, clockwise from the top, in turns.
+            let turn = self.time.rem_euclid(1.0);
+            let arc = match (b.spin, b.progress) {
+                (true, _) => Some((turn, turn + SPIN_ARC)),
+                (false, Some(p)) => Some((0.0, p)),
+                _ => None,
+            };
+            if let Some((a0, a1)) = arc {
                 let top = -std::f64::consts::FRAC_PI_2;
                 cr.set_line_width(RING_W * s);
                 cr.new_path();
-                cr.arc(cx, cy, ring_r * s, 0.0, 2.0 * std::f64::consts::PI);
+                cr.arc(cx, cy, ring_r * s, 0.0, tau);
                 rgb(cr, mix(t.fill, t.text, 0.15));
                 cr.stroke()?;
-                if p > 0.0 {
+                if a1 > a0 {
                     cr.new_path();
-                    cr.arc(cx, cy, ring_r * s, top, top + 2.0 * std::f64::consts::PI * p);
-                    rgb(cr, if b.state == ButtonState::Off { ink } else { t.selection });
+                    cr.arc(cx, cy, ring_r * s, top + tau * a0, top + tau * a1);
+                    rgb(cr, if b.state == ButtonState::Off { ink } else { accent });
                     cr.set_line_cap(cairo::LineCap::Round);
                     cr.stroke()?;
                     cr.set_line_cap(cairo::LineCap::Butt);
                 }
             }
             if let Some(image) = &b.icon {
-                let icon = if b.progress.is_some() { m.ring_icon } else { m.icon };
+                let icon = if arc.is_some() { m.ring_icon } else { m.icon };
                 let o = ((m.button - icon) / 2.0 * s).round();
                 image::draw(cr, &NodeImage { image: image.clone(), tint: Some(ink), flip: false }, [bx + o, by + o, bs - 2.0 * o, bs - 2.0 * o])?;
             }
             if !b.badge.is_empty() {
-                self.draw_badge(cr, &b.badge, bx + bs + m.gap * s, by - m.gap * s, lw)?;
+                self.draw_badge(cr, &b.badge, bx + bs + m.gap * s, by - m.gap * s, lw, accent)?;
             }
             let bbox = [bx, by, bx + bs, by + bs];
             if b.state != ButtonState::Off {
@@ -263,8 +278,8 @@ impl Scene {
         Ok(ToolbarMap { bar: world([x, y, x + w, y + h]), buttons: map })
     }
 
-    /// A badge: the TEXT in a pill in the selection color, with its top right corner at X1, Y0.
-    fn draw_badge(&self, cr: &Context, text: &str, x1: f64, y0: f64, lw: f64) -> Result<(), cairo::Error> {
+    /// A badge: the TEXT in a pill of the color FILL, with its top right corner at X1, Y0.
+    fn draw_badge(&self, cr: &Context, text: &str, x1: f64, y0: f64, lw: f64, fill: u32) -> Result<(), cairo::Error> {
         let (s, t) = (self.pixel_scale, &self.theme);
         let mut font = self.bold.clone();
         font.set_size((BADGE_PT * pango::SCALE as f64) as i32);
@@ -280,9 +295,9 @@ impl Scene {
         rgb(cr, t.fill);
         cr.fill()?;
         rounded(cr, x0, y0, bw, bh, bh / 2.0);
-        rgb(cr, t.selection);
+        rgb(cr, fill);
         cr.fill()?;
-        let ink = if contrast(0xffffff, t.selection) >= 3.0 { 0xffffff } else { 0x111827 };
+        let ink = if contrast(0xffffff, fill) >= 3.0 { 0xffffff } else { 0x111827 };
         text_origin(cr, s, x0 + (bw - tw) / 2.0, y0 + (bh - th) / 2.0);
         rgb(cr, ink);
         pangocairo::functions::show_layout(cr, &l);
@@ -420,7 +435,7 @@ mod tests {
     use super::*;
 
     fn button(key: &str, state: ButtonState) -> ToolButton {
-        ToolButton { key: key.into(), icon: None, tip: format!("Tip {key}"), state, badge: String::new(), progress: None }
+        ToolButton { key: key.into(), icon: None, tip: format!("Tip {key}"), state, badge: String::new(), progress: None, color: None, spin: false }
     }
 
     fn render(s: &mut Scene, w: i32, h: i32) -> Vec<u32> {
@@ -529,6 +544,42 @@ mod tests {
         s.toolbar = None;
         assert_eq!(render(&mut s, 600, 400), plain);
         assert_eq!(s.toolbar_hit(30.0, 30.0), None);
+    }
+
+    #[test]
+    fn color_and_spin_draw() {
+        let near = |p: u32, c: u32, tol: i32| (0..3).all(|k| (((p >> (8 * k)) & 0xff) as i32 - ((c >> (8 * k)) & 0xff) as i32).abs() <= tol);
+        let (green, red) = (0x16a34a, 0xdc2626);
+        let mut b = five();
+        b[0].progress = Some(0.6);
+        b[0].color = Some(green);
+        b[3].badge = "3".into();
+        b[3].color = Some(green);
+        let mut s = Scene { toolbar: Some(bar("top-left", b)), ..Scene::default() };
+        let px = render(&mut s, 600, 400);
+        // The arc at the top of the ring of "a" and the badge of "c" are green.
+        assert!(near(px[15 * 600 + 30], green, 40), "{:x}", px[15 * 600 + 30]);
+        assert!(near(px[18 * 600 + 123], green, 30), "{:x}", px[18 * 600 + 123]);
+        // A spin on "a" ignores its progress: a red quarter turn from the angle of the time.
+        // The ring has its center at 30, 30 and the radius 15. The point at 45 degrees
+        // (41, 19) is in the arc at the time 0, the point at 225 degrees (19, 41) at 0.5.
+        let tb = s.toolbar.as_mut().unwrap();
+        tb.buttons[0].spin = true;
+        tb.buttons[0].progress = Some(1.0);
+        tb.buttons[0].color = Some(red);
+        let track = mix(s.theme.fill, s.theme.text, 0.15);
+        let at = |s: &mut Scene, time: f64| {
+            s.time = time;
+            let px = render(s, 600, 400);
+            (px[19 * 600 + 41], px[41 * 600 + 19], px[15 * 600 + 30])
+        };
+        let (a, b, _) = at(&mut s, 0.0);
+        assert!(near(a, red, 40) && near(b, track, 12), "{a:x} {b:x}");
+        let (a, b, top) = at(&mut s, 7.5);
+        assert!(near(a, track, 12) && near(b, red, 40), "{a:x} {b:x}");
+        assert!(near(top, track, 12), "{top:x}");
+        // The same time gives the same picture.
+        assert_eq!(at(&mut s, 7.5), at(&mut s, 0.5));
     }
 
     fn actions(node: &str, alpha: f64) -> ActionBar {

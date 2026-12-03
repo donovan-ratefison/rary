@@ -197,6 +197,8 @@ fn toolbar() -> Toolbar {
         state,
         badge: badge.into(),
         progress,
+        color: None,
+        spin: false,
     })
     .collect();
     let (anchor, vertical) = Toolbar::place("bottom").expect("place");

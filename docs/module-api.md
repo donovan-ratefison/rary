@@ -73,7 +73,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-theme BOARD THEME)` | Set the colors and the font. See below. |
 | `(rary-core-set-pixel-scale BOARD SCALE)` | Set the screen pixels per logical pixel (the scale factor of the frame, 0.5 to 8, default 1). The pixel sizes of the look (lines, port, resize handle, arrow heads, text thresholds) are logical pixels. |
 | `(rary-core-set-node-opacity BOARD ID ALPHA)` | Set the opacity of node ID, a number from 0.0 to 1.0 (default 1.0). The node and its text draw with this opacity. An edge draws with the smaller opacity of its two nodes. A node at 0.0 does not draw, but the hit test still finds it. `put-node` keeps the opacity, `set-nodes` sets it back to 1.0. For fade-in animations. |
-| `(rary-core-set-time BOARD SECONDS)` | Set the board clock (a float). It sets the phase of the dashes of `"flow"` edges and the frames of the animated nodes (see "Images"). A render without a clock change draws the same frame. |
+| `(rary-core-set-time BOARD SECONDS)` | Set the board clock (a float). It sets the phase of the dashes of `"flow"` edges, the frames of the animated nodes (see "Images") and the angle of a spinning toolbar button (see "Toolbar"). A render without a clock change draws the same frame. |
 | `(rary-core-set-minimap BOARD FLAG)` | When FLAG is non-nil, each render draws a minimap in the bottom right corner. Nil removes it. |
 | `(rary-core-set-node-image BOARD ID FILE TINT FLIP)` | Set the image of node ID. See "Images" below. Return t when the file is read, else nil. |
 | `(rary-core-set-node-frames BOARD ID FILES FPS PHASE)` | Set the frames of the animated node ID. See "Images" below. Return t when all files are read, else nil. |
@@ -554,8 +554,9 @@ Rules:
 - `PLACE`: `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`,
   `"top"` or `"bottom"` (centered in x) for a row of buttons, `"left"` or
   `"right"` (centered in y) for a column. Another PLACE is an error.
-- `BUTTONS`: a vector of `[KEY ICON-FILE TIP STATE BADGE PROGRESS]`, in
-  order along the bar.
+- `BUTTONS`: a vector of `[KEY ICON-FILE TIP STATE BADGE PROGRESS]` or
+  `[KEY ICON-FILE TIP STATE BADGE PROGRESS COLOR SPIN]`, in order along
+  the bar. COLOR and SPIN are optional.
 
   | Element | Value |
   |---|---|
@@ -563,8 +564,10 @@ Rules:
   | `ICON-FILE` | The absolute name of an SVG or PNG file, or nil for no icon. It draws in the text color of the theme (the cache of node images keeps it). A file that cannot be read gives a button without an icon, and the function returns nil. |
   | `TIP` | The text of the tip, for example `"Calendar (j)"`. `""` shows no tip. |
   | `STATE` | `"normal"`, `"on"` (a pressed button: a light fill of the selection color) or `"off"` (the icon in a gray, no hover look, not a button for the hit test). Another STATE is an error. |
-  | `BADGE` | A short string in a pill of the selection color at the top right of the button, or `""` for no badge. |
-  | `PROGRESS` | nil, or a number from 0 to 1: a ring around the icon. The track is a light gray, the part from the top, clockwise, is in the selection color. Another number is an error. |
+  | `BADGE` | A short string in a pill of the selection color (or COLOR) at the top right of the button, or `""` for no badge. The text is white when it has a contrast of 3 with the pill, else dark. |
+  | `PROGRESS` | nil, or a number from 0 to 1: a ring around the icon. The track is a light gray, the part from the top, clockwise, is in the selection color (or COLOR). Another number is an error. |
+  | `COLOR` | Optional. nil, or an integer #xRRGGBB: the color of the ring arc and of the badge pill in place of the selection color. The track does not change. |
+  | `SPIN` | Optional. nil, or non-nil: the track and an arc of a quarter turn that turns clockwise around the icon, one turn per second of the board clock (`rary-core-set-time`): the start of the arc is at the fraction of the clock in seconds. PROGRESS is not used. The icon has the ring size. The client changes the clock to turn the arc. A partial render draws the toolbar again at each frame, so a spin alone redraws only the toolbar. |
 
 - An error (bad length, bad PLACE, STATE or PROGRESS) does not change the
   toolbar.
@@ -572,7 +575,7 @@ Rules:
   pixel scale). It is a pill in the node fill color of the theme, with a
   soft shadow and a thin border (the look of the popover), 8 logical pixels
   from the sides of the canvas. A button is a disc of 36 logical pixels with
-  an icon of 20 (16 in a progress ring), with 4 logical pixels between the
+  an icon of 20 (16 in a progress ring or a spin), with 4 logical pixels between the
   buttons and the side of the bar and 2 between two buttons. A separator
   takes 9 logical pixels.
 - The toolbar draws above all (the popover, the HUD and the minimap
@@ -596,7 +599,8 @@ Rules:
 `(rary-core-set-action-bar BOARD BAR)`
 
 - BAR: nil (remove the bar) or `[NODE-ID BUTTONS]`. BUTTONS is a vector of
-  `[KEY ICON-FILE TIP STATE BADGE PROGRESS]`, as for `set-toolbar`.
+  `[KEY ICON-FILE TIP STATE BADGE PROGRESS]` (or with COLOR and SPIN), as
+  for `set-toolbar`.
 - The bar has the look of the toolbar, smaller: a pill with buttons of 30
   logical pixels, icons of 18, 3 logical pixels between the buttons and the
   side of the bar and 2 between two buttons. It has a constant size on the

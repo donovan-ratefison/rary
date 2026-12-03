@@ -1983,7 +1983,7 @@ Return nil when an icon file cannot be read, else t."
   '(top-left top-right bottom-left bottom-right top bottom left right)
   "Places of `rary-set-toolbar'.")
 
-(defconst rary--toolbar-keys '(:key :icon :tip :state :badge :progress)
+(defconst rary--toolbar-keys '(:key :icon :tip :state :badge :progress :color :spin)
   "Keys of a toolbar button plist.")
 
 (defun rary--toolbar-button (b)
@@ -1993,16 +1993,23 @@ Return nil when an icon file cannot be read, else t."
         (tip (plist-get b :tip))
         (state (or (plist-get b :state) 'normal))
         (badge (plist-get b :badge))
-        (progress (plist-get b :progress)))
+        (progress (plist-get b :progress))
+        (color (plist-get b :color))
+        (spin (plist-get b :spin)))
     (unless (and (proper-list-p b) (cl-evenp (length b))
                  (cl-loop for k in b by #'cddr always (memq k rary--toolbar-keys))
                  (symbolp key) (string-or-null-p icon) (string-or-null-p tip)
                  (memq state '(normal on off)) (string-or-null-p badge)
-                 (or (null progress) (and (numberp progress) (<= 0 progress 1))))
+                 (or (null progress) (and (numberp progress) (<= 0 progress 1)))
+                 (or (null color) (and (stringp color)
+                                       (string-match-p "\\`#[[:xdigit:]]\\{6\\}\\'" color)))
+                 (memq spin '(nil t)))
       (error "Bad toolbar button, need (:key SYM :icon FILE :tip STR :state normal|on|off \
-:badge STR :progress NUM): %S" b))
-    (vector (if key (symbol-name key) "") icon (or tip "") (symbol-name state)
-            (or badge "") progress)))
+:badge STR :progress NUM :color \"#RRGGBB\" :spin BOOL): %S" b))
+    (vconcat (vector (if key (symbol-name key) "") icon (or tip "") (symbol-name state)
+                     (or badge "") progress)
+             (and (or color spin)
+                  (vector (and color (string-to-number (substring color 1) 16)) spin)))))
 
 (defun rary--send-toolbar (place buttons)
   "Check PLACE and BUTTONS, send them to the module and keep them.
@@ -2012,7 +2019,8 @@ Return nil when an icon file cannot be read, else t."
            rary--toolbar-places (list place buttons)))
   (mapc #'rary--toolbar-button buttons)
   (setq rary--toolbar (list place (copy-sequence buttons)))
-  (rary--sync-toolbar))
+  (prog1 (rary--sync-toolbar)
+    (rary--clock)))
 
 (defun rary--framework-buttons ()
   "Return the toolbar buttons of the framework, a list of plists.
@@ -2059,6 +2067,13 @@ BUTTONS is a list of plists with the keys:
 - :badge, a short string in a pill at the top right of the button,
   or nil.
 - :progress, nil or a number from 0 to 1: a ring around the icon.
+- :color, nil or a color \"#RRGGBB\": the color of the ring arc and
+  of the badge in place of the selection color.
+- :spin, nil or t.  With t, a quarter ring turns around the icon,
+  once per second, clockwise, in place of :progress.  It turns on
+  the animation clock of the board, as a flow edge: only while a
+  window shows the board, `rary-animate' is non-nil and a frame of
+  the board has the focus.  Else it stays still.
 
 The toolbar has a constant size on the screen and is above all other
 elements.  A click on a button runs `rary-toolbar-functions' with its
@@ -2356,13 +2371,18 @@ stays dirty: `rary--shown' draws it when a window shows it again."
 ;; One clock for each board: a one-shot timer that draws a frame and
 ;; plans the next one.  It runs only while a window shows the board
 ;; and the board has a running animation, a flow edge, or an animated
-;; image in the view of the last draw.  A flow edge and an animated
-;; image need the focus on a frame of the board.  A running animation
-;; or a flow edge draws at 60 frames per second, animated images alone
-;; at `rary--ambient-rate'.  A one-shot timer does not run frames late
-;; to catch up, as a repeat timer does.
+;; image in the view of the last draw, or a spinning toolbar button.
+;; A flow edge, an animated image and a spin need the focus on a frame
+;; of the board.  A running animation or a flow edge draws at 60 frames
+;; per second.  Animated images and spins alone draw at the larger of
+;; `rary--ambient-rate' and `rary--spin-fps'.  A one-shot timer does
+;; not run frames late to catch up, as a repeat timer does.
 
 (defconst rary--frame-time (/ 1.0 60) "Seconds between two animation frames.")
+
+(defconst rary--spin-fps 20
+  "Frames per second of the clock for a spinning toolbar button alone.
+A spin turns once per second: 20 frames give steps of 18 degrees.")
 
 (defun rary--ease (u)
   "Return the ease-in-out value of U for a motion from 0 to 1.
@@ -2387,6 +2407,10 @@ slow at the end.  It gives exactly 0.0 for 0 and exactly 1.0 for 1."
 (defun rary--flow-p ()
   "Return non-nil when the board has a flow edge."
   (cl-loop for e being the hash-values of rary--edges thereis (eq (rary-edge-kind e) 'flow)))
+
+(defun rary--spin-p ()
+  "Return non-nil when a toolbar button has :spin."
+  (cl-loop for b in (cadr rary--toolbar) thereis (plist-get b :spin)))
 
 (defun rary--focus-p ()
   "Return non-nil when a visible frame that shows the board has the focus.
@@ -2418,7 +2442,7 @@ of the nodes with two or more frames, at most `rary-ambient-fps'."
   (when (and (not rary--anim-timer) rary--board (rary--visible-p)
              (or rary--anims
                  (and rary-animate (rary--focus-p)
-                      (or (rary--ambient-p) (rary--flow-p)))))
+                      (or (rary--ambient-p) (rary--flow-p) (rary--spin-p)))))
     (setq rary--anim-timer (run-with-timer 0 nil #'rary--tick (current-buffer)))))
 
 (defun rary--focus-changed ()
@@ -2455,8 +2479,10 @@ animations at their end state and stop the clock."
             (setq rary--anim-timer nil))
           (let* ((focus (rary--focus-p))
                  (dt (cond ((or rary--anims (and focus (rary--flow-p))) rary--frame-time)
-                           ((and focus (rary--ambient-p))
-                            (when-let* ((rate (rary--ambient-rate))) (/ 1.0 rate))))))
+                           (focus
+                            (let ((rate (max (if (rary--spin-p) rary--spin-fps 0)
+                                             (or (and (rary--ambient-p) (rary--ambient-rate)) 0))))
+                              (and (> rate 0) (/ 1.0 rate)))))))
             (when dt
               ;; At least 2 ms: a frame longer than DT would else make a
               ;; timer that is due at once, and Emacs would not paint the

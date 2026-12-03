@@ -775,7 +775,7 @@ mod tests {
     }
 
     fn button(key: &str) -> ToolButton {
-        ToolButton { key: key.into(), icon: None, tip: format!("Tip of {key}"), state: ButtonState::Normal, badge: String::new(), progress: None }
+        ToolButton { key: key.into(), icon: None, tip: format!("Tip of {key}"), state: ButtonState::Normal, badge: String::new(), progress: None, color: None, spin: false }
     }
 
     /// A grid of 4 x 3 cards with edges and labels, a frame, a caption, a toolbar, a HUD
@@ -907,6 +907,19 @@ mod tests {
         }
         let d = partial_equals_full_at(&mut board(), View { x: -10.0, y: 15.0, zoom: 0.8 }, changes);
         assert!(d.iter().filter(|d| d.is_some()).count() > 30);
+    }
+
+    /// A spinning toolbar button: each time step redraws only the toolbar.
+    #[test]
+    fn spinning_toolbar_draws_a_partial_frame() {
+        let mut s = board();
+        s.set_edges(Vec::new());
+        s.toolbar.as_mut().unwrap().buttons[0].spin = true;
+        let changes = vec![step(|s| s.time = 0.5), step(|s| s.time = 0.55), step(|s| s.time = 1.9)];
+        for d in partial_equals_full(&mut s, changes) {
+            let d = d.expect("a partial frame");
+            assert!(area(&d) < (W * H) as i64 / 20, "dirty area {}", area(&d));
+        }
     }
 
     #[test]

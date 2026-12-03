@@ -2886,7 +2886,7 @@ mod tests {
         assert!(near(hov[30 * 800 + 12], mix(t.fill, t.title, 0.05), 1));
         // A toolbar at the top left: the pill goes to its right. A toolbar at the top right
         // limits a long title.
-        s.toolbar = Some(Toolbar { anchor: (0.0, 0.0), vertical: false, buttons: vec![ToolButton { key: "a".into(), icon: None, tip: String::new(), state: ButtonState::Normal, badge: String::new(), progress: None }] });
+        s.toolbar = Some(Toolbar { anchor: (0.0, 0.0), vertical: false, buttons: vec![ToolButton { key: "a".into(), icon: None, tip: String::new(), state: ButtonState::Normal, badge: String::new(), progress: None, color: None, spin: false }] });
         render(&mut s, 800, 400);
         assert_eq!(s.chrome.title_map.unwrap()[0], 8.0 + 44.0 + 8.0);
         s.toolbar.as_mut().unwrap().anchor = (1.0, 0.0);

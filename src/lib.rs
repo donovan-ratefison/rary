@@ -225,9 +225,11 @@ fn popover(v: Vector<'_>) -> Result<Popover> {
     Ok(Popover { node: id(v.get(0)?)?, title: v.get(1)?, subtitle: v.get(2)?, accent: color(v.get(3)?)?, buttons })
 }
 
-/// [KEY ICON-FILE TIP STATE BADGE PROGRESS], and false when ICON-FILE is a file that cannot be read.
+/// [KEY ICON-FILE TIP STATE BADGE PROGRESS COLOR SPIN], COLOR and SPIN optional, and false
+/// when ICON-FILE is a file that cannot be read.
 fn tool_button(v: Vector<'_>) -> Result<(ToolButton, bool)> {
-    let v = sized(v, 6, "Toolbar button")?;
+    let n = v.len();
+    let v = if (7..=8).contains(&n) { v } else { sized(v, 6, "Toolbar button")? };
     let state = match v.get::<String>(3)?.as_str() {
         "normal" => ButtonState::Normal,
         "on" => ButtonState::On,
@@ -241,7 +243,9 @@ fn tool_button(v: Vector<'_>) -> Result<(ToolButton, bool)> {
     let file = v.get::<Option<String>>(1)?;
     let icon = file.as_ref().and_then(|f| image::load(std::path::Path::new(f)));
     let ok = file.is_none() || icon.is_some();
-    Ok((ToolButton { key: v.get(0)?, icon, tip: v.get(2)?, state, badge: v.get(4)?, progress }, ok))
+    let color = if n > 6 { v.get::<Option<Value>>(6)?.map(color).transpose()? } else { None };
+    let spin = n > 7 && v.get::<Value>(7)?.is_not_nil();
+    Ok((ToolButton { key: v.get(0)?, icon, tip: v.get(2)?, state, badge: v.get(4)?, progress, color, spin }, ok))
 }
 
 /// [PLACE BUTTONS], and false when an icon file cannot be read.

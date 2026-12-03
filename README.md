@@ -2201,7 +2201,10 @@ shows a card with a title, a subtitle and icon buttons above a node;
 a button with a tip shows it under the pointer, and a click on a button
 runs `rary-popover-functions`. `rary-set-toolbar`
 shows a bar of icon buttons at a fixed place on the canvas, with tips,
-badges and progress rings; a click on a button runs
+badges and progress rings; `:color "#RRGGBB"` sets the color of the
+ring and the badge, and `:spin t` turns a quarter ring around the icon
+(once per second, on the animation clock, as a flow edge, so it stays
+still without the focus); a click on a button runs
 `rary-toolbar-functions`, and `rary-update-toolbar-button` changes one
 button. `rary-add-nodes` and `rary-delete-nodes` add and delete many
 nodes in one step, and `rary-inhibit-change-hooks` keeps the changes

@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use rary_core::render::{Backdrop, Decor, Edge, EdgeKind, Fill, HudItem, Node, NodeKind, Scene, Shape, Theme, View};
+use rary_core::render::{Backdrop, ButtonState, Decor, Edge, EdgeKind, Fill, HudItem, Node, NodeKind, Scene, Shape, Theme, ToolButton, Toolbar, View};
 
 const WORDS: [&str; 24] = [
     "graph", "node", "edge", "canvas", "emacs", "module", "pixel", "frame", "render", "layout",
@@ -309,15 +309,16 @@ fn film_profile() {
 
 /// Partial frames (`render_partial`) on the demo scene at 1913 x 988 and zoom 1, against
 /// full frames of the same changes: a hover lift of one card, a drag of one card, the selection
-/// glow of one card, the fade of one card, and the focus fade of all other cards (a full frame
-/// in the two columns, with the cost of the comparison in the second). CPU times of the thread, median of 60 frames.
+/// glow of one card, the fade of one card, the focus fade of all other cards (a full frame
+/// in the two columns, with the cost of the comparison in the second), and a spinning toolbar
+/// button at 20 frames per second. CPU times of the thread, median of 60 frames.
 fn partial_profile() {
     let (w, h) = (1913, 988);
     let mut px = vec![0u32; (w * h) as usize];
     let view = View { x: 1300.0, y: 600.0, zoom: 1.0 };
     let id = "n157";
     type Change = fn(&mut Scene, usize);
-    let cases: [(&str, Change); 5] = [
+    let cases: [(&str, Change); 6] = [
         ("hover lift", |s, i| {
             let v = (i % 30) as f64 / 29.0;
             s.set_node_fx("n157", "lift", v).unwrap();
@@ -329,6 +330,13 @@ fn partial_profile() {
         ("selection glow", |s, i| s.set_node_fx("n157", "select", (i % 30) as f64 / 29.0).unwrap()),
         ("fade one card", |s, i| s.set_node_fx("n157", "alpha", 1.0 - (i % 30) as f64 / 40.0).unwrap()),
         ("focus fade", |s, i| s.set_focus((i % 30) as f64 / 60.0, ["n157".to_string()].into(), Default::default())),
+        ("spin toolbar", |s, i| {
+            if s.toolbar.is_none() {
+                let b = ToolButton { key: "run".into(), icon: None, tip: String::new(), state: ButtonState::Normal, badge: "2".into(), progress: None, color: Some(0xd97706), spin: true };
+                s.toolbar = Some(Toolbar { anchor: (1.0, 0.0), vertical: false, buttons: vec![b] });
+            }
+            s.time = i as f64 / 20.0;
+        }),
     ];
     println!("{w}x{h}, 60 frames per case, CPU ms, median (p95)");
     for (name, change) in cases {
