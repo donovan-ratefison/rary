@@ -2964,7 +2964,7 @@ mod tests {
         assert_eq!(s.part_box(Target::Panel((Part::Button, 9, 0))), None);
         // The guide: the pointer on the button with its frame, a ripple, two keys and a subtitle.
         let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-        let guide = Guide { pointer: Some((cx, cy, 0.0)), ripple: Some((cx, cy, 0.3)), frame: Some((b, 1.0)), text: "Send the card".into(), keys: vec!["C-x".into(), "s".into()], key_press: 0.0, bottom: 24.0 };
+        let guide = Guide { pointer: Some((cx, cy, 0.0)), ripple: Some((cx, cy, 0.3)), frame: Some((b, 1.0)), text: "Send the card".into(), keys: vec!["C-x".into(), "s".into()], key_press: 0.0, bottom: 24.0, progress: None };
         s.guide = Some(guide.clone());
         let px = draw(&mut s);
         // The pointer draws above the panel: white in its arrow, near its tip.
@@ -2991,6 +2991,46 @@ mod tests {
             Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().text = "Another text, longer than the first one".into()),
             Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().key_press = 1.0),
             Box::new(|s: &mut Scene| s.guide = None),
+        ]);
+    }
+
+    #[test]
+    fn guide_progress_draws_a_foot_and_a_bar() {
+        let (w, h) = (900, 700);
+        let mut s = Scene::default();
+        s.put_node(Node { id: "n".into(), x: 0.0, y: 0.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: Some(0x88cc88), footer: String::new() });
+        let plain = render(&mut s, w, h);
+        let accent = s.theme.selection;
+        let guide = Guide { text: "Send the card".into(), bottom: 24.0, ..Guide::default() };
+        let progress = |step, paused| Some((step, 40, paused, "Space pause, arrows steps, Escape quit".to_string()));
+        let mut draw = |text: &str, p: Option<(i64, i64, bool, String)>| {
+            s.guide = Some(Guide { text: text.into(), progress: p, ..guide.clone() });
+            render(&mut s, w, h)
+        };
+        // The first row that the pill changes in the column at the center.
+        let top = |px: &[u32]| (0..h).find(|&y| px[(y * w + 450) as usize] != plain[(y * w + 450) as usize]).unwrap();
+        let accents = |px: &[u32], ix: &mut dyn Iterator<Item = i32>| ix.filter(|&i| near(px[i as usize], accent, 40)).count();
+        let (no_foot, foot, full, pause) = (draw("Send the card", None), draw("Send the card", progress(12, false)), draw("Send the card", progress(40, false)), draw("Send the card", progress(12, true)));
+        // The foot and the bar make the pill higher; its bottom stays.
+        assert!(top(&foot) + 20 < top(&no_foot), "{} {}", top(&foot), top(&no_foot));
+        // The bar: 8 logical pixels above the pill bottom, filled in the accent color on STEP / COUNT.
+        let bar = (700 - 24 - 8 - 2) * w;
+        let (part, all) = (accents(&foot, &mut (bar..bar + w)), accents(&full, &mut (bar..bar + w)));
+        assert!(part > 0 && part * 2 < all, "{part} {all}");
+        // In pause, the border of the pill takes the accent color: at the top and the bottom of
+        // the column at the center (the bar fill does not reach it at 12 / 40).
+        let column = |px: &[u32]| accents(px, &mut (0..h).map(|y| y * w + 450));
+        assert_eq!(column(&foot), 0);
+        assert!(column(&pause) >= 2, "{}", column(&pause));
+        // Without a text, the pill shows the foot and the bar only.
+        let bare = draw("", progress(12, false));
+        assert!(top(&bare) > top(&foot) && accents(&bare, &mut (bar..bar + w)) == part);
+        // The partial frames stay exact as the progress changes and goes.
+        s.guide = Some(Guide { progress: progress(12, false), ..guide });
+        partial_equals_full(&mut s, vec![
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().progress = Some((13, 40, false, String::new()))),
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().progress = Some((13, 40, true, "Space".into()))),
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().progress = None),
         ]);
     }
 }

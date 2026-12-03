@@ -23,6 +23,9 @@ pub struct Guide {
     pub key_press: f64,
     /// Logical pixels from the canvas bottom to the bottom of the subtitle.
     pub bottom: f64,
+    /// The progress of the film: the step, the step count (1 <= step <= count), the pause and
+    /// the hint. It shows in a foot line and a bar in the subtitle pill.
+    pub progress: Option<(i64, i64, bool, String)>,
 }
 
 /// A part of the last frame for `Scene::part_box`.
@@ -64,6 +67,20 @@ const CAP_RADIUS: f64 = 5.0;
 const CAP_DEPTH: f64 = 3.0;
 const CAP_GAP: f64 = 6.0;
 const CAPS_TEXT_GAP: f64 = 14.0;
+/// The size of the foot text, times the size of the subtitle text.
+const FOOT_K: f64 = 0.8;
+/// The gap between the text and the foot.
+const FOOT_TOP: f64 = 6.0;
+/// The play or pause glyph, a square about as high as the digits of the foot.
+const GLYPH: f64 = 11.0;
+const FOOT_GAP: f64 = 8.0;
+const HINT_GAP: f64 = 14.0;
+/// The progress bar: its gap below the foot, its height and its gap to the pill bottom.
+const BAR_GAP: f64 = 8.0;
+const BAR_H: f64 = 3.0;
+const BAR_PAD: f64 = 8.0;
+/// The border of the pill in pause.
+const PAUSE_LINE: f64 = 1.5;
 
 impl Scene {
     /// The canvas box [X0 Y0 X1 Y1] of the part TARGET in the last frame, or None when the
@@ -144,9 +161,11 @@ impl Scene {
         Ok(())
     }
 
-    /// Draws the subtitle pill at the bottom center: the key caps, then the text.
+    /// Draws the subtitle pill at the bottom center: the key caps, then the text. With a
+    /// progress, a foot line below them (the play or pause glyph, STEP / COUNT, the hint) and a
+    /// thin bar along the bottom edge.
     fn draw_subtitle(&mut self, cr: &Context, g: &Guide, width: f64, height: f64) -> Result<(), cairo::Error> {
-        if g.text.is_empty() && g.keys.is_empty() {
+        if g.text.is_empty() && g.keys.is_empty() && g.progress.is_none() {
             return Ok(());
         }
         let (s, t) = (self.pixel_scale, self.theme.clone());
@@ -177,24 +196,52 @@ impl Scene {
         });
         let (tw, th) = text.as_ref().map_or((0.0, 0.0), |l| (units(l.size().0), units(l.size().1)));
         let inner = th.max(if caps.is_empty() { 0.0 } else { CAP_H + CAP_DEPTH });
-        let (pw, ph) = ((2.0 * PILL_PAD_X + lead + tw).ceil(), (2.0 * PILL_PAD_Y + inner).ceil());
+        // The foot: STEP / COUNT and the hint on one line (an ellipsis cuts a long hint), its
+        // width and its height.
+        let foot = g.progress.as_ref().map(|(step, count, paused, hint)| {
+            let font = family("Sans", TEXT_K * FOOT_K);
+            let n = new_layout(&self.pango, &font, 400.0);
+            n.set_text(&format!("{step} / {count}"));
+            let (nw, fh) = (units(n.size().0), units(n.size().1));
+            let room = max - 2.0 * PILL_PAD_X - GLYPH - FOOT_GAP - nw - HINT_GAP;
+            let hint = (!hint.is_empty() && room >= 40.0).then(|| {
+                let l = new_layout(&self.pango, &font, room);
+                l.set_ellipsize(pango::EllipsizeMode::End);
+                l.set_text(hint);
+                l
+            });
+            let hw = hint.as_ref().map_or(0.0, |l| HINT_GAP + units(l.size().0));
+            (n, nw, hint, GLYPH + FOOT_GAP + nw + hw, fh, *paused)
+        });
+        // The top part (caps and text) in logical pixels, then the foot and the bar below it.
+        let top = 2.0 * PILL_PAD_Y + inner;
+        let (foot_w, foot_y, ph) = match &foot {
+            None => (0.0, 0.0, top),
+            Some(f) => {
+                let y = if inner > 0.0 { PILL_PAD_Y + inner + FOOT_TOP } else { PILL_PAD_Y };
+                (f.3, y, y + f.4 + BAR_GAP + BAR_H + BAR_PAD)
+            }
+        };
+        let (pw, ph) = ((2.0 * PILL_PAD_X + (lead + tw).max(foot_w)).ceil(), ph.ceil());
         let (w, h) = ((pw * s).round(), (ph * s).round());
         let (x, y) = (((width - w) / 2.0).round(), (height - (g.bottom + ph) * s).round());
         let r = (PILL_RADIUS.min(ph / 2.0) * s).round();
         let frame = self.frame;
         self.halo(r, 0)?.draw(cr, [x, y, x + w, y + h], frame, 1.0)?;
         let lw = s.round().max(1.0);
-        rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, r - lw / 2.0);
+        // In pause, the border of the pill takes the accent color.
+        let (edge, ew) = if foot.as_ref().is_some_and(|f| f.5) { (t.selection, PAUSE_LINE * s) } else { (t.border, lw) };
+        rounded(cr, x + ew / 2.0, y + ew / 2.0, w - ew, h - ew, r - ew / 2.0);
         rgba(cr, t.background, 0.92);
         cr.fill_preserve()?;
-        rgb(cr, t.border);
-        cr.set_line_width(lw);
+        rgb(cr, edge);
+        cr.set_line_width(ew);
         cr.stroke()?;
         let dark = tone::dark(t.background);
         let (cap_fill, cap_side) = (mix(t.fill, t.title, if dark { 0.12 } else { 0.0 }), mix(t.border, t.title, if dark { 0.1 } else { 0.25 }));
         let press = g.key_press.clamp(0.0, 1.0);
         let mut cx = x + PILL_PAD_X * s;
-        let cy = y + ((ph - CAP_H - CAP_DEPTH) / 2.0).round() * s;
+        let cy = y + ((top - CAP_H - CAP_DEPTH) / 2.0).round() * s;
         for (l, lw_, lh) in &caps {
             let cw = cap_w(*lw_);
             // The side of the cap below it, then its top, lower when the key is down.
@@ -215,11 +262,57 @@ impl Scene {
             cx += (cw + CAP_GAP) * s;
         }
         if let Some(l) = text {
-            text_origin(cr, s, x + (PILL_PAD_X + lead) * s, y + ((ph - th) / 2.0).round() * s);
+            text_origin(cr, s, x + (PILL_PAD_X + lead) * s, y + ((top - th) / 2.0).round() * s);
             rgb(cr, t.title);
             pangocairo::functions::show_layout(cr, &l);
             cr.identity_matrix();
         }
+        let Some((n, nw, hint, _, _, paused)) = foot else { return Ok(()) };
+        let (x0, x1) = (x + PILL_PAD_X * s, x + w - PILL_PAD_X * s);
+        let fy = y + foot_y * s;
+        // The glyph of the gesture that the space key does: two bars to pause a film that
+        // plays, a triangle to play a film in pause.
+        // It stands on the baseline of the step text, as high as its digits.
+        let gs = (GLYPH * s).round();
+        let gy = fy + (units(n.baseline()) * s).round() - gs;
+        cr.new_path();
+        if paused {
+            cr.move_to(x0, gy);
+            cr.line_to(x0 + (gs * 0.9).round(), gy + gs / 2.0);
+            cr.line_to(x0, gy + gs);
+            cr.close_path();
+        } else {
+            let bw = (gs * 0.34).round().max(1.0);
+            cr.rectangle(x0 + (gs * 0.08).round(), gy, bw, gs);
+            cr.rectangle(x0 + gs - (gs * 0.08).round() - bw, gy, bw, gs);
+        }
+        rgb(cr, t.title);
+        cr.fill()?;
+        let nx = x0 + (GLYPH + FOOT_GAP) * s;
+        text_origin(cr, s, nx, fy);
+        pangocairo::functions::show_layout(cr, &n);
+        cr.identity_matrix();
+        if let Some(l) = hint {
+            text_origin(cr, s, nx + (nw + HINT_GAP) * s, fy);
+            rgb(cr, t.text);
+            pangocairo::functions::show_layout(cr, &l);
+            cr.identity_matrix();
+        }
+        // The bar: a rail in the ink at 10 %, filled in the accent color on STEP / COUNT of its
+        // width, with round ends.
+        let k = g.progress.as_ref().map_or(0.0, |p| p.0 as f64 / p.1 as f64);
+        let bh = (BAR_H * s).round().max(1.0);
+        let by = y + h - (BAR_PAD * s).round() - bh / 2.0;
+        cr.set_line_width(bh);
+        cr.set_line_cap(cairo::LineCap::Round);
+        let (a, b) = (x0 + bh / 2.0, x1 - bh / 2.0);
+        for (end, ink, alpha) in [(b, t.title, 0.1), (a + (b - a) * k, t.selection, 1.0)] {
+            cr.move_to(a, by);
+            cr.line_to(end, by);
+            rgba(cr, ink, alpha);
+            cr.stroke()?;
+        }
+        cr.set_line_cap(cairo::LineCap::Butt);
         Ok(())
     }
 }

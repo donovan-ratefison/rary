@@ -796,7 +796,7 @@ Rules:
 
 The guide shows the gestures of a demo film. `rary-guide.el` animates it.
 
-- GUIDE: nil (no guide) or `[POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM]`.
+- GUIDE: nil (no guide) or `[POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM PROGRESS]`.
   All points and boxes are canvas pixels, as `rary-core-render` draws them
   (not world units).
   - POINTER: nil or `[X Y PRESS]`. A mouse pointer (a white arrow with a
@@ -815,19 +815,34 @@ The guide shows the gestures of a demo film. `rary-guide.el` animates it.
   - PRESS: 0.0 (up) to 1.0 (down), the press of the key caps.
   - BOTTOM: logical pixels from the canvas bottom to the bottom of the
     subtitle.
+  - PROGRESS: nil or `[STEP COUNT PAUSED HINT]`, the progress of the film.
+    STEP and COUNT are integers with 1 <= STEP <= COUNT. PAUSED is nil (the
+    film plays) or non-nil (the film is in pause). HINT is nil or a string,
+    for example the keys of the film.
 - The subtitle is a pill at the bottom center of the canvas: the key caps,
   then TEXT, in the background color of the theme at 92 % opacity, with a
   border and a shadow. The text is the "Sans" family at 1.5 times the size
   of the theme font. The pill is at most 70 % of the canvas wide; a long
-  text wraps. Without TEXT and KEYS, no pill shows.
+  text wraps. Without TEXT, KEYS and PROGRESS, no pill shows.
+- With PROGRESS, the pill has a foot line below the text, at 0.8 times the
+  size of the text: a glyph that the module draws (two bars when the film
+  plays, a triangle in pause), then "STEP / COUNT" in the title color, then
+  HINT in the text color of the theme (an ellipsis cuts a long HINT). A bar
+  of 3 logical pixels with round ends goes along the bottom of the pill, 8
+  logical pixels above its edge: a rail in the title color at 10 %, filled
+  in the selection color on STEP / COUNT of its width. In pause, the border
+  of the pill is the selection color, 1.5 logical pixels wide. Without TEXT
+  and KEYS, the pill shows the foot and the bar only. The pill is as wide as
+  its widest line, at most 70 % of the canvas.
 - The colors come from the theme (light and dark), the sizes are logical
   pixels times the pixel scale.
 - The module draws the guide last: above the panel and the toast. The guide
   takes no clicks: `rary-core-hit` does not see it.
 - The guide is dirty at each frame (its ink box, as the toolbar; see
   "Partial redraw"). Without a guide, the frame draws nothing more.
-- A bad length, a press, phase or opacity out of 0.0 to 1.0, or a number
-  that is not finite is an error and does not change the guide.
+- A bad length, a press, phase or opacity out of 0.0 to 1.0, a number that
+  is not finite, or a STEP out of 1 to COUNT is an error and does not
+  change the guide.
 
 ## Drawing
 

@@ -1411,13 +1411,13 @@ fn set_veil(board: i64, veil: Option<Vector<'_>>) -> Result<()> {
     })
 }
 
-/// Set the guide [POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM], or remove it with nil.
+/// Set the guide [POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM PROGRESS], or remove it with nil.
 /// See docs/module-api.md, "Guide".
 #[defun]
 fn set_guide(board: i64, guide: Option<Vector<'_>>) -> Result<()> {
     let guide = guide
         .map(|v| {
-            let v = sized(v, 7, "Guide")?;
+            let v = sized(v, 8, "Guide")?;
             let nums = |i: usize, len: usize, what: &str| -> Result<Option<Vec<f64>>> {
                 v.get::<Option<Vector>>(i)?
                     .map(|x| {
@@ -1435,6 +1435,17 @@ fn set_guide(board: i64, guide: Option<Vector<'_>>) -> Result<()> {
             if !finite || !parts.into_iter().flatten().all(|a| (0.0..=1.0).contains(&a)) {
                 return Err(Error::msg(format!("Bad guide numbers {pointer:?} {ripple:?} {frame:?} {key_press} {bottom}")));
             }
+            let progress = v
+                .get::<Option<Vector>>(7)?
+                .map(|p| {
+                    let p = sized(p, 4, "Guide progress")?;
+                    let (step, count): (i64, i64) = (p.get(0)?, p.get(1)?);
+                    if !(1 <= step && step <= count) {
+                        return Err(Error::msg(format!("Bad guide progress {step} / {count}, need 1 <= STEP <= COUNT")));
+                    }
+                    Ok((step, count, p.get::<Value>(2)?.is_not_nil(), p.get::<Option<String>>(3)?.unwrap_or_default()))
+                })
+                .transpose()?;
             Ok(render::Guide {
                 pointer: pointer.map(|p| (p[0], p[1], p[2])),
                 ripple: ripple.map(|r| (r[0], r[1], r[2])),
@@ -1443,6 +1454,7 @@ fn set_guide(board: i64, guide: Option<Vector<'_>>) -> Result<()> {
                 keys,
                 key_press,
                 bottom,
+                progress,
             })
         })
         .transpose()?;

@@ -113,7 +113,7 @@ The window is on the terminal frame of batch: no graphic frame."
           (should (equal order '((click nil))))
           (should-not (rary-guide-busy-p))
           ;; The pointer is on the target, up, with its frame; the ripple ended.
-          (should (equal (car sent) [[300.0 200.0 0.0] nil [286.0 186.0 314.0 214.0 1.0] "Undo the move" [] 0.0 24]))
+          (should (equal (car sent) [[300.0 200.0 0.0] nil [286.0 186.0 314.0 214.0 1.0] "Undo the move" [] 0.0 24 nil]))
           ;; A part that the last frame did not draw: the pointer stays.
           (rary-guide-click '(toolbar undo) (lambda () (push 'toolbar order)))
           (should (eq (car order) 'toolbar))
@@ -156,6 +156,43 @@ The window is on the terminal frame of batch: no graphic frame."
                            (lambda () (rary-guide-keys '("a" 2)))
                            (lambda () (rary-guide-say 3))))
           (should-error (funcall bad)))))))
+
+(ert-deftest rary-guide-test-progress ()
+  ;; The progress goes to the module as [STEP COUNT PAUSED HINT]; the
+  ;; subtitle keeps it, hide removes it.  Unframe removes the frame only.
+  (rary-guide-test--with-board
+    (let ((rary-animate nil) sent)
+      (rary-guide-test--sent sent
+        (rary-guide-progress 12 40 nil "Space pause")
+        (should (equal (car sent) [nil nil nil nil [] 0.0 24 [12 40 nil "Space pause"]]))
+        (rary-guide-progress 1 1 'yes)
+        (should (equal (aref (car sent) 7) [1 1 t nil]))
+        (rary-guide-say "Save")
+        (should (equal (aref (car sent) 7) [1 1 t nil]))
+        (rary-guide-say nil)
+        (should (equal (aref (car sent) 7) [1 1 t nil]))
+        ;; STEP nil removes the progress; the rest is not used.
+        (rary-guide-progress nil 'any 'thing 3)
+        (should-not (car sent))
+        (rary-guide-progress 40 40 t "Space")
+        (rary-guide-hide)
+        (should-not (car sent))
+        (should-not rary-guide--progress)
+        ;; Unframe: the pointer stays, the frame goes.
+        (rary-guide-move '(screen 300 200))
+        (should (aref (car sent) 2))
+        (rary-guide-unframe)
+        (should (equal (aref (car sent) 0) [300.0 200.0 0.0]))
+        (should-not (aref (car sent) 2))
+        (rary-guide-hide)
+        ;; The module draws a progress without a subtitle.
+        (rary-guide-progress 3 7 t "Space")
+        (rary-guide-test--draw))
+      (dolist (args '((0 40) (41 40) (1.0 4) (1 nil) ("1" 4) (-1 4) (1 4 nil 3) (1 4 t sym)))
+        (should-error (apply #'rary-guide-progress args)))
+      (dolist (bad '([1 1] [nil nil nil nil [] 0.0 24 [0 4 nil nil]] [nil nil nil nil [] 0.0 24 [5 4 nil nil]]
+                     [nil nil nil nil [] 0.0 24 [1 4 nil]]))
+        (should-error (rary-core-set-guide rary--board bad))))))
 
 (ert-deftest rary-guide-test-clock ()
   ;; With the clock: the gesture runs over frames, `rary-guide-busy-p'

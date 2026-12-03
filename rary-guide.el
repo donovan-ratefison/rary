@@ -21,6 +21,9 @@
 ;; it runs.  Without a window on a graphic frame, or with
 ;; `rary-animate' nil, each gesture ends at once: THEN runs before the
 ;; call returns.
+;;
+;; `rary-guide-progress' shows the step of the film, its pause and a
+;; key hint below the subtitle, with a thin progress bar.
 
 ;;; Code:
 
@@ -53,6 +56,9 @@ in the board buffer.  The next change of the guide uses it.")
 (defvar-local rary-guide--text nil "Subtitle, or nil.")
 (defvar-local rary-guide--keys nil "Key caps, a list of strings.")
 (defvar-local rary-guide--key-press 0.0 "Press of the key caps, 0.0 (up) to 1.0 (down).")
+(defvar-local rary-guide--progress nil
+  "Progress of the film (STEP COUNT PAUSED HINT), or nil.
+See `rary-guide-progress'.")
 
 ;;; State
 
@@ -60,7 +66,8 @@ in the board buffer.  The next change of the guide uses it.")
   "Send the guide to the module and schedule a redraw."
   (rary-core-set-guide
    rary--board
-   (and (or rary-guide--at rary-guide--ripple rary-guide--frame rary-guide--text rary-guide--keys)
+   (and (or rary-guide--at rary-guide--ripple rary-guide--frame rary-guide--text rary-guide--keys
+            rary-guide--progress)
         (vector (and rary-guide--at
                      (vector (car rary-guide--at) (cdr rary-guide--at) rary-guide--press))
                 (and rary-guide--ripple (vconcat rary-guide--ripple))
@@ -68,7 +75,8 @@ in the board buffer.  The next change of the guide uses it.")
                 rary-guide--text
                 (vconcat rary-guide--keys)
                 rary-guide--key-press
-                rary-guide-bottom-margin)))
+                rary-guide-bottom-margin
+                (and rary-guide--progress (vconcat rary-guide--progress)))))
   (rary--schedule))
 
 (defun rary-guide--live-p ()
@@ -383,15 +391,49 @@ text wraps), `rary-guide-bottom-margin' above the canvas bottom."
         rary-guide--key-press 0.0)
   (rary-guide--send))
 
+(defun rary-guide-progress (step count &optional paused hint)
+  "Show the progress of the film: step STEP of COUNT.
+STEP and COUNT are integers with 1 <= STEP <= COUNT.  PAUSED non-nil
+tells that the film is in pause.  HINT is a short string or nil, for
+example the keys of the film: \"Space pause, arrows steps\".  The
+client gives its text and its language.
+
+The subtitle pill gets a foot line below its text: a glyph (two bars
+when the film plays, a triangle in pause), \"STEP / COUNT\" and HINT
+in a muted ink.  A thin bar along the bottom of the pill fills in the
+accent color on STEP / COUNT of its width.  In pause, the border of
+the pill takes the accent color.  Without a subtitle, the pill shows
+the foot and the bar only.
+
+STEP nil removes the progress; COUNT, PAUSED and HINT are then not
+used.  `rary-guide-say' keeps the progress, `rary-guide-hide' removes
+it.  A bad argument signals an error."
+  (rary--check)
+  (when step
+    (unless (and (natnump step) (natnump count) (<= 1 step count))
+      (error "Bad guide progress, need integers 1 <= STEP <= COUNT: %S %S" step count))
+    (unless (or (null hint) (stringp hint))
+      (error "Bad guide hint, need a string or nil: %S" hint)))
+  (setq rary-guide--progress (and step (list step count (and paused t) hint)))
+  (rary-guide--send))
+
+(defun rary-guide-unframe ()
+  "Remove the frame of the target.  The pointer stays at its place.
+A film calls it when the target goes away, or before a key acts."
+  (rary--check)
+  (when rary-guide--frame
+    (setq rary-guide--frame nil)
+    (rary-guide--send)))
+
 (defun rary-guide-hide ()
-  "Remove the guide: the pointer, the frame, the ripple, the keys and the subtitle.
+  "Remove the guide: pointer, frame, ripple, keys, subtitle and progress.
 Stop the running gesture: its THEN does not run.  The next pointer
 comes in from the bottom right corner again."
   (rary--check)
   (rary--stop 'rary-guide)
   (rary--stop 'rary-guide-ripple)
   (setq rary-guide--at nil rary-guide--press 0.0 rary-guide--ripple nil rary-guide--frame nil
-        rary-guide--text nil rary-guide--keys nil rary-guide--key-press 0.0)
+        rary-guide--text nil rary-guide--keys nil rary-guide--key-press 0.0 rary-guide--progress nil)
   (rary-guide--send))
 
 (defun rary-guide-busy-p ()
