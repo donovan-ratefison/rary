@@ -157,6 +157,11 @@ impl Scene {
         Some(m.buttons.iter().find(|b| on(b.1)).map_or("", |b| &b.0).to_string())
     }
 
+    /// The world box [X0 Y0 X1 Y1] of the toolbar button KEY in the last frame, or None.
+    pub(super) fn toolbar_button(&self, key: &str) -> Option<[f64; 4]> {
+        self.toolbar_map.as_ref()?.buttons.iter().find(|b| b.0 == key).map(|b| b.1)
+    }
+
     /// The box [X0 Y0 X1 Y1] in pixels of the toolbar on a canvas of WIDTH x HEIGHT, as
     /// `draw_toolbar` places it, or None without a toolbar.
     pub(super) fn toolbar_box(&self, width: f64, height: f64) -> Option<[f64; 4]> {

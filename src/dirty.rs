@@ -112,7 +112,7 @@ pub(super) struct Last {
     decor: Vec<Decor>,
     hud: Vec<HudItem>,
     /// The ink boxes of the toolbar, the action bar, the popover, the link preview, the
-    /// selection frame, the edge in creation, the panel, the title pill and the empty hint.
+    /// selection frame, the edge in creation, the panel, the title pill, the empty hint and the guide.
     overlays: Vec<Px>,
     /// The state and the boxes of the chrome (see `Scene::chrome_key`).
     chrome: Option<(panel::ChromeKey, Vec<Px>)>,
@@ -409,6 +409,9 @@ impl Scene {
         if let Some(line) = self.overlay_line {
             let pad = (HEAD_PX + EDGE_PX) * s + PAD_PX;
             curve_boxes(&overlay_curve(line), &Matrix::new(z, 0.0, 0.0, z, -view.x * z, -view.y * z), pad, 0, &mut out);
+        }
+        if self.guide.is_some() {
+            out.extend(self.ink(w, h, |sc, cr| sc.draw_guide(cr, fw, fh))?);
         }
         Ok(out)
     }
@@ -724,6 +727,11 @@ impl Scene {
         }
         self.last = Some(Last { global, nodes, edges, decor: self.decor.clone(), hud: self.hud.clone(), overlays, chrome: Some(chrome), toast: Some(toast), minimap, tinted, boxed: true });
         Ok(can.then_some(region))
+    }
+
+    /// The view of the last frame, or None before the first frame.
+    pub(super) fn last_view(&self) -> Option<View> {
+        self.last.as_ref().map(|l| View { x: l.global.view.0, y: l.global.view.1, zoom: l.global.view.2 })
     }
 
     /// Clips CR to the region of a partial frame. Only for the fills of whole pixels and the

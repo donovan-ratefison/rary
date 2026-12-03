@@ -95,6 +95,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-board-title BOARD TITLE)` | Set or remove the board title pill. See "Board title and empty hint" below. Return nil when the icon file cannot be read, else t. |
 | `(rary-core-set-empty-hint BOARD HINT)` | Set or remove the empty hint. See "Board title and empty hint" below. |
 | `(rary-core-set-veil BOARD VEIL)` | Set or remove the veil of a screen transition. See "Transition veil" below. |
+| `(rary-core-set-guide BOARD GUIDE)` | Set or remove the guide of a film: a pointer, a target frame, a click ripple, key caps and a subtitle. See "Guide" below. |
 | `(rary-core-set-action-bar BOARD BAR)` | Set or remove the action bar of a node. See "Action bar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-action-bar-state BOARD KEY ALPHA)` | Set the button under the pointer of the action bar (a key string, or nil) and its opacity ALPHA (0.0 to 1.0). See "Action bar" below. |
 | `(rary-core-image-size FILE)` | The size `[W H]` (floats) of the image file FILE in image units (SVG user units, raster pixels), or nil when FILE cannot be read as an image (see `set-node-image` for the formats). It uses the image cache of `set-node-image`. |
@@ -789,6 +790,45 @@ Rules:
 - A bad length, opacity or radius is an error and does not change the veil.
   `rary-run-transition` in Elisp animates it.
 
+## Guide
+
+`(rary-core-set-guide BOARD GUIDE)`
+
+The guide shows the gestures of a demo film. `rary-guide.el` animates it.
+
+- GUIDE: nil (no guide) or `[POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM]`.
+  All points and boxes are canvas pixels, as `rary-core-render` draws them
+  (not world units).
+  - POINTER: nil or `[X Y PRESS]`. A mouse pointer (a white arrow with a
+    dark border and a soft shadow) with its tip at X, Y. PRESS, 0.0 (up) to
+    1.0 (down), makes the arrow up to 15 % smaller around its tip and shows a
+    small disc of the selection color under the tip.
+  - RIPPLE: nil or `[X Y PHASE]`. A ring of the selection color on X, Y. Its
+    radius goes from 6 to 30 logical pixels and it fades out as PHASE goes
+    from 0.0 to 1.0. PHASE 1.0 draws nothing.
+  - FRAME: nil or `[X0 Y0 X1 Y1 ALPHA]`. A rounded box 6 logical pixels out
+    of the box X0 Y0 X1 Y1, a line of 2 logical pixels in the selection
+    color with a soft halo, at the opacity ALPHA (0.0 to 1.0).
+  - TEXT: nil or a string, the subtitle.
+  - KEYS: a vector of strings, one key cap for each (for example
+    `["C-x" "s"]`), at the left of the subtitle.
+  - PRESS: 0.0 (up) to 1.0 (down), the press of the key caps.
+  - BOTTOM: logical pixels from the canvas bottom to the bottom of the
+    subtitle.
+- The subtitle is a pill at the bottom center of the canvas: the key caps,
+  then TEXT, in the background color of the theme at 92 % opacity, with a
+  border and a shadow. The text is the "Sans" family at 1.5 times the size
+  of the theme font. The pill is at most 70 % of the canvas wide; a long
+  text wraps. Without TEXT and KEYS, no pill shows.
+- The colors come from the theme (light and dark), the sizes are logical
+  pixels times the pixel scale.
+- The module draws the guide last: above the panel and the toast. The guide
+  takes no clicks: `rary-core-hit` does not see it.
+- The guide is dirty at each frame (its ink box, as the toolbar; see
+  "Partial redraw"). Without a guide, the frame draws nothing more.
+- A bad length, a press, phase or opacity out of 0.0 to 1.0, or a number
+  that is not finite is an error and does not change the guide.
+
 ## Drawing
 
 `(rary-core-render BOARD CANVAS WIDTH HEIGHT VIEW-X VIEW-Y ZOOM)`
@@ -928,7 +968,7 @@ Look (all colors come from the theme, so light and dark themes both work):
   label and card style, an edge as a chain of boxes of at most 96 pixels along its curve
   with its head and label pill). The old and the new boxes of each changed
   element are dirty, with 2 pixels of margin. The toolbar, the action bar,
-  the popover, the link preview and the selection frame are dirty at each
+  the popover, the link preview, the selection frame and the guide are dirty at each
   frame (their ink boxes, from a Cairo recording). The minimap panel is
   dirty when a node or an edge changed.
 - A full draw happens when the view, the canvas size or the pixel buffer,
@@ -971,6 +1011,7 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. Always nil for a `"frame"`, an `"image"` and a `"caption"`. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
 | `(rary-core-edge-ends BOARD FROM TO SIDE)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with the source side SIDE (a side name, or nil for the facing sides). The draw uses the same anchors. |
+| `(rary-core-part-box BOARD PART KEY)` | The canvas box `[X0 Y0 X1 Y1]` (floats, canvas pixels) of a part of the last render, or nil when the last render did not draw it (and before the first render). PART `"toolbar"` with KEY a button key string, `"popover"` with KEY a button key string, or `"panel"` with KEY `[PART N I]` as `rary-core-hit` gives it. The guide of a film uses it to find the target of the pointer. Another PART is an error. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
 Result of `rary-core-hit`: a vector `[TYPE ID PART]` of three strings, or

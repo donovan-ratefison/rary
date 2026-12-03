@@ -1405,6 +1405,11 @@ impl Scene {
         Some(Some(hits.iter().find(|h| on(h.1)).map_or((Part::Body, 0, 0), |h| h.0)))
     }
 
+    /// The world box [X0 Y0 X1 Y1] of the panel part SPOT in the last frame, or None.
+    pub(super) fn panel_part(&self, spot: Spot) -> Option<[f64; 4]> {
+        self.chrome.panel_map.as_ref()?.1.iter().find(|h| h.0 == spot).map(|h| h.1)
+    }
+
     /// The title pill of the last frame contains the world point X, Y.
     pub fn title_hit(&self, x: f64, y: f64) -> bool {
         self.chrome.title_map.is_some_and(|[x0, y0, x1, y1]| x0 <= x && x <= x1 && y0 <= y && y <= y1)
@@ -2923,5 +2928,69 @@ mod tests {
         assert!(dark(&half) < dark(&px) && dark(&half) > 0);
         s.chrome.hint.as_mut().unwrap().alpha = 0.0;
         assert_eq!(render(&mut s, 800, 600), plain);
+    }
+
+    #[test]
+    fn guide_draws_above_all_and_part_box_finds_the_parts() {
+        let (w, h) = (900, 700);
+        let view = View { x: -10.0, y: -20.0, zoom: 1.5 };
+        let draw = |s: &mut Scene| {
+            let mut px = vec![0u32; (w * h) as usize];
+            unsafe { s.render(px.as_mut_ptr(), w, h, view) }.unwrap();
+            px
+        };
+        let at = |px: &[u32], x: f64, y: f64| px[y as usize * w as usize + x as usize];
+        let mut s = Scene::default();
+        s.put_node(Node { id: "n".into(), x: -10.0, y: -20.0, w: 900.0, h: 700.0, title: String::new(), markup: String::new(), kind: NodeKind::Card, color: Some(0x88cc88), footer: String::new() });
+        s.toolbar = Some(Toolbar { anchor: (0.0, 0.0), vertical: false, buttons: vec![ToolButton { key: "a".into(), icon: None, tip: String::new(), state: ButtonState::Normal, badge: String::new(), progress: None, color: None, spin: false }] });
+        // Before the first frame: no box.
+        assert_eq!(s.part_box(Target::Toolbar("a".into())), None);
+        s.chrome.set_panel(Some(send_panel(None)));
+        s.chrome.toast = Some(toast("Undo"));
+        let plain = draw(&mut s);
+        let world = |b: [f64; 4]| ((b[0] + b[2]) / 2.0 / view.zoom + view.x, (b[1] + b[3]) / 2.0 / view.zoom + view.y);
+        // The toolbar button is in the toolbar, and its center hits it.
+        let tb = s.toolbar_box(w as f64, h as f64).unwrap();
+        let b = s.part_box(Target::Toolbar("a".into())).unwrap();
+        assert!(tb[0] <= b[0] && b[2] <= tb[2] && tb[1] <= b[1] && b[3] <= tb[3], "{tb:?} {b:?}");
+        let (x, y) = world(b);
+        assert_eq!(s.toolbar_hit(x, y).as_deref(), Some("a"));
+        assert_eq!(s.part_box(Target::Toolbar("b".into())), None);
+        assert_eq!(s.part_box(Target::Popover("a".into())), None);
+        // The panel button: its center hits it.
+        let b = s.part_box(Target::Panel((Part::Button, 1, 0))).unwrap();
+        let (x, y) = world(b);
+        assert_eq!(s.panel_hit(x, y), Some(Some((Part::Button, 1, 0))));
+        assert_eq!(s.part_box(Target::Panel((Part::Button, 9, 0))), None);
+        // The guide: the pointer on the button with its frame, a ripple, two keys and a subtitle.
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let guide = Guide { pointer: Some((cx, cy, 0.0)), ripple: Some((cx, cy, 0.3)), frame: Some((b, 1.0)), text: "Send the card".into(), keys: vec!["C-x".into(), "s".into()], key_press: 0.0, bottom: 24.0 };
+        s.guide = Some(guide.clone());
+        let px = draw(&mut s);
+        // The pointer draws above the panel: white in its arrow, near its tip.
+        assert_eq!(at(&px, cx + 3.0, cy + 8.0) & 0xffffff, 0xffffff);
+        assert_ne!(at(&plain, cx + 3.0, cy + 8.0) & 0xffffff, 0xffffff);
+        // The frame: the selection color just out of the button box.
+        let t = s.theme.clone();
+        assert!(near(at(&px, cx, b[1] - 6.0), t.selection, 40), "{:x}", at(&px, cx, b[1] - 6.0));
+        // The subtitle draws above the toast: the background of the theme at 92 % over it.
+        let (x, y) = (450.0, 700.0 - 24.0 - 4.0);
+        assert!(near(at(&px, x, y), mix(at(&plain, x, y) & 0xffffff, t.background, 0.92), 3), "{:x} {:x}", at(&px, x, y), at(&plain, x, y));
+        // The guide takes no click: the hits stay.
+        let (x, y) = world(b);
+        assert_eq!(s.panel_hit(x, y), Some(Some((Part::Button, 1, 0))));
+        assert_eq!(s.toast_hit(450.0 / view.zoom + view.x, (700.0 - 24.0 - 20.0) / view.zoom + view.y), Some(false));
+        // No guide: the frame of the board again.
+        s.guide = None;
+        assert_eq!(draw(&mut s), plain);
+        // The partial frames stay exact as the guide moves, changes and goes.
+        s.guide = Some(guide);
+        partial_equals_full(&mut s, vec![
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().pointer = Some((300.0, 200.0, 1.0))),
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().ripple = None),
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().text = "Another text, longer than the first one".into()),
+            Box::new(|s: &mut Scene| s.guide.as_mut().unwrap().key_press = 1.0),
+            Box::new(|s: &mut Scene| s.guide = None),
+        ]);
     }
 }

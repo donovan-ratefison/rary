@@ -991,21 +991,22 @@ fn set_panel(board: i64, panel: Option<Vector<'_>>) -> Result<bool> {
     })
 }
 
+/// [PART N I], a part of the panel as `hit` gives it.
+fn spot(v: Vector<'_>, what: &str) -> Result<panel::Spot> {
+    let v = sized(v, 3, what)?;
+    let name: String = v.get(0)?;
+    let part = panel::Part::parse(&name).ok_or_else(|| Error::msg(format!("Bad panel part {name}")))?;
+    let (n, i) = (v.get::<i64>(1)?, v.get::<i64>(2)?);
+    if n < 0 || i < 0 {
+        return Err(Error::msg(format!("Bad {what} {n} {i}")));
+    }
+    Ok((part, n as usize, i as usize))
+}
+
 /// Set the part of the panel under the pointer: [PART N I] as `hit` gives it, or nil.
 #[defun]
 fn set_panel_hover(board: i64, hover: Option<Vector<'_>>) -> Result<()> {
-    let spot = hover
-        .map(|v| {
-            let v = sized(v, 3, "Panel hover")?;
-            let name: String = v.get(0)?;
-            let part = panel::Part::parse(&name).ok_or_else(|| Error::msg(format!("Bad panel part {name}")))?;
-            let (n, i) = (v.get::<i64>(1)?, v.get::<i64>(2)?);
-            if n < 0 || i < 0 {
-                return Err(Error::msg(format!("Bad panel hover {n} {i}")));
-            }
-            Ok((part, n as usize, i as usize))
-        })
-        .transpose()?;
+    let spot = hover.map(|v| spot(v, "Panel hover")).transpose()?;
     with_board(board, |s| {
         s.chrome.hover = spot;
         Ok(())
@@ -1408,6 +1409,61 @@ fn set_veil(board: i64, veil: Option<Vector<'_>>) -> Result<()> {
         s.veil = veil;
         Ok(())
     })
+}
+
+/// Set the guide [POINTER RIPPLE FRAME TEXT KEYS PRESS BOTTOM], or remove it with nil.
+/// See docs/module-api.md, "Guide".
+#[defun]
+fn set_guide(board: i64, guide: Option<Vector<'_>>) -> Result<()> {
+    let guide = guide
+        .map(|v| {
+            let v = sized(v, 7, "Guide")?;
+            let nums = |i: usize, len: usize, what: &str| -> Result<Option<Vec<f64>>> {
+                v.get::<Option<Vector>>(i)?
+                    .map(|x| {
+                        let x = sized(x, len, what)?;
+                        (0..len).map(|k| num(x.get(k)?)).collect::<Result<Vec<_>>>()
+                    })
+                    .transpose()
+            };
+            let (pointer, ripple, frame) = (nums(0, 3, "Guide pointer")?, nums(1, 3, "Guide ripple")?, nums(2, 5, "Guide frame")?);
+            let keys: Vector = v.get(4)?;
+            let keys = (0..keys.len()).map(|i| keys.get::<String>(i)).collect::<Result<Vec<_>>>()?;
+            let (key_press, bottom) = (num(v.get(5)?)?, num(v.get(6)?)?);
+            let finite = pointer.iter().chain(&ripple).chain(&frame).flatten().chain([&key_press, &bottom]).all(|x| x.is_finite());
+            let parts = [pointer.as_ref().map(|p| p[2]), ripple.as_ref().map(|r| r[2]), frame.as_ref().map(|f| f[4]), Some(key_press)];
+            if !finite || !parts.into_iter().flatten().all(|a| (0.0..=1.0).contains(&a)) {
+                return Err(Error::msg(format!("Bad guide numbers {pointer:?} {ripple:?} {frame:?} {key_press} {bottom}")));
+            }
+            Ok(render::Guide {
+                pointer: pointer.map(|p| (p[0], p[1], p[2])),
+                ripple: ripple.map(|r| (r[0], r[1], r[2])),
+                frame: frame.map(|f| ([f[0], f[1], f[2], f[3]], f[4])),
+                text: v.get::<Option<String>>(3)?.unwrap_or_default(),
+                keys,
+                key_press,
+                bottom,
+            })
+        })
+        .transpose()?;
+    with_board(board, |s| {
+        s.guide = guide;
+        Ok(())
+    })
+}
+
+/// Return the canvas box [X0 Y0 X1 Y1] of a part of the last frame, or nil when the last
+/// frame did not draw it. See docs/module-api.md, "Part box".
+#[defun]
+fn part_box<'e>(env: &'e Env, board: i64, part: String, key: Value<'e>) -> Result<Option<Value<'e>>> {
+    let target = match part.as_str() {
+        "toolbar" => render::Target::Toolbar(key.into_rust()?),
+        "popover" => render::Target::Popover(key.into_rust()?),
+        "panel" => render::Target::Panel(spot(key.into_rust()?, "Panel part")?),
+        _ => return Err(Error::msg(format!("Bad part {part}, need toolbar, popover or panel"))),
+    };
+    let b = with_board(board, |s| Ok(s.part_box(target)))?;
+    b.map(|[x0, y0, x1, y1]| env.vector((x0, y0, x1, y1))).transpose()
 }
 
 /// Follow the keys held down (see docs/module-api.md, "Keys"). Return t when it works, else nil.

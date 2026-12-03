@@ -27,6 +27,10 @@ mod dirty;
 #[path = "panel.rs"]
 pub mod panel;
 
+#[path = "guide.rs"]
+mod guide;
+pub use guide::{Guide, Target};
+
 #[path = "style.rs"]
 pub mod style;
 
@@ -577,6 +581,8 @@ pub struct Scene {
     crossfade: Option<(ImageSurface, f64)>,
     /// The veil of a screen transition, above the board and the HUD, below the panel.
     pub veil: Option<Veil>,
+    /// The guide of a film (a pointer, a target frame, key caps, a subtitle), above all.
+    pub guide: Option<Guide>,
     /// The background pattern. The backdrop hides it.
     pub pattern: Pattern,
     /// The colors of the edges by edge ID. An edge without an entry has the theme edge color.
@@ -1539,6 +1545,7 @@ impl Default for Scene {
             focus: None,
             crossfade: None,
             veil: None,
+            guide: None,
             pattern: Pattern::Dots,
             edge_colors: HashMap::new(),
             decor_cache: None,
@@ -3297,6 +3304,7 @@ impl Scene {
         self.draw_veil(cr, width, height)?;
         self.draw_panel(cr, width, height, view)?;
         self.draw_toast(cr, width, height, view)?;
+        self.draw_guide(cr, width, height)?;
         // A partial frame does not use all the halos of the view: keep them.
         if self.cull.is_none() {
             for h in &mut self.halos {
