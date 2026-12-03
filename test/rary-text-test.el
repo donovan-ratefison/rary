@@ -598,6 +598,16 @@ Other text.
   (should (equal (rary-text--beside '(521 310 741 430) '(520 . 320) '(22 0 1240 740) 16)
                  '(757 310 483 320))))
 
+(ert-deftest rary-text-test-side-width ()
+  "The side window is a third of the frame, or wider for `rary-text-edit-width'."
+  (with-temp-buffer
+    (should (= (rary-text--side-width (current-buffer)) 0.33))
+    ;; Half of the frame with the fringes.
+    (setq rary-text-edit-width (- (/ (frame-inner-width) 2) 40))
+    (should (< 0.49 (rary-text--side-width (current-buffer)) 0.51))
+    (setq rary-text-edit-width (* 10 (frame-inner-width)))
+    (should (= (rary-text--side-width (current-buffer)) 0.75))))
+
 (ert-deftest rary-text-test-edit-cycle ()
   ;; Batch has no child frame: test the side windows.  The child frame
   ;; is checked on a graphic display.

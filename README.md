@@ -431,11 +431,12 @@ from it, so that the node stays in view: at the right when there is
 room in the board window, else at the left, else below, else above.
 When it fits on no side, it opens narrower at the right or the left
 (the side with more room, at least 360 pixels), else lower below or
-above (at least 200 pixels). Else it opens over the node. Its header line has the buttons
-Save (save and close, also on an Org check box), Cancel (it asks before
-it drops changed text), Image (with an image icon, in an Org or
-Markdown text) and Move, then the Wrap check box, then the node
-title. The Move button names its next place with an icon: To right, To
+above (at least 200 pixels). Else it opens over the node. A client can
+ask for a wider editor: see `rary-text-edit-width` below. Its header
+line has the buttons Save (save and close, also on an Org check box),
+Cancel (it asks before it drops changed text), Image (with an image
+icon, in an Org or Markdown text) and Move, then the Wrap check box,
+then the node title. The Move button names its next place with an icon: To right, To
 bottom, To float. A click on the Wrap check box turns the wrap of long
 lines on or off, and the box shows the state at once. A new editor
 wraps when the option `rary-text-edit-wrap` is non-nil (the default),
@@ -1381,6 +1382,12 @@ formats.
               (setq header-line-format (list (format " %s " id) header-line-format))))
   ```
 
+  A function can also set `rary-text-edit-width` in the editor: the
+  width in pixels that its text needs, for example for a wide table.
+  The child frame and the side window at the right get at least that
+  width when the frame has room for it (the side window takes at most
+  three quarters of the frame).
+
   `rary-text-edit-closed-functions` runs when an editor closes.
   `rary-text-edit-place-functions` runs with the new place when the
   user moves an editor (`C-c C-d`, the Move button): a client can save
@@ -2279,7 +2286,7 @@ set. Only a pgtk frame can follow the keys: elsewhere the start returns nil.
 | Hooks and options | `rary-change-functions`, `rary-inhibit-change-hooks`, `rary-selection-changed-hook`, `rary-node-activate-functions`, `rary-node-click-functions`, `rary-format-functions`, `(rary-format-plain NODE)`, `rary-new-node-function`, `rary-theme-function`, `(rary-theme)`, `rary-text-face`, `rary-exact-colors`, `rary-full-redraw`, `rary-show-dirty` |
 | Keys held down | `(rary-key-tracking-start)`, `(rary-key-tracking-stop)`, `(rary-keys-down)`, `(rary-key-down-p NAME)`, `rary-key-tracking-p` |
 | Files | `(rary-file-write FILE)`, `(rary-file-read FILE)`, `rary-file-after-load-hook`, `rary-file-mode` |
-| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-functions`, `rary-text-edit-closed-functions`, `rary-text-edit-place-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
+| Org and Markdown | `(rary-text-add-ref-node TYPE REF &rest PLIST)`, `(rary-text-org-to-markup STRING)`, `(rary-text-markdown-to-markup STRING)`, `(rary-text-links STRING FORMAT)`, `(rary-text-follow TARGET &optional NODE)`, `(rary-text-edit ID &optional DISPLAY)`, `(rary-text-edit-entry MARKER &optional DISPLAY TITLE NODE-ID)`, `rary-text-edit-functions`, `rary-text-edit-width`, `rary-text-edit-closed-functions`, `rary-text-edit-place-functions`, `(rary-text-refresh)`, `rary-text-view-functions` |
 | Live nodes | `(rary-live-add-buffer BUFFER &optional X Y)`, `(rary-live-add-shell DIR &optional X Y)`, `(rary-live-add-command COMMAND DIR &optional X Y)`, `(rary-live-add-file FILE &optional X Y)`, `(rary-live-add-babel)`, `(rary-live-set-status ID STATUS)`, `(rary-live-focus ID)`, `(rary-live-restart IDS &optional CONFIRM)`, `(rary-live-restart-all &optional CONFIRM)`, `(rary-live-run-again ID)`, `(rary-live-detach ID)`, `(rary-live-toggle-tail ID)`, `(rary-live-format NODE)`, `(rary-live-rows-markup ROWS)`, `rary-live-terminal`, `rary-live-demo` |
 | Org boards | `(rary-org-graph DIR)`, `(rary-org-graph-refresh)`, `(rary-org-scan DIR)`, `(rary-org-scan-file FILE)`, `(rary-org-graph-model NOTES DIR)`, `(rary-org-find)`, `(rary-org-neighbors &optional ID)`, `(rary-org-new-linked-note TITLE &optional CONFIRM)`, `(rary-org-agenda &optional FILES MODE)`, `(rary-org-agenda-refresh)`, `(rary-org-agenda-set-state ID KEYWORD)`, `(rary-org-agenda-tidy &optional NOW)`, `(rary-org-demo)`, `rary-org-graph-mode`, `rary-org-agenda-mode` |
 

@@ -1107,6 +1107,14 @@ sets it.")
 (defvar-local rary-text--edit-title nil
   "Title of this editor in the header line.
 Nil in a buffer that is not an editor.")
+
+(defvar-local rary-text-edit-width nil
+  "Width in pixels that the text of this editor needs, or nil.
+A function of `rary-text-edit-functions' can set it, for example for a
+wide table.  The child frame and the side window at the right get at
+least this text width when the frame has room for it.")
+(put 'rary-text-edit-width 'permanent-local t)
+
 (defvar-local rary-text--edit-wrap nil
   "Non-nil when this editor wraps long lines.
 `rary-text--edit-keep-wrap' records it before a major mode change.")
@@ -1479,7 +1487,8 @@ child frame at the center of the board window."
          ;; Room for the border, the fringes and the header line.
          (pw (- (frame-pixel-width parent) 48))
          (ph (- (frame-pixel-height parent) 64))
-         (w (min pw (max (car rary-text-edit-min-size) (if node (round (* (rary-node-w node) s)) 0))))
+         (w (min pw (max (car rary-text-edit-min-size) (if node (round (* (rary-node-w node) s)) 0)
+                         (or (buffer-local-value 'rary-text-edit-width buf) 0))))
          (h (min ph (max (cdr rary-text-edit-min-size) (if node (round (* (rary-node-h node) s)) 0))))
          (pos (if node
                   (let ((x (+ (nth 0 edges) (round (* (- (rary-node-x node) (nth 0 view)) s))))
@@ -1527,6 +1536,13 @@ child frame at the center of the board window."
     (select-frame-set-input-focus frame)
     frame))
 
+(defun rary-text--side-width (buf)
+  "Return the width of the side window at the right for the editor BUF.
+It is a third of the frame, or the width of `rary-text-edit-width' of
+BUF and the fringes, up to three quarters of the frame."
+  (let ((need (buffer-local-value 'rary-text-edit-width buf)))
+    (max 0.33 (if need (min 0.75 (/ (+ need 40.0) (frame-inner-width))) 0))))
+
 (defun rary-text--show (buf node display)
   "Show the editor BUF of NODE as DISPLAY says, and give it the focus.
 DISPLAY is a value of `rary-text-edit-display'.  NODE can be nil: then
@@ -1537,7 +1553,8 @@ visible already keeps its place.  Call this in the board buffer."
           ((get-buffer-window buf) (select-window (get-buffer-window buf)))
           ((eq display 'side-window)
            (select-window (display-buffer-in-side-window
-                           buf '((side . right) (slot . 0) (window-width . 0.33)))))
+                           buf `((side . right) (slot . 0)
+                                 (window-width . ,(rary-text--side-width buf))))))
           ((eq display 'bottom-window)
            (select-window (display-buffer-in-side-window
                            buf '((side . bottom) (slot . 0) (window-height . 0.35)))))
