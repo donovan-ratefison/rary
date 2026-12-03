@@ -160,13 +160,14 @@ WHAT names the plist in the message."
        (let ((buttons (plist-get item :buttons)))
          (rary-panel--need (and (consp buttons) (proper-list-p buttons)) "buttons :buttons" item)
          (dolist (b buttons)
-           (rary-panel--plist b '(:key :label :icon :hint :disabled) "item button")
+           (rary-panel--plist b '(:key :label :icon :hint :disabled :bind) "item button")
            (rary-panel--need (and (plist-get b :key) (symbolp (plist-get b :key))
                                   (not (memq (plist-get b :key) '(cancel change month))))
                              "item button :key (a symbol, not cancel, change or month)" b)
            (rary-panel--need (stringp (plist-get b :label)) "item button :label" b)
            (dolist (k '(:icon :hint))
-             (rary-panel--need (string-or-null-p (plist-get b k)) (format "item button %s" k) b)))))
+             (rary-panel--need (string-or-null-p (plist-get b k)) (format "item button %s" k) b))
+           (rary-panel--check-bind b "item button"))))
       ('calendar
        (rary-panel--plist item '(:type :key :value :month :today :first-day :day-names :month-names :marks)
                           "item")
@@ -256,6 +257,13 @@ or nil: nil is the theme or the pattern of the board."
                  (rary-panel--sample-theme node)
                  (and (plist-get node :pattern) (symbol-name (plist-get node :pattern)))))))
 
+(defun rary-panel--check-bind (button what)
+  "Signal an error unless the :bind of BUTTON is nil or a valid key.
+WHAT names the button in the error."
+  (let ((k (plist-get button :bind)))
+    (rary-panel--need (or (null k) (and (stringp k) (key-valid-p k)))
+                      (format "%s :bind (a key for `key-valid-p')" what) button)))
+
 (defun rary-panel--check (spec)
   "Signal an error unless SPEC is a good panel spec.  Return its items.
 The items are those of all sections, in order."
@@ -293,7 +301,8 @@ The items are those of all sections, in order."
     (let ((buttons (plist-get spec :buttons)) (bkeys nil))
       (rary-panel--need (proper-list-p buttons) ":buttons" buttons)
       (dolist (b buttons)
-        (rary-panel--plist b '(:key :label :primary :hint) "button")
+        (rary-panel--plist b '(:key :label :primary :hint :bind) "button")
+        (rary-panel--check-bind b "button")
         (let ((k (plist-get b :key)))
           (rary-panel--need (and k (symbolp k) (not (memq k '(cancel change month))) (not (memq k bkeys)))
                             "button :key (a new symbol, not cancel, change or month)" b)
@@ -777,9 +786,11 @@ SPEC is a plist:
     (20 to 2000, default 180) and as wide as its column, at the zoom
     that fits it with its style (1 at most).
   (:type buttons :buttons BUTTONS): a row of small buttons.  A button
-    is a plist (:key SYM :label S :icon FILE :hint S :disabled BOOL).
-    A click on a button calls CALLBACK with its key and the values,
-    and the panel stays.  A :hint of one character is also a key.
+    is a plist (:key SYM :label S :icon FILE :hint S :disabled BOOL
+    :bind KEY).  A click on a button calls CALLBACK with its key and
+    the values, and the panel stays.  A :hint of one character is
+    also a key.  :bind, a key for `keymap-set' such as \"M-<up>\",
+    presses the button too while it is not disabled.
   (:type toggle :key K :label S :detail S :value BOOL): a switch.
   (:type field :key K :label S :prompt S :value STRING :placeholder S
     :detail S :error S :history SYMBOL :completions LIST :submit BOOL): a
@@ -819,10 +830,11 @@ SPEC is a plist:
   :footer and :data of a node (see `rary-node'), and :w and :h, the
   size of the card in world units (default 200 and 120).  The text has
   the format functions of the board.
-- :buttons: a list of plists (:key SYM :label S :primary BOOL :hint S)
-  at the bottom right.  One button at most is primary.  :hint is shown
-  dim after the label; a :hint of one character is also a key that
-  presses the button.
+- :buttons: a list of plists (:key SYM :label S :primary BOOL :hint S
+  :bind KEY) at the bottom right.  One button at most is primary.
+  :hint is shown dim after the label; a :hint of one character is
+  also a key that presses the button, and :bind (a key for
+  `keymap-set') is another key that presses it.
 - :focus: the key of the item that has the focus first (default: the
   first choice, chips, toggle, field or calendar item).
 
@@ -1344,6 +1356,20 @@ board are bound to `ignore'; the other keys of Emacs still work."
         (let ((h (plist-get b :hint)))
           (when (and h (= (length h) 1))
             (define-key map h #'rary-panel-hint-key))))
+      ;; The :bind keys of the buttons.
+      (dolist (b (plist-get rary-panel--spec :buttons))
+        (when-let* ((k (plist-get b :bind)))
+          (keymap-set map k (let ((key (plist-get b :key)))
+                              (lambda () (interactive) (rary-panel--press key))))))
+      (dolist (b (rary-panel--item-buttons))
+        (when-let* ((k (plist-get b :bind)))
+          (keymap-set map k (let ((key (plist-get b :key)))
+                              (lambda ()
+                                (interactive)
+                                (unless (plist-get (cl-find key (rary-panel--item-buttons)
+                                                            :key (lambda (b) (plist-get b :key)))
+                                                   :disabled)
+                                  (rary-panel--action key)))))))
       (when (current-local-map)
         (rary-panel--shadow map (current-local-map)))
       ;; A printing character on a focused field starts its edit.

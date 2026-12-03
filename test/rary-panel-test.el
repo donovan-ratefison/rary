@@ -722,6 +722,33 @@ The keys of PLIST go in the name field."
             (should (equal (car calls) '(change ((c . rose)))))))))))
 
 ;; Columns, a preview item, tiles (chips with :node), icon chips and a
+;; :bind: a key that presses a panel button or an item button.
+(ert-deftest rary-panel-test-bind ()
+  (rary-panel-test--with-board
+    (let* ((calls nil)
+           (cb (lambda (action _values) (push action calls)))
+           (spec '(:title "B"
+                   :sections ((:items ((:type buttons :buttons ((:key up :label "Up" :bind "M-<up>")
+                                                                 (:key down :label "Down" :bind "M-<down>"
+                                                                  :disabled t))))))
+                   :buttons ((:key go :label "Go" :bind "C-c C-c")))))
+      (should-error (rary-show-panel '(:title "B" :sections nil :buttons ((:key go :label "Go" :bind "M-<<"))) cb))
+      (should-error (rary-show-panel '(:title "B" :sections ((:items ((:type buttons :buttons ((:key u :label "U" :bind 3))))))) cb))
+      (rary-show-panel spec cb)
+      (let ((map (alist-get 'rary-panel--mode minor-mode-overriding-map-alist)))
+        (call-interactively (keymap-lookup map "M-<up>"))
+        (should (equal calls '(up)))
+        ;; A disabled button does not act; the panel stays.
+        (call-interactively (keymap-lookup map "M-<down>"))
+        (should (equal calls '(up)))
+        (should rary-panel--spec)
+        ;; An update binds the keys of the new spec.
+        (rary-panel-update (plist-put (copy-sequence spec) :buttons '((:key ok :label "OK" :bind "C-c C-o"))))
+        (setq map (alist-get 'rary-panel--mode minor-mode-overriding-map-alist))
+        (call-interactively (keymap-lookup map "C-c C-o")))
+      (should (equal calls '(ok up)))
+      (should-not rary-panel--spec))))
+
 ;; buttons item: the checks, the module vector, a click and a key.
 (ert-deftest rary-panel-test-preview-tiles-buttons ()
   (rary-panel-test--with-board
