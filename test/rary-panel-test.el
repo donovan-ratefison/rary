@@ -1254,5 +1254,76 @@ The panel also has a switch and a primary button."
     (should-error (rary-show-panel (list :title "D" :sections '((:items ((:type buttons :buttons ((:key month :label "M")))))))
                                    #'ignore))))
 
+;;; Banner
+
+(defconst rary-panel-test--svg
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"#16a34a\"/></svg>"
+  "A green SVG document, two times wider than high.")
+
+(ert-deftest rary-panel-test-banner ()
+  (skip-unless (fboundp 'rary-core-render))
+  (rary-panel-test--with-board
+    (rary-panel-test--log
+      (let* ((svg rary-panel-test--svg)
+             (red (string-replace "#16a34a" "#dc2626" svg)))
+        ;; A bad banner is an error.
+        (dolist (b (list "x" '(:svg 3 :height 100) `(:svg ,svg) `(:svg ,svg :height 10)
+                         `(:svg ,svg :height 401) `(:svg ,svg :height "80") `(:svg ,svg :height 80 :width 9)))
+          (should-error (rary-show-panel (rary-panel-test--spec :banner b) #'cb)))
+        (should-not (rary-panel))
+        (should-error (rary-panel-set-banner svg))
+        (rary-show-panel (rary-panel-test--spec) #'cb)
+        (should-error (rary-panel-set-banner svg))
+        (should-not (rary-panel-test--find "banner" 0 0))
+        ;; The module gets [SVG HEIGHT] as the twelfth element.
+        (let ((spec (rary-panel-test--spec :banner (list :svg svg :height 80)))
+              (sent nil)
+              (real (symbol-function 'rary-core-set-panel)))
+          (cl-letf (((symbol-function 'rary-core-set-panel)
+                     (lambda (b v) (push v sent) (funcall real b v))))
+            (should (eq (rary-show-panel spec #'cb) t))
+            (should (equal (aref (car sent) 11) (vector svg 80.0)))
+            ;; The banner hits as (panel banner), and a click on it does nothing.
+            (let ((xy (rary-panel-test--find "banner" 0 0))
+                  (body (rary-panel-test--find "" 0 0)))
+              (should xy)
+              (should (equal (rary-hit (car xy) (cdr xy)) '(panel banner)))
+              (rary-panel-test--click xy)
+              (should (rary-panel))
+              (should-not calls)
+              ;; The hover functions get (panel banner) on it, then another element.
+              (let* ((seen nil)
+                     (rary-hover-functions (cons (lambda (hit &rest _) (push hit seen)) rary-hover-functions)))
+                (rary--hover-update (car xy) (cdr xy))
+                (rary--hover-update (car body) (cdr body))
+                (should (equal (nreverse seen) '((panel banner) (panel nil))))
+                ;; No hover look on the banner.
+                (rary--hover-update (car xy) (cdr xy))
+                (should-not rary-panel--hover)))
+            ;; A new SVG: the spec gets it, the focus and the values stay, no new panel.
+            (rary-panel-next-item)
+            (should (eq rary-panel--focus 'model))
+            (setq sent nil)
+            (should (eq (rary-panel-set-banner red) t))
+            (should-not sent)
+            (should (equal (plist-get (rary-panel) :banner) (list :svg red :height 80)))
+            (should (equal (plist-get (plist-get spec :banner) :svg) svg))
+            (should (eq rary-panel--focus 'model))
+            (should (equal (rary-panel-values) '((agent . claude) (model . default) (clear))))
+            (should (rary-panel-test--find "banner" 0 0))
+            ;; An SVG that cannot be read: nil, and the panel stays.
+            (should-not (rary-panel-set-banner "<svg"))
+            (should-error (rary-panel-set-banner 3))
+            (should (rary-panel))
+            (should-not (rary-panel-test--find "banner" 0 0))
+            (should (rary-panel-set-banner svg))
+            (should (rary-panel-test--find "banner" 0 0))))
+        ;; A banner SVG that cannot be read: nil, and the panel shows.
+        (should-not (rary-show-panel (rary-panel-test--spec :banner '(:svg "<svg" :height 80)) #'cb))
+        (should (rary-panel))
+        (should (rary-panel-update (rary-panel-test--spec :banner (list :svg svg :height 40))))
+        (should (rary-panel-test--find "banner" 0 0))
+        (should-not calls)))))
+
 (provide 'rary-panel-test)
 ;;; rary-panel-test.el ends here

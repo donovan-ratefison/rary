@@ -86,6 +86,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-toolbar BOARD TOOLBAR)` | Set or remove the toolbar. See "Toolbar" below. Return nil when an icon file cannot be read, else t. |
 | `(rary-core-set-toolbar-hover BOARD KEY)` | Set the key of the toolbar button under the pointer (a string), or nil for none. See "Toolbar" below. |
 | `(rary-core-set-panel BOARD PANEL)` | Set or remove the panel. See "Panel" below. Return nil when an icon or image file cannot be read, else t. |
+| `(rary-core-set-panel-banner BOARD SVG)` | Set the SVG document SVG (a string) as the image of the panel banner. Only the banner changes. An error when the panel has no banner. Return nil when SVG cannot be read, else t. See "Panel" below. |
 | `(rary-core-set-panel-hover BOARD HOVER)` | Set the part of the panel under the pointer, `[PART N I]` as `rary-core-hit` gives it, or nil. See "Panel" below. |
 | `(rary-core-set-panel-scroll BOARD SCROLL BAR)` | Set the scroll of the panel body in logical pixels and the opacity BAR (0.0 to 1.0) of its scroll bar. See "Panel" below. |
 | `(rary-core-panel-body BOARD)` | Return `[VIEW CONTENT FOCUS-TOP FOCUS-BOTTOM]` of the panel body, or nil. See "Panel" below. |
@@ -628,8 +629,9 @@ Rules:
 `(rary-core-set-panel BOARD PANEL)`
 
 - PANEL: nil (remove the panel) or
-  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS COLORS]`
-  (COLUMNS and COLORS are optional; COLORS needs COLUMNS, which can be nil).
+  `[TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS COLUMNS COLORS BANNER]`
+  (COLUMNS, COLORS and BANNER are optional; COLORS needs COLUMNS and BANNER
+  needs COLORS, which can be nil).
 
   | Element | Value |
   |---|---|
@@ -643,6 +645,7 @@ Rules:
   | `BUTTONS` | A vector of `[LABEL HINT PRIMARY]`: a string, a string or nil (a dim text after the label), and non-nil for the button in the selection color. |
   | `FOCUS` | The index of the focused item (all items of all sections, in order), or nil. |
   | `COLUMNS` | nil, or a vector of column widths in logical pixels (60 to 2000), left to right. The sections go in their column, the columns are 28 logical pixels apart, and they give the panel width in place of WIDTH. The body ends at the bottom of the tallest column. |
+  | `BANNER` | nil, or `[SVG HEIGHT]`: a large image at the top of the panel. SVG is the text of an SVG document (a string, not a file name), drawn in its own colors. HEIGHT is its height in logical pixels, 16 to 400. Its width follows the proportions of the SVG; when that width is more than the panel width less 2 x 20, the image gets smaller to fit. The banner is centered on the panel, 18 logical pixels from its top, and the header starts 12 logical pixels below it. With a banner, the title and the subtitle are centered, and ICON does not draw. An SVG that cannot be read does not draw (its HEIGHT stays empty), and the function returns nil. |
 
   | Item | Elements |
   |---|---|
@@ -669,7 +672,9 @@ Rules:
 - `rary-core-hit` gives `["panel" "action" N I]` on the button I of the
   buttons item N, `["panel" "chip" N I]` on a tile, `["panel" "day" N I]`
   on the day I (0 to 41) of the calendar item N, and `["panel" "nav" N I]`
-  on its button I (0 the previous month, 1 the next month).
+  on its button I (0 the previous month, 1 the next month), and
+  `["panel" "banner" 0 0]` on the banner. A hover of the banner does not
+  change its look.
 - An error (a bad length, kind, face, index or width) does not change the
   panel.
 - The panel has a constant size on the canvas (logical pixels times the pixel
@@ -684,10 +689,21 @@ Rules:
   the frame. A change of the scrim opacity draws the whole board.
 - Height: a centered panel is never taller than the canvas less 24 logical
   pixels at the top and the bottom, an anchored panel less 16. The header
-  (icon, title, subtitle) and the footer (footer text, buttons) keep their
+  (banner, icon, title, subtitle) and the footer (footer text, buttons) keep their
   place; the body (the sections) shows in the room between them (80 logical
   pixels at least) and scrolls. Each frame computes the room again, so a
   canvas resize changes it.
+
+`(rary-core-set-panel-banner BOARD SVG)`
+
+- Replace the image of the banner with the SVG document SVG (a string): for
+  the images of an animation. The banner keeps its HEIGHT, and the rest of the
+  panel (focus, scroll, hover) does not change. Each call parses SVG into a
+  new image; the rasters of the image that goes leave the image cache, so the
+  cache does not grow with the images of an animation. A partial frame then
+  draws the panel again.
+- An error when the board has no panel or the panel has no banner. Return
+  nil when SVG cannot be read (the banner does not draw), else t.
 
 `(rary-core-set-panel-scroll BOARD SCROLL BAR)`
 

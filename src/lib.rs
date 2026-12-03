@@ -431,12 +431,12 @@ fn panel_item(v: Vector<'_>) -> Result<(panel::Item, bool)> {
 }
 
 /// [TITLE SUBTITLE ICON WIDTH ANCHOR SECTIONS BUTTONS FOOTER FOCUS] (see
-/// `rary-core-set-panel`), and false when an icon file cannot be read.
+/// `rary-core-set-panel`), and false when an icon file or the banner SVG cannot be read.
 fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
-    // COLUMNS, the tenth element, and COLORS, the eleventh, are optional.
-    let v = if v.len() == 10 || v.len() == 11 { v } else { sized(v, 9, "Panel")? };
+    // COLUMNS, the tenth element, COLORS, the eleventh, and BANNER, the twelfth, are optional.
+    let v = if (10..=12).contains(&v.len()) { v } else { sized(v, 9, "Panel")? };
     let columns = match v.len() {
-        10 | 11 => match v.get::<Option<Vector>>(9)? {
+        10.. => match v.get::<Option<Vector>>(9)? {
             Some(c) => (0..c.len()).map(|i| num(c.get(i)?)).collect::<Result<Vec<_>>>()?,
             None => Vec::new(),
         },
@@ -446,6 +446,11 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
         return Err(Error::msg(format!("Bad panel columns {columns:?}")));
     }
     let (icon, mut ok) = icon(v.get(2)?)?;
+    let banner = match v.len() {
+        12 => v.get::<Option<Vector>>(11)?.map(banner).transpose()?,
+        _ => None,
+    };
+    ok &= banner.as_ref().is_none_or(|b| b.image.is_some());
     let width = num(v.get(3)?)?;
     if !(120.0..=2000.0).contains(&width) {
         return Err(Error::msg(format!("Bad panel width {width}")));
@@ -477,6 +482,7 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
     let count = sections.iter().map(|s| s.items.len()).sum();
     let focus = index(v.get(8)?, count, "focus item")?;
     let p = panel::Panel {
+        banner,
         title: v.get(0)?,
         subtitle: v.get::<Option<String>>(1)?.unwrap_or_default(),
         icon,
@@ -487,9 +493,19 @@ fn panel(v: Vector<'_>) -> Result<(panel::Panel, bool)> {
         buttons,
         footer: v.get::<Option<String>>(7)?.unwrap_or_default(),
         focus,
-        icon_colors: v.len() == 11 && v.get::<Value>(10)?.is_not_nil(),
+        icon_colors: v.len() >= 11 && v.get::<Value>(10)?.is_not_nil(),
     };
     Ok((p, ok))
+}
+
+/// The panel banner [SVG HEIGHT]: the text of an SVG document and a height of 16 to 400.
+fn banner(v: Vector<'_>) -> Result<panel::Banner> {
+    let v = sized(v, 2, "Panel banner")?;
+    let height = num(v.get(1)?)?;
+    if !(16.0..=400.0).contains(&height) {
+        return Err(Error::msg(format!("Bad panel banner height {height}")));
+    }
+    Ok(panel::Banner { image: image::from_svg(&v.get::<String>(0)?), height })
 }
 
 fn ids(v: Vector<'_>) -> Result<HashSet<String>> {
@@ -988,6 +1004,20 @@ fn set_panel(board: i64, panel: Option<Vector<'_>>) -> Result<bool> {
     with_board(board, |s| {
         s.chrome.set_panel(p.map(|p| p.0));
         Ok(ok)
+    })
+}
+
+/// Set the text SVG of an SVG document as the image of the panel banner. The banner keeps its
+/// height, and only the banner changes: call it at each image of an animation. An error when
+/// the panel has no banner. Return nil when SVG cannot be read (the banner does not draw),
+/// else t.
+#[defun]
+fn set_panel_banner(board: i64, svg: String) -> Result<bool> {
+    let img = image::from_svg(&svg);
+    let ok = img.is_some();
+    with_board(board, |s| match s.chrome.set_banner(img) {
+        true => Ok(ok),
+        false => Err(Error::msg("The panel has no banner")),
     })
 }
 

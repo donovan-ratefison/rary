@@ -119,7 +119,19 @@ pub struct PanelButton {
     pub primary: bool,
 }
 
+/// A large image in its own colors at the top of a panel, centered.
+pub struct Banner {
+    /// None: the SVG cannot be read, the banner does not draw but keeps its place.
+    pub image: Option<Rc<Image>>,
+    /// Height in logical pixels. The width follows the proportions of the image, and the image
+    /// gets smaller when that width is more than the content width of the panel.
+    pub height: f64,
+}
+
 pub struct Panel {
+    /// None: no banner. With a banner, the title and the subtitle are centered and the icon
+    /// does not show.
+    pub banner: Option<Banner>,
     pub title: String,
     pub subtitle: String,
     pub icon: Option<Rc<Image>>,
@@ -173,6 +185,8 @@ pub enum Part {
     Day,
     /// The button of the calendar item N: I 0 is the previous month, 1 the next month.
     Nav,
+    /// The banner.
+    Banner,
 }
 
 impl Part {
@@ -187,6 +201,7 @@ impl Part {
             Part::Action => "action",
             Part::Day => "day",
             Part::Nav => "nav",
+            Part::Banner => "banner",
         }
     }
 
@@ -201,6 +216,7 @@ impl Part {
             "action" => Part::Action,
             "day" => Part::Day,
             "nav" => Part::Nav,
+            "banner" => Part::Banner,
             _ => return None,
         })
     }
@@ -287,8 +303,27 @@ impl Default for Chrome {
 impl Chrome {
     /// Sets the panel, or removes it with None.
     pub fn set_panel(&mut self, p: Option<Panel>) {
+        self.forget_banner();
         self.panel = p;
         self.generation += 1;
+    }
+
+    /// Sets the image of the panel banner (None: it does not draw). False when the panel has
+    /// no banner.
+    pub fn set_banner(&mut self, image: Option<Rc<Image>>) -> bool {
+        self.forget_banner();
+        let Some(b) = self.panel.as_mut().and_then(|p| p.banner.as_mut()) else { return false };
+        b.image = image;
+        self.generation += 1;
+        true
+    }
+
+    /// Removes the rasters of the banner image from the image cache. Each banner is a new
+    /// image (an animation sets one for each frame), so its rasters never draw again.
+    fn forget_banner(&self) {
+        if let Some(img) = self.panel.as_ref().and_then(|p| p.banner.as_ref()?.image.as_ref()) {
+            image::forget(img);
+        }
     }
 }
 
@@ -298,6 +333,7 @@ const TOP: f64 = 18.0;
 const RADIUS: f64 = 12.0;
 const ICON: f64 = 20.0;
 const HEADER_GAP: f64 = 16.0;
+const BANNER_GAP: f64 = 12.0;
 const SECTION_GAP: f64 = 18.0;
 const LABEL_GAP: f64 = 8.0;
 const ITEM_GAP: f64 = 12.0;
@@ -646,11 +682,30 @@ impl Scene {
         let mut ring = None;
         let dim_ink = mix(t.fill, t.text, 0.5);
         let soft = |k: f64| mix(t.fill, t.title, k);
-        // The header: icon, title, subtitle.
+        // The header: the banner, then the icon, the title and the subtitle. With a banner, the
+        // title and the subtitle are centered and the icon does not show.
         let mut y = TOP;
-        let tx = if p.icon.is_some() { PAD + ICON + 10.0 } else { PAD };
+        if let Some(b) = &p.banner {
+            match &b.image {
+                Some(img) => {
+                    let (iw, ih) = img.size();
+                    let k = (cw / iw).min(b.height / ih);
+                    let (bw, bh) = ((iw * k).round().max(1.0), (ih * k).round().max(1.0));
+                    let bb = [((w - bw) / 2.0).round(), y, bw, bh];
+                    ops.push(Op::Picture(bb, img.clone(), 1.0));
+                    hits.push(((Part::Banner, 0, 0), bb));
+                    y += bh;
+                }
+                None => y += b.height.round(),
+            }
+            y += BANNER_GAP;
+        }
+        let align = if p.banner.is_some() { pango::Alignment::Center } else { pango::Alignment::Left };
+        let icon = if p.banner.is_some() { None } else { p.icon.as_ref() };
+        let tx = if icon.is_some() { PAD + ICON + 10.0 } else { PAD };
         let (title, _, th) = self.line(&f.title, &p.title, w - PAD - tx, false);
-        if let Some(icon) = &p.icon {
+        title.set_alignment(align);
+        if let Some(icon) = icon {
             let b = [PAD, y + ((th - ICON) / 2.0).round(), ICON, ICON];
             if p.icon_colors {
                 picture(&mut ops, &Some(icon.clone()), b, 1.0, t.fill, t.text);
@@ -659,9 +714,10 @@ impl Scene {
             }
         }
         ops.push(Op::Text(tx, y, title, t.title));
-        let mut head = th.max(if p.icon.is_some() { ICON } else { 0.0 });
+        let mut head = th.max(if icon.is_some() { ICON } else { 0.0 });
         if !p.subtitle.is_empty() {
             let (sub, _, sh) = self.line(&f.normal, &p.subtitle, w - PAD - tx, true);
+            sub.set_alignment(align);
             ops.push(Op::Text(tx, (y + th + 2.0).round(), sub, t.text));
             head = head.max(th + 2.0 + sh);
         }
@@ -1831,6 +1887,7 @@ mod tests {
     /// The send dialog of the README: a choice, chips, a toggle, a code text and two buttons.
     pub(crate) fn send_panel(anchor: Option<&str>) -> Panel {
         Panel {
+            banner: None,
             columns: Vec::new(),
             title: "Send \"Refactor the parser\"".into(),
             subtitle: "Pick the agent and the context".into(),
@@ -2751,6 +2808,83 @@ mod tests {
                 assert_eq!(greens(&px, lead), 0);
             }
         }
+    }
+
+    /// A banner of an SVG of FILL, 2:1, HEIGHT logical pixels high.
+    fn banner(fill: &str, height: f64) -> Banner {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="{fill}"/></svg>"#);
+        Banner { image: image::from_svg(&svg), height }
+    }
+
+    #[test]
+    fn banner_draws_centered_hits_and_centers_the_header() {
+        const GREEN: u32 = 0x16a34a;
+        let t = Theme::default();
+        let mut s = Scene::default();
+        // The icon in its own green does not show with a banner.
+        let mut p = Panel { icon: image::load(&green_svg()), icon_colors: true, banner: Some(banner("#16a34a", 100.0)), ..send_panel(None) };
+        p.sections.clear();
+        p.buttons.clear();
+        p.footer.clear();
+        s.chrome.set_panel(Some(p));
+        let px = render(&mut s, 900, 700);
+        let b = s.chrome.panel_map.as_ref().unwrap().0;
+        assert_eq!((b[0], b[2] - b[0]), (210.0, 480.0));
+        let greens = |px: &[u32], b: [f64; 4]| area(px, b).iter().filter(|&&p| near(p, GREEN, 2)).count();
+        // 200 x 100 from TOP, centered on the panel, and no other green.
+        let bb = [350.0, b[1] + TOP, 550.0, b[1] + TOP + 100.0];
+        assert_eq!(greens(&px, bb), 200 * 100);
+        assert_eq!(greens(&px, [0.0, 0.0, 900.0, 700.0]), 200 * 100);
+        assert_eq!(s.panel_hit(450.0, b[1] + TOP + 50.0), Some(Some((Part::Banner, 0, 0))));
+        assert_eq!(s.panel_hit(345.0, b[1] + TOP + 50.0), Some(Some((Part::Body, 0, 0))));
+        // The title and the subtitle start BANNER_GAP below it, centered on the panel.
+        let ink = |px: &[u32], y0: f64, y1: f64| {
+            let xs: Vec<usize> = (y0 as usize..y1 as usize).flat_map(|y| (b[0] as usize + 2..b[2] as usize - 2).filter(move |&x| !near(px[y * 900 + x], t.fill, 8))).collect();
+            (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+        };
+        let head = b[1] + TOP + 100.0 + BANNER_GAP;
+        assert!(area(&px, [b[0] + 2.0, bb[3], b[2] - 2.0, head]).iter().all(|&p| near(p, t.fill, 8)));
+        let (x0, x1) = ink(&px, head, b[3] - 4.0);
+        assert!(((x0 + x1) as f64 / 2.0 - 450.0).abs() <= 2.0, "{x0} {x1}");
+        // The banner gets smaller to fit the content width: 440 x 220 for a height of 400.
+        s.chrome.panel.as_mut().unwrap().banner = Some(banner("#16a34a", 400.0));
+        s.chrome.generation += 1;
+        let px = render(&mut s, 900, 700);
+        let b = s.chrome.panel_map.as_ref().unwrap().0;
+        assert_eq!(greens(&px, [0.0, 0.0, 900.0, 700.0]), 440 * 220);
+        assert_eq!(greens(&px, [230.0, b[1] + TOP, 670.0, b[1] + TOP + 220.0]), 440 * 220);
+        // A new image in place: same box, its own colors. A banner that cannot be read keeps its place.
+        let red = banner("#dc2626", 400.0).image;
+        assert!(s.chrome.set_banner(red));
+        let px2 = render(&mut s, 900, 700);
+        assert_eq!(area(&px2, [230.0, b[1] + TOP, 670.0, b[1] + TOP + 220.0]).iter().filter(|&&p| near(p, 0xdc2626, 2)).count(), 440 * 220);
+        assert!(s.chrome.set_banner(None));
+        let px3 = render(&mut s, 900, 700);
+        let b = s.chrome.panel_map.as_ref().unwrap().0;
+        assert!(area(&px3, [b[0] + 14.0, b[1] + 2.0, b[2] - 14.0, b[1] + TOP + 400.0 + BANNER_GAP]).iter().all(|&p| near(p, t.fill, 8)));
+        assert_eq!(s.panel_hit(450.0, b[1] + TOP + 50.0), Some(Some((Part::Body, 0, 0))));
+        // No banner: set_banner does nothing.
+        s.chrome.set_panel(Some(send_panel(None)));
+        assert!(!s.chrome.set_banner(banner("#16a34a", 100.0).image));
+        assert_eq!(Part::parse("banner"), Some(Part::Banner));
+        assert_eq!(Part::Banner.name(), "banner");
+    }
+
+    #[test]
+    fn banner_changes_leave_no_trace_and_no_rasters() {
+        let mut s = Scene::default();
+        s.chrome.set_panel(Some(Panel { banner: Some(banner("#16a34a", 80.0)), ..send_panel(None) }));
+        partial_equals_full(&mut s, vec![Box::new(|s| assert!(s.chrome.set_banner(banner("#dc2626", 80.0).image)))]);
+        // 100 new images: the rasters of each image that goes leave the cache.
+        render(&mut s, 900, 700);
+        let n = image::cached_rasters();
+        for k in 0..100 {
+            s.chrome.set_banner(banner(&format!("#{:06x}", k * 997), 80.0).image);
+            render(&mut s, 900, 700);
+        }
+        assert_eq!(image::cached_rasters(), n);
+        s.chrome.set_panel(None);
+        assert_eq!(image::cached_rasters(), n - 1);
     }
 
     #[test]

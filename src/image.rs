@@ -114,6 +114,33 @@ pub fn load(path: &Path) -> Option<Rc<Image>> {
     })
 }
 
+/// The image of the SVG document TEXT, or None when it cannot be parsed. It is not in the
+/// file cache: each call gives a new image. Call `forget` when it no longer draws.
+pub fn from_svg(text: &str) -> Option<Rc<Image>> {
+    let tree = usvg::Tree::from_str(text, &usvg::Options::default()).ok()?;
+    let (w, h) = (tree.size().width() as f64, tree.size().height() as f64);
+    let id = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.next += 1;
+        c.next
+    });
+    Some(Rc::new(Image { id, data: Data::Svg(tree), w, h }))
+}
+
+/// Removes the rasters of IMG from the cache, for an image that no longer draws.
+pub fn forget(img: &Image) {
+    CACHE.with(|c| {
+        let Cache { rasters, pixels, .. } = &mut *c.borrow_mut();
+        rasters.retain(|k, s| {
+            let keep = k.0 != img.id;
+            if !keep {
+                *pixels -= (k.1 as i64).abs() * s.height() as i64;
+            }
+            keep
+        });
+    });
+}
+
 /// The size of the image of the file at PATH in image units (SVG user units or PNG pixels),
 /// or None when it cannot be read or parsed. It uses the cache of `load`.
 pub fn size(path: &Path) -> Option<(f64, f64)> {
@@ -252,6 +279,11 @@ pub fn draw_mask(cr: &Context, img: &Image, [x, y, w, h]: [f64; 4], px: i32, ink
         cr.mask_surface(&s, 0.0, 0.0)?;
     }
     cr.restore()
+}
+
+#[cfg(test)]
+pub(crate) fn cached_rasters() -> usize {
+    CACHE.with(|c| c.borrow().rasters.len())
 }
 
 #[cfg(test)]

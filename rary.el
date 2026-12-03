@@ -388,12 +388,13 @@ a `user-error' to refuse the rename.")
 (defvar rary-hover-functions nil
   "Functions called with HIT, PX and PY when the element under the pointer changes.
 HIT is the new element as `rary-hit' returns it: (node ID PART),
-\(edge ID), (popover ID KEY) or (toolbar KEY).  HIT is nil for the background, the minimap and when the
-pointer is not on the canvas.  A new PART of the same node is a
-change.  PX and PY are the canvas pixel of the pointer, or nil when
-the pointer is not on the canvas.  The functions run in the board
-buffer.  The board tracks the pointer only when this hook is not
-empty or the board has a toolbar.  See `rary-hovered'.")
+\(edge ID), (popover ID KEY), (toolbar KEY), or an element of the
+panel such as (panel banner) on its banner.  HIT is nil for the
+background, the minimap and when the pointer is not on the canvas.  A
+new PART of the same node is a change.  PX and PY are the canvas pixel
+of the pointer, or nil when the pointer is not on the canvas.  The
+functions run in the board buffer.  The board tracks the pointer only
+when this hook is not empty or the board has a toolbar.  See `rary-hovered'.")
 
 (defvar rary-popover-functions nil
   "Functions called with ID and KEY after a click on a popover button.
@@ -2298,10 +2299,11 @@ active button, or nil on the rest of the toolbar, or (actions ID KEY)
 on the action bar of node ID (see `rary-actions'), with KEY nil
 outside the buttons, or (title) on the board title.  While a panel
 shows (see `rary-show-panel'), the result is (panel nil) on the
-panel, (panel choice KEY VALUE) or (panel chips KEY VALUE) on a row or
-an option, (panel toggle KEY) on a switch, (panel field KEY) on a text
-field, (panel button KEY) on a button, (panel action KEY) on a button
-of a buttons item, (panel calendar KEY DATE) on a day of a calendar,
+panel, (panel banner) on its banner, (panel choice KEY VALUE) or
+\(panel chips KEY VALUE) on a row or an option, (panel toggle KEY) on
+a switch, (panel field KEY) on a text field, (panel button KEY) on a
+button, (panel action KEY) on a button of a buttons item, (panel
+calendar KEY DATE) on a day of a calendar,
 \(panel calendar KEY previous) and (panel calendar KEY next) on its
 month buttons, and nil out of the panel.  On the toast (see
 `rary-show-toast'), it is (toast action) on its button

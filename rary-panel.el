@@ -26,6 +26,7 @@
 
 (declare-function rary-core-set-panel "rary-core" (board panel))
 (declare-function rary-core-set-panel-hover "rary-core" (board hover))
+(declare-function rary-core-set-panel-banner "rary-core" (board svg))
 (declare-function rary-core-set-panel-fade "rary-core" (board alpha rise))
 (declare-function rary-core-set-board-title "rary-core" (board title))
 (declare-function rary-core-set-empty-hint "rary-core" (board hint))
@@ -267,8 +268,13 @@ WHAT names the button in the error."
 (defun rary-panel--check (spec)
   "Signal an error unless SPEC is a good panel spec.  Return its items.
 The items are those of all sections, in order."
-  (rary-panel--plist spec '(:title :subtitle :icon :image :width :columns :anchor :sections :buttons :footer :focus)
+  (rary-panel--plist spec '(:title :subtitle :icon :image :banner :width :columns :anchor :sections :buttons :footer :focus)
                      "spec")
+  (when-let* ((b (plist-get spec :banner)))
+    (rary-panel--plist b '(:svg :height) "banner")
+    (rary-panel--need (stringp (plist-get b :svg)) "banner :svg (the text of an SVG document)" b)
+    (rary-panel--need (and (numberp (plist-get b :height)) (<= 16 (plist-get b :height) 400))
+                      "banner :height (16 to 400)" b))
   (let ((f (plist-get spec :image)))
     (rary-panel--need (or (null f) (rary--image-file-p f))
                       ":image (an absolute file name of an SVG, PNG, JPEG or GIF image)" f))
@@ -524,7 +530,9 @@ the month that it shows."
      (and rary-panel--focus
           (cl-position rary-panel--focus rary-panel--items :key (lambda (i) (plist-get i :key))))
      (and (plist-get spec :columns) (vconcat (mapcar #'float (plist-get spec :columns))))
-     (and (plist-get spec :image) t))))
+     (and (plist-get spec :image) t)
+     (when-let* ((b (plist-get spec :banner)))
+       (vector (plist-get b :svg) (float (plist-get b :height)))))))
 
 (defun rary-panel--send ()
   "Send the panel and its body scroll to the module, and redraw.
@@ -745,6 +753,15 @@ SPEC is a plist:
   colors of the image, in place of :icon), :width (logical pixels, 120
   to 2000, default 480), :footer (a short dim text at the bottom left
   or nil).
+- :banner: nil, or a plist (:svg TEXT :height H): a large image at the
+  top of the panel, centered.  TEXT is the text of an SVG document (not
+  a file name), drawn in its own colors.  H is its height in logical
+  pixels, 16 to 400.  Its width follows the proportions of the SVG; a
+  banner wider than the panel content gets smaller to fit.  With a
+  banner, the title and the subtitle are centered below it and :icon
+  and :image do not show.  `rary-panel-set-banner' changes the SVG,
+  for example at each image of an animation.  `rary-hit' gives
+  \(panel banner) on the banner.
 - :columns: nil, or a list of column widths in logical pixels (60 to
   2000), left to right.  The sections then go in columns side by side,
   28 logical pixels apart, and the columns give the panel width in
@@ -879,7 +896,7 @@ item when the focus moves.
 
 A bad SPEC signals an error and changes nothing.  A new panel replaces
 the panel that shows, with no call of its callback.  Return nil when
-an icon or image file cannot be read, else t."
+an icon or image file or the banner SVG cannot be read, else t."
   (rary--check)
   (cl-check-type callback function)
   (let ((items (rary-panel--check spec)))
@@ -921,7 +938,8 @@ focus stays on its item when that item still exists, and the sections
 keep their scroll.  A field in edit stays in edit and keeps the text
 typed, whatever its :value; the edit ends when the field goes.  A bad
 SPEC signals an error and changes nothing.  Signal an error when no panel
-shows.  Return nil when an icon file cannot be read, else t."
+shows.  Return nil when an icon file or the banner SVG cannot be read,
+else t."
   (rary--check)
   (unless rary-panel--spec
     (error "No panel shows"))
@@ -960,6 +978,27 @@ shows.  Return nil when an icon file cannot be read, else t."
     ;; The one-character hints of the buttons can change.
     (rary-panel--mode 1)
     (rary-panel--send)))
+
+(defun rary-panel-set-banner (svg)
+  "Change the banner of the panel that shows to the SVG document SVG.
+SVG is a string, as :svg of :banner in `rary-show-panel'.  The banner
+keeps its height, and the rest of the panel stays as it is: the focus,
+the scroll and a field in edit.  The :banner of the spec (see
+`rary-panel') gets SVG.  It is fast: call it at each image of an
+animation.  Signal an error when no panel shows or the panel has no
+banner.  Return nil when SVG cannot be read (the banner does not
+draw), else t."
+  (rary--check)
+  (cl-check-type svg string)
+  (unless rary-panel--spec
+    (error "No panel shows"))
+  (let ((banner (plist-get rary-panel--spec :banner)))
+    (unless banner
+      (error "The panel has no banner"))
+    (setq rary-panel--spec (plist-put (copy-sequence rary-panel--spec) :banner
+                                      (plist-put (copy-sequence banner) :svg svg))))
+  (prog1 (rary-core-set-panel-banner rary--board svg)
+    (rary--schedule)))
 
 (defun rary-hide-panel ()
   "Close the panel with its fade out, and do not call its callback.
@@ -1011,6 +1050,7 @@ See `rary-hit'."
   (let ((item (nth n rary-panel--items)))
     (cond ((or (not rary-panel--spec) (equal part "outside")) nil)
           ((equal part "") (list 'panel nil))
+          ((equal part "banner") (list 'panel 'banner))
           ((equal part "button")
            (list 'panel 'button (plist-get (nth n (plist-get rary-panel--spec :buttons)) :key)))
           ((equal part "toggle") (list 'panel 'toggle (plist-get item :key)))
