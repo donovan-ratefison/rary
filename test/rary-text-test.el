@@ -1103,5 +1103,18 @@ Other text.
         (kill-buffer src))
       (delete-directory dir t))))
 
+(ert-deftest rary-text-test-header-labels ()
+  "`rary-text-edit-labels' gives the labels and the tooltips of the header."
+  (with-temp-buffer
+    (setq rary-text-edit-labels '(("Save" . "Enregistrer") ("Edit: " . "Section : ")
+                                  ("Close the editor without a save" . "Fermer sans enregistrer")))
+    (let ((head (rary-text--header "a")))
+      (should (string-search "Enregistrer" head))
+      (should-not (string-search "Save" head))
+      (should (string-search "Section : a" head))
+      (should (string-search "Cancel" head))
+      (should (string-prefix-p "Fermer sans enregistrer"
+                               (get-text-property (string-search "Cancel" head) 'help-echo head))))))
+
 (provide 'rary-text-test)
 ;;; rary-text-test.el ends here

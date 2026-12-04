@@ -1205,44 +1205,56 @@ Use the ballot box characters when the display can show them."
           (on "[x]")
           (t "[ ]"))))
 
+(defvar-local rary-text-edit-labels nil
+  "Alist (TEXT . LABEL) of the texts of the header line of an editor.
+TEXT is an English text of `rary-text--header', for example \"Save\",
+\" Wrap\" or \"Edit: \", and also the tooltips.  LABEL replaces it.
+A client sets it in its editors, for example from
+`rary-text-edit-functions', to show its own language.")
+(put 'rary-text-edit-labels 'permanent-local t)
+
+(defun rary-text--label (text)
+  "Return the label of TEXT in `rary-text-edit-labels', else TEXT."
+  (or (cdr (assoc text rary-text-edit-labels)) text))
+
 (defun rary-text--header (title)
   "Return the header line of an editor of the node with TITLE.
 The buttons come first: a narrow window cuts the end.  The title
 part is the handle to move the child frame."
   (concat " "
           ;; The button always saves, also on an Org check box.
-          (rary-text--button "Save" #'rary-text-edit-finish
-                             "Save the text and close the editor"
+          (rary-text--button (rary-text--label "Save") #'rary-text-edit-finish
+                             (rary-text--label "Save the text and close the editor")
                              #'rary-text-edit-ctrl-c-ctrl-c)
           "  "
-          (rary-text--button "Cancel" #'rary-text-edit-abort
-                             "Close the editor without a save")
+          (rary-text--button (rary-text--label "Cancel") #'rary-text-edit-abort
+                             (rary-text--label "Close the editor without a save"))
           "  "
           (if (ignore-errors (rary-image--text-target))
-              (concat (rary-text--button (concat (rary-image-icon) "Image")
+              (concat (rary-text--button (concat (rary-image-icon) (rary-text--label "Image"))
                                          #'rary-image-edit-insert
-                                         "Insert an image file at point")
+                                         (rary-text--label "Insert an image file at point"))
                       "  ")
             "")
           ;; The label names the place that a click gives.
           (pcase (rary-text--next-place)
-            ('side-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH RIGHT HALF BLACK} "To right")
+            ('side-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH RIGHT HALF BLACK} (rary-text--label "To right"))
                                              #'rary-text-edit-cycle-display
-                                             "Move the editor to a side window at the right"))
-            ('bottom-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH BOTTOM HALF BLACK} "To bottom")
+                                             (rary-text--label "Move the editor to a side window at the right")))
+            ('bottom-window (rary-text--button (rary-text--icon ?\N{SQUARE WITH BOTTOM HALF BLACK} (rary-text--label "To bottom"))
                                                #'rary-text-edit-cycle-display
-                                               "Move the editor to a side window at the bottom"))
-            (_ (rary-text--button (rary-text--icon ?\N{WHITE SQUARE WITH ROUNDED CORNERS} "To float")
+                                               (rary-text--label "Move the editor to a side window at the bottom")))
+            (_ (rary-text--button (rary-text--icon ?\N{WHITE SQUARE WITH ROUNDED CORNERS} (rary-text--label "To float"))
                                   #'rary-text-edit-cycle-display
-                                  "Move the editor to a floating frame next to the node")))
+                                  (rary-text--label "Move the editor to a floating frame next to the node"))))
           "  "
-          (rary-text--button (concat (rary-text--check visual-line-mode) " Wrap")
+          (rary-text--button (concat (rary-text--check visual-line-mode) (rary-text--label " Wrap"))
                              #'rary-text-edit-toggle-wrap
                              (if visual-line-mode
-                                 "Do not wrap long lines"
-                               "Wrap long lines at the window edge"))
+                                 (rary-text--label "Do not wrap long lines")
+                               (rary-text--label "Wrap long lines at the window edge")))
           "   "
-          (propertize (concat "Edit: " (string-replace "%" "%%" title))
+          (propertize (concat (rary-text--label "Edit: ") (string-replace "%" "%%" title))
                       'face '(:inherit (variable-pitch shadow)))))
 
 (defun rary-text--editor (board id)
