@@ -640,6 +640,36 @@ The keys of PLIST go in the name field."
       (should-not rary-panel--edit))))
 
 ;; The minibuffer prompt is :prompt, else :label, else the key.
+(ert-deftest rary-panel-test-button-stay ()
+  ;; A button with :stay calls the callback and keeps the panel, with no
+  ;; fade: the callback empties the field for the next input.  :submit
+  ;; presses it too.  Another button still closes the panel.
+  (rary-panel-test--with-board
+    (let ((calls nil)
+          (spec (lambda (text)
+                  `(:title "Sections"
+                    :sections ((:items ((:type field :key title :value ,text :submit t))))
+                    :buttons ((:key done :label "Done")
+                              (:key add :label "Add" :primary t :stay t))))))
+      (rary-show-panel (funcall spec "")
+                       (lambda (action values)
+                         (push (list action (alist-get 'title values)) calls)
+                         (when (eq action 'add)
+                           (rary-panel-update (funcall spec "")))))
+      (rary-panel-test--keys "A RET" (rary-panel-test--key "RET"))
+      (should (equal (car calls) '(add "A")))
+      (should (rary-panel))
+      (should (= 1.0 rary-panel--alpha))
+      (should (equal (alist-get 'title (rary-panel-values)) ""))
+      (should (eq rary-panel--focus 'title))
+      (rary-panel-test--keys "B RET" (rary-panel-test--key "RET"))
+      (should (equal (car calls) '(add "B")))
+      (should (rary-panel))
+      (rary-panel--press 'done)
+      (should (equal (car calls) '(done "")))
+      (should-not (rary-panel))
+      (should-error (rary-show-panel '(:title "A" :buttons ((:key b :label "B" :stay 1))) #'ignore)))))
+
 (ert-deftest rary-panel-test-field-prompt ()
   (rary-panel-test--with-board
     (rary-panel-test--log

@@ -307,14 +307,15 @@ The items are those of all sections, in order."
     (let ((buttons (plist-get spec :buttons)) (bkeys nil))
       (rary-panel--need (proper-list-p buttons) ":buttons" buttons)
       (dolist (b buttons)
-        (rary-panel--plist b '(:key :label :primary :hint :bind) "button")
+        (rary-panel--plist b '(:key :label :primary :stay :hint :bind) "button")
         (rary-panel--check-bind b "button")
         (let ((k (plist-get b :key)))
           (rary-panel--need (and k (symbolp k) (not (memq k '(cancel change month))) (not (memq k bkeys)))
                             "button :key (a new symbol, not cancel, change or month)" b)
           (push k bkeys))
         (rary-panel--need (stringp (plist-get b :label)) "button :label" b)
-        (rary-panel--need (string-or-null-p (plist-get b :hint)) "button :hint" b))
+        (rary-panel--need (string-or-null-p (plist-get b :hint)) "button :hint" b)
+        (rary-panel--need (memq (plist-get b :stay) '(nil t)) "button :stay (t or nil)" b))
       (rary-panel--need (<= (cl-count-if (lambda (b) (plist-get b :primary)) buttons) 1)
                         ":buttons (one primary button at most)" buttons))
     (let ((f (plist-get spec :focus)))
@@ -595,8 +596,12 @@ When the month changes, send the panel and call the callback with
     (funcall callback action values)))
 
 (defun rary-panel--press (key)
-  "Press the button KEY."
-  (rary-panel--finish key))
+  "Press the button KEY.
+A button with :stay calls the callback and keeps the panel open, with
+no motion.  Another button closes the panel first."
+  (if (plist-get (cl-find key (plist-get rary-panel--spec :buttons) :key (lambda (b) (plist-get b :key))) :stay)
+      (funcall rary-panel--callback key (rary-panel--values))
+    (rary-panel--finish key)))
 
 (defun rary-panel--primary ()
   "Return the key of the primary button, or nil."
@@ -847,8 +852,12 @@ SPEC is a plist:
   :footer and :data of a node (see `rary-node'), and :w and :h, the
   size of the card in world units (default 200 and 120).  The text has
   the format functions of the board.
-- :buttons: a list of plists (:key SYM :label S :primary BOOL :hint S
-  :bind KEY) at the bottom right.  One button at most is primary.
+- :buttons: a list of plists (:key SYM :label S :primary BOOL :stay BOOL
+  :hint S :bind KEY) at the bottom right.  One button at most is primary.
+  A button with :stay t keeps the panel open: its press calls CALLBACK
+  with the panel still there, with no fade, and the callback can change
+  it with `rary-panel-update' (for example, empty a field for the next
+  input) or close it with `rary-hide-panel'.
   :hint is shown dim after the label; a :hint of one character is
   also a key that presses the button, and :bind (a key for
   `keymap-set') is another key that presses it.
@@ -864,9 +873,10 @@ changed too).  The panel stays open on `change' and `month', and a
 `rary-panel-update' in the callback keeps the month that shows when
 the spec has no :month.  VALUES is the
 alist (KEY . VALUE) of the choice, chips, toggle, field and calendar
-items (the value of a field is a string).  A button
-or a cancel closes the panel before the call.  A value such as
-`custom' is a normal value: the client decides what to do with it.
+items (the value of a field is a string).  A button (except a
+button with :stay) or a cancel closes the panel before the call.  A
+value such as `custom' is a normal value: the client decides what to
+do with it.
 
 While the panel shows, the keys and the mouse of the board go to it:
 `TAB' and `S-TAB' move the focus, `<up>' and `<down>' move in a
