@@ -1022,8 +1022,15 @@ buffer is watched, can change them."
       (user-error "No heading for %s" target))
     (beginning-of-line)))
 
+(defvar rary-text-link-functions nil
+  "Functions that can follow a link before the built-in link types.
+Each function gets TARGET and NODE (or nil) and returns non-nil when it
+followed TARGET.  A client adds its own link type here, for example
+toko.el its toko: links.")
+
 (defun rary-text-follow (target &optional node)
   "Follow the link TARGET of NODE.
+A function of `rary-text-link-functions' can follow TARGET first.
 Web and mail links use `browse-url'.  File links and paths open the
 file (relative to the source file of NODE when it has one).  Org id:
 links go to the heading.  Internal links search the source of NODE.
@@ -1033,6 +1040,7 @@ Signal a `user-error' for any other link type: it never runs."
          (format (and node (rary-node-format node)))
          (scheme "\\`[[:alpha:]][[:alnum:]+.-]*:"))
     (cond
+     ((run-hook-with-args-until-success 'rary-text-link-functions target node))
      ((string-match-p "\\`\\(?:https?\\|mailto\\):" target)
       (browse-url target))
      ((string-match "\\`id:\\(.+\\)" target)

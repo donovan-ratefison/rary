@@ -195,6 +195,16 @@ An image element is one U+FFFC character, as in the module."
     (rary-select '("a"))
     (should-error (rary-text-follow-link) :type 'user-error)))
 
+(ert-deftest rary-text-test-link-functions ()
+  (let* ((seen nil)
+         (rary-text-link-functions
+          (list (lambda (target _node) (when (string-prefix-p "foo:" target)
+                                         (setq seen target))))))
+    (should (rary-text-follow "foo:bar"))
+    (should (equal seen "foo:bar"))
+    ;; A link that no function follows keeps the built-in rules.
+    (should-error (rary-text-follow "help:car") :type 'user-error)))
+
 (ert-deftest rary-text-test-file-link ()
   (let* ((dir (make-temp-file "rary-text-test-" t))
          (file (expand-file-name "target.txt" dir)))
