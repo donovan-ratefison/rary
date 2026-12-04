@@ -790,9 +790,11 @@ Other text.
               (should (derived-mode-p 'org-mode))
               (should (eq (buffer-base-buffer) src))
               (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'right))
-              ;; Narrowed to the subtree of the heading.
+              ;; Narrowed to the subtree of the heading, without the
+              ;; newline before the next heading, as org-narrow-to-subtree.
               (should (buffer-narrowed-p))
               (should (string-prefix-p "* TODO First heading" (buffer-string)))
+              (should (string-suffix-p "Child text." (buffer-string)))
               (should (string-search "Child text." (buffer-string)))
               (should-not (string-search "Second" (buffer-string)))
               (should (string-match-p " Save  Cancel  .*To bottom  .* Wrap   Edit: First heading\\'"
@@ -813,13 +815,15 @@ Other text.
               (rary-text-edit-cycle-display)
               (should (eq (window-parameter (get-buffer-window ed) 'window-side) 'bottom))
               ;; Save writes the file, changes no node and closes.
+              ;; Text typed at the end stays in the subtree: the next
+              ;; heading keeps its line.
               (goto-char (point-max))
-              (insert "Saved line.\n")
+              (insert "\nSaved line.")
               (rary-text-edit-finish))
             (should-not (buffer-live-p ed))
             (should (equal closed (list src nil)))
             (should-not (buffer-modified-p src))
-            (should (string-search "Saved line." (funcall disk)))
+            (should (string-search "Child text.\nSaved line.\n* Second\n" (funcall disk)))
             (should (equal (rary-node-text (rary-node "a")) "node"))
             ;; Cancel closes; the Org buffer keeps the change, the file not.
             (with-current-buffer board
@@ -829,7 +833,7 @@ Other text.
               (should-not rary-text--edit-frame)
               (should (string-search "Edit: Task" (rary-text-test--header ed)))
               (goto-char (point-max))
-              (insert "Kept line.\n")
+              (insert "\nKept line.")
               (rary-text-edit-abort))
             (should-not (buffer-live-p ed))
             (should (= (length closed) 3))
@@ -1043,7 +1047,7 @@ Other text.
               (should (funcall narrowed ed))
               ;; The sync still runs from the editor.
               (goto-char (point-max))
-              (insert "Synced line.\n"))
+              (insert "\nSynced line."))
             (rary-text-test--wait-for
              (lambda () (string-search "Synced line." (rary-node-text (rary-node "h")))))
             (should (string-search "Synced line." (rary-node-text (rary-node "h"))))
@@ -1077,14 +1081,14 @@ Other text.
                                                                (re-search-forward "^\\* Second")
                                                                (point-marker)))
                                              'window)))
-            (should (equal (funcall text entry) "* Second\nOther.\n"))
+            (should (equal (funcall text entry) "* Second\nOther."))
             ;; The subtree gets shorter on disk, and a new heading comes first.
             (write-region "* Zero\n* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n* Second\nOther text.\n* Third\nLast.\n"
                           nil org nil 'silent)
             (with-current-buffer ed (revert-buffer t t))
-            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n"))
+            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew."))
             ;; An entry editor without an ID finds its heading line again.
-            (should (equal (funcall text entry) "* Second\nOther text.\n"))
+            (should (equal (funcall text entry) "* Second\nOther text."))
             (should (equal (with-current-buffer entry
                              (marker-position rary-text--edit-entry))
                            (with-current-buffer src (save-excursion (goto-char (point-min))
@@ -1094,7 +1098,7 @@ Other text.
             (write-region "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n** Kid\n* Second\nOther text.\n"
                           nil org nil 'silent)
             (with-current-buffer src (revert-buffer t t))
-            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n** Kid\n"))
+            (should (equal (funcall text ed) "* First renamed\n:PROPERTIES:\n:ID: rary-test-first\n:END:\nNew.\n** Kid"))
             (should (equal (funcall text entry) "* Second\nOther text.\n"))
             (dolist (b (list ed entry))
               (with-current-buffer b (rary-text-edit-abort)))))

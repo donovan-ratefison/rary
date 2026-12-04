@@ -101,6 +101,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The editor of an Org heading (`rary-text-edit-entry`) and the editor of a node that references a heading stop before the newline that comes before the next heading, as `org-narrow-to-subtree`. Text typed on the last line of the editor stayed on the line of the next heading: the next heading became text of the subtree. A revert keeps this end.
+
 - A late mouse release on a board (`drag-mouse-1`, `drag-mouse-2`, `mouse-2`) no longer runs the global region commands, which said "Mark set" or yanked the primary selection.
 - A click on a button of the action bar, the toolbar or a popover, or on the board title, whose callback selects a window of another buffer (for example a button that opens a buffer in another window) no longer signals "Not a rary board": the rest of the mouse handler runs in the board buffer.
 - The title and the body of a card move together when the view moves by a part of a pixel: the body origin is a whole number of pixels below the title origin. Before, with some fonts (DejaVu Sans), the body jumped one pixel apart from the title.

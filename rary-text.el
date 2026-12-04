@@ -1272,14 +1272,29 @@ An Org entry editor is not the editor of a node."
                                  (eq (marker-buffer m) base) (= m start))))
               (buffer-list)))
 
+(defun rary-text--narrow-end (end)
+  "Return the end of the narrowing of a subtree that stops at END.
+END is the start of the next heading or `point-max'.  Before a heading,
+the newline that ends the subtree stays out, as in
+`org-narrow-to-subtree': text that you type at the end of the editor
+goes on the last line of the subtree, not on the line of the next
+heading."
+  (if (and (< end (point-max)) (> end (point-min)) (eq (char-before end) ?\n))
+      (1- end)
+    end))
+
 (defun rary-text--source-editor (base name &optional start end)
   "Return a new editor buffer: an indirect buffer of BASE, named from NAME.
-Narrow it to START END when START is non-nil."
+Narrow it to START END when START is non-nil.  END is the start of the
+next heading: see `rary-text--narrow-end'."
   ;; An indirect buffer: one editor per node, the source buffer keeps
   ;; its own window state, and closing kills only the view.
   (let ((buf (make-indirect-buffer base (generate-new-buffer-name name) t)))
     (with-current-buffer buf
       (when start
+        (save-restriction
+          (widen)
+          (setq end (rary-text--narrow-end end)))
         (narrow-to-region start end)
         (goto-char start))
       (setq rary-text--edit-ref t))
@@ -1390,7 +1405,7 @@ one to the old place.  This is in `after-revert-hook'."
                                              (point-max))))))))))
           (with-current-buffer ed
             (widen)
-            (narrow-to-region (car bounds) (cdr bounds))
+            (narrow-to-region (car bounds) (rary-text--narrow-end (cdr bounds)))
             (when (markerp rary-text--edit-entry)
               (set-marker rary-text--edit-entry (car bounds)))))))))
 
