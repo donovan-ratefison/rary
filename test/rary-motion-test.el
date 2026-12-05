@@ -152,6 +152,16 @@ the press event, `down-mouse-1' by default."
   (pcase-let ((`(,vx ,vy ,z) (rary-view)))
     (cons (* z rary--scale (- (car w) vx)) (* z rary--scale (- (cdr w) vy)))))
 
+(ert-deftest rary-motion-test-background-click ()
+  "A plain click on the background runs `rary-background-click-functions'; a drag does not."
+  (rary-motion-test--with-board
+    (let* ((calls nil)
+           (rary-background-click-functions (list (lambda (x y) (push (list x y) calls)))))
+      (rary-motion-test--drag '((100 100 1000) (100 100 1010)))
+      (should (equal calls '((100.0 100.0))))
+      (rary-motion-test--drag '((100 100 1000) (160 100 1010) (220 100 1020) (220 100 1020)))
+      (should (= (length calls) 1)))))
+
 (ert-deftest rary-motion-test-wheel-zoom ()
   (rary-motion-test--with-board
     (rary-set-view 50 20 1)

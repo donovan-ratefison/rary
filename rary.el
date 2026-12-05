@@ -372,6 +372,13 @@ X and Y are the world coordinates of the click.  The hook runs only
 when node ID was already the single selected node before the click,
 so the first click selects the node and the second click acts.")
 
+(defvar rary-background-click-functions nil
+  "Functions called with X and Y after a plain click on the background.
+X and Y are the world coordinates of the click.  A plain click is a
+press and a release of mouse-1 on an empty place of the board, without
+a drag.  The hook runs after the click clears the selection.  A press
+of the second click of a double click does not run it.")
+
 (defvar rary-context-menu-functions nil
   "Functions that change the context menu of a board.
 `rary-context-menu' calls each function with MENU, HIT, X and Y and
@@ -3938,7 +3945,9 @@ except with Alt (Meta) at the press."
                                                samples))))
                            (rary--glide v)))
 			((not (or moved (eq (event-basic-type event) 'mouse-2)))
-			 (rary-select nil))))
+			 (rary-select nil)
+                         (unless double
+                           (run-hook-with-args 'rary-background-click-functions (car w0) (cdr w0))))))
             ('move (if moved
                        (run-hook-with-args 'rary-drop-functions (mapcar #'car starts))
                      (rary-select (list id))
