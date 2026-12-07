@@ -3,7 +3,7 @@
 All notable changes to this project are in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-07
 
 ### Added
 
@@ -80,6 +80,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `examples/panel-demo.el` and `make panel-demo`: a send dialog, a help panel, the title pill and the empty hint.
 - Module: `rary-core-set-panel`, `rary-core-set-panel-hover`, `rary-core-set-panel-fade`, `rary-core-set-board-title` and `rary-core-set-empty-hint`; `rary-core-hit` gives `["panel" PART N I]` and `["title"]` (docs/module-api.md, "Panel", "Board title and empty hint"). A panel that does not change draws nothing in a partial frame; the scrim fade draws the whole board.
 - Text with a constant size on the screen: `:screen` of `rary-set-image-label-style`, and the new `rary-set-caption-style` with `:screen`. The zoom does not change the size, and the text never shows as bars. Module: a fifth element SCREEN in the style of `rary-core-set-image-label-style`, and `rary-core-set-caption-style`.
+- Animated image nodes: the node keys `:frames` (a list of image files), `:fps` and `:phase`. The module picks the frame from the board clock (`rary-core-set-node-frames`). Board files, undo, copy and `rary-add-nodes` keep the keys.
+- A slow clock for the animated images: the option `rary-ambient-fps` (default 12) when no other animation runs, and `rary-core-animated-visible-p` for the animated nodes in the view of the last draw.
 
 ### Changed
 
@@ -103,30 +105,22 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Org image links with `[` or `]` in the file name show, with the escapes of Org; the links that rary writes have these escapes.
 - The film benchmark counts the partial draws too.
 - The toast goes up above the minimap when they would meet on a narrow canvas (before: the toast covered the minimap). On a wide canvas it stays 24 pixels above the bottom.
+- The flow edges and the animated images stop when no frame of the board has the focus, and start again with the focus.
+- The raster cache of the SVG images keeps up to 1024 rasters (was 256).
 
 ### Fixed
 
 - The editor of an Org heading (`rary-text-edit-entry`) and the editor of a node that references a heading stop before the newline that comes before the next heading, as `org-narrow-to-subtree`. Text typed on the last line of the editor stayed on the line of the next heading: the next heading became text of the subtree. A revert keeps this end.
-
 - A late mouse release on a board (`drag-mouse-1`, `drag-mouse-2`, `mouse-2`) no longer runs the global region commands, which said "Mark set" or yanked the primary selection.
 - A click on a button of the action bar, the toolbar or a popover, or on the board title, whose callback selects a window of another buffer (for example a button that opens a buffer in another window) no longer signals "Not a rary board": the rest of the mouse handler runs in the board buffer.
 - The title and the body of a card move together when the view moves by a part of a pixel: the body origin is a whole number of pixels below the title origin. Before, with some fonts (DejaVu Sans), the body jumped one pixel apart from the title.
 - A press on the label of an image node takes the node: the label below the node is part of its hit area.
 - With the minimap on, the hover timer no longer signals `(rust-module-wrong-type integerp nil)` when the pointer leaves the canvas: `rary--minimap-map` gives nil for no pointer position.
-
 - The animation clock waits at least 2 ms before its next frame. A frame longer than 1/60 s made a timer that was due at once: Emacs did not paint or read keys until the animation ended (a frozen screen of about 1 s at the start of a long animation).
-
 - `rary-fx` makes no ghost for a node that `rary-fade-node` faded to 0 or for its edges (the node came back at full opacity, then faded out), and no ghost under `rary-inhibit-change-hooks`.
 - A decor rectangle with round corners that the view cuts keeps its corner radius near the canvas edges.
-- Animated image nodes: the node keys `:frames` (a list of image files), `:fps` and `:phase`. The module picks the frame from the board clock (`rary-core-set-node-frames`). Board files, undo, copy and `rary-add-nodes` keep the keys.
-- A slow clock for the animated images: the option `rary-ambient-fps` (default 12) when no other animation runs, and `rary-core-animated-visible-p` for the animated nodes in the view of the last draw.
 - A board that changed while no window showed it (for example at a theme change) draws when a window shows it again.
 - A `revert-buffer` of the source file keeps an open heading editor on its heading.
-
-### Changed
-
-- The flow edges and the animated images stop when no frame of the board has the focus, and start again with the focus.
-- The raster cache of the SVG images keeps up to 1024 rasters (was 256).
 
 ## [0.1.0] - 2026-11-29
 

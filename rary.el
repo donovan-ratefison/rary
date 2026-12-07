@@ -1,7 +1,7 @@
 ;;; rary.el --- Node canvas boards drawn by a Rust module  -*- lexical-binding: t; -*-
 
 ;; Author: Donovan Ratefison
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "32"))
 ;; Keywords: outlines, hypermedia
 ;; URL: https://github.com/donovan-ratefison/rary
