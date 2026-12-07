@@ -104,7 +104,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-caption-style BOARD STYLE)` | Set the look of the `"caption"` nodes. See "Captions" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
-| `(rary-core-set-edge-side BOARD ID SIDE)` | Set the source side of edge ID: `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides. The target gets its side that faces the anchor of the source (see "Drawing"). `put-edge` keeps the side, `set-edges` sets all edges back to nil. An unknown ID or side is an error. |
+| `(rary-core-set-edge-side BOARD ID SIDES)` | Set the sides of edge ID. SIDES is the source side, `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides: the target gets its side that faces the anchor of the source (see "Drawing"). Or SIDES is a vector `[FROM-SIDE TO-SIDE]` of side names or nils: the source side and the target side, and a nil side faces the anchor of the other side. `put-edge` keeps the sides, `set-edges` sets all edges back to nil. An unknown ID or side, or a vector that does not have 2 elements, is an error. |
 | `(rary-core-set-link BOARD LINK)` | Set the edge in creation and its target, or remove it with nil. See "Link preview" below. |
 | `(rary-core-set-flow-style BOARD STYLE)` | `"dashes"` (default): the `"flow"` edges have moving dashes. `"pulse"`: a solid track at 0.3 opacity and short pulses (22 logical pixels, 3 wide, round ends, every 260 logical pixels) in the selection color that go from the source to the target at 130 logical pixels per second of the board clock. Another STYLE is an error. |
 | `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
@@ -948,7 +948,10 @@ Look (all colors come from the theme, so light and dark themes both work):
   larger gap (right to left, bottom to top, and the reverse), as a Bezier
   curve. With a source side (`rary-core-set-edge-side`), the edge leaves
   that side, and the target side is the opposite side when it is ahead of
-  the source anchor, else the side across that faces it. A `"step"` edge
+  the source anchor, else the side across that faces it. With a target
+  side only, the edge goes into that side, and the source side faces the
+  target anchor in the same way. With both sides, the edge leaves and
+  enters these sides. A `"step"` edge
   goes on a path of horizontal and vertical parts: it leaves its source
   side and goes into its target side at a right angle, with straight parts
   of 20 world units out of the sides, a turn in the middle between facing
@@ -1041,7 +1044,7 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. For a node of kind `"caption"`, the height of its text. |
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. Always nil for a `"frame"`, an `"image"` and a `"caption"`. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
-| `(rary-core-edge-ends BOARD FROM TO SIDE)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with the source side SIDE (a side name, or nil for the facing sides). The draw uses the same anchors. |
+| `(rary-core-edge-ends BOARD FROM TO SIDES)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with SIDES as in `set-edge-side` (a source side name, nil for the facing sides, or `[FROM-SIDE TO-SIDE]`). The draw uses the same anchors. |
 | `(rary-core-part-box BOARD PART KEY)` | The canvas box `[X0 Y0 X1 Y1]` (floats, canvas pixels) of a part of the last render, or nil when the last render did not draw it (and before the first render). PART `"toolbar"` with KEY a button key string, `"popover"` with KEY a button key string, or `"panel"` with KEY `[PART N I]` as `rary-core-hit` gives it. The guide of a film uses it to find the target of the pointer. Another PART is an error. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 

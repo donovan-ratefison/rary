@@ -544,7 +544,7 @@ impl Scene {
                 let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
                 let alpha = (a.alpha * a.fx.alpha).min(b.alpha * b.fx.alpha) * fx.alpha;
                 if alpha > 0.0 {
-                    let side = self.edge_sides.get(&e.id).copied();
+                    let side = self.edge_sides.get(&e.id).copied().unwrap_or_default();
                     let p = match (a.fx.lift, b.fx.lift) {
                         (0.0, 0.0) => route::edge_path(&a.node, &b.node, e.kind, side),
                         _ => route::edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, side),

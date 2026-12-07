@@ -1304,8 +1304,10 @@ add an edge.
 - An edge uses the facing sides of its nodes. When you drag from the
   port of another side, the edge keeps that side for its source: rary
   stores it as `:from-side` (`"left"`, `"right"`, `"top"` or
-  `"bottom"`) in the edge data, and the board file saves it. Remove
-  the key to go back to the facing sides.
+  `"bottom"`) in the edge data, and the board file saves it. The key
+  `:to-side` keeps the side of the target in the same way; with it
+  alone, the source leaves by its side that faces the target. Remove
+  the keys to go back to the facing sides.
 
 ## Edge styles
 

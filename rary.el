@@ -86,8 +86,8 @@
 (declare-function rary-core-layout-start "rary-core" (board nodes links params))
 (declare-function rary-core-layout-step "rary-core" (board n))
 (declare-function rary-core-layout-stop "rary-core" (board end))
-(declare-function rary-core-set-edge-side "rary-core" (board id side))
-(declare-function rary-core-edge-ends "rary-core" (board from to side))
+(declare-function rary-core-set-edge-side "rary-core" (board id sides))
+(declare-function rary-core-edge-ends "rary-core" (board from to sides))
 (declare-function rary-core-set-link "rary-core" (board link))
 (declare-function rary-core-set-flow-style "rary-core" (board style))
 (declare-function rary-core-put-nodes "rary-core" (board nodes))
@@ -299,8 +299,11 @@ LABEL is plain text.  KIND is `arrow', `line', `dashed', `flow' (an
 arrow with dashes that move from FROM to TO, see `rary-animate' and
 `rary-flow-style') or `step' (an arrow on a rounded orthogonal path).
 DATA is a free plist for client applications; the framework reads only
-its key :from-side, the side of FROM where the edge starts (\"left\",
-\"right\", \"top\" or \"bottom\"; without it, the facing sides).
+its keys :from-side, the side of FROM where the edge starts (\"left\",
+\"right\", \"top\" or \"bottom\"), and :to-side, the side of TO
+where it ends (the same names).  Without them, the edge uses the facing
+sides.  With one of them, the other end takes its side that faces the
+anchor of the given side.
 COLOR is an integer #xRRGGBB or nil for the edge color of the theme.
 A color with too little contrast on the board draws in a tone of
 the same hue (see `rary-exact-colors')."
@@ -930,13 +933,17 @@ Do nothing when `rary--bulk' is non-nil."
   (unless rary--bulk
     (apply fn rary--board args)))
 
+(defun rary--edge-side (edge key)
+  "Return the side name of the data key KEY of EDGE, or nil.
+KEY is :from-side or :to-side.  A value that is not a side name is no
+side."
+  (car (member (plist-get (rary-edge-data edge) key) '("left" "right" "top" "bottom"))))
+
 (defun rary--send-side (edge)
-  "Send the source side of EDGE, its data key :from-side, to the module.
-A value that is not a side name is no side.  Do nothing when
-`rary--bulk' is non-nil."
-  (let ((side (plist-get (rary-edge-data edge) :from-side)))
-    (rary--send #'rary-core-set-edge-side (rary-edge-id edge)
-                (car (member side '("left" "right" "top" "bottom"))))))
+  "Send the sides of EDGE, its data keys :from-side and :to-side, to the module.
+Do nothing when `rary--bulk' is non-nil."
+  (rary--send #'rary-core-set-edge-side (rary-edge-id edge)
+              (vector (rary--edge-side edge :from-side) (rary--edge-side edge :to-side))))
 
 (defun rary--send-edge-color (edge)
   "Send the color of EDGE to the module.
@@ -978,7 +985,8 @@ when `rary--bulk' is non-nil."
   (rary-core-set-edges rary--board (vconcat (mapcar #'rary--edge-vector (rary-edges))))
   (let ((rary--bulk nil))
     (dolist (e (rary-edges))
-      (when (plist-get (rary-edge-data e) :from-side)
+      (when (or (plist-get (rary-edge-data e) :from-side)
+                (plist-get (rary-edge-data e) :to-side))
         (rary--send-side e))
       (when (rary-edge-color e)
         (rary--send-edge-color e))))

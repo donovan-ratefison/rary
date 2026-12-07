@@ -292,12 +292,20 @@ impl Route {
     }
 }
 
-/// The sides of an edge from A to B. FROM is the side of A that the user chose, or None
-/// for the facing sides of `sides`. With FROM, B gets its side that faces the anchor of A.
-pub fn ends(a: &Node, b: &Node, from: Option<Side>) -> (Side, Side) {
-    match from {
-        None => sides(a, b),
-        Some(s) => (s, facing(anchor(a, s).0, s, b.x, b.y, b.w, b.h)),
+/// The sides of an edge that the user chose: the side of the source and the side of the
+/// target, None where the geometry chooses (see `ends`).
+pub type Pins = (Option<Side>, Option<Side>);
+
+/// The sides of an edge from A to B. PINS are the sides that the user chose: with none, the
+/// facing sides of `sides`. With the side of A only, B gets its side that faces the anchor
+/// of A, and with the side of B only, A gets its side that faces the anchor of B. Both
+/// sides stay as they are.
+pub fn ends(a: &Node, b: &Node, pins: Pins) -> (Side, Side) {
+    match pins {
+        (None, None) => sides(a, b),
+        (Some(s), None) => (s, facing(anchor(a, s).0, s, b.x, b.y, b.w, b.h)),
+        (None, Some(t)) => (facing(anchor(b, t).0, t, a.x, a.y, a.w, a.h), t),
+        (Some(s), Some(t)) => (s, t),
     }
 }
 
@@ -424,12 +432,13 @@ fn round(pts: &[P]) -> Route {
     path
 }
 
-/// The path of an edge of KIND from A to B. FROM is the side of A that the user chose.
-pub fn edge_path(a: &Node, b: &Node, kind: EdgeKind, from: Option<Side>) -> Route {
-    if kind != EdgeKind::Step && from.is_none() {
+/// The path of an edge of KIND from A to B. PINS are the sides that the user chose (see
+/// `ends`).
+pub fn edge_path(a: &Node, b: &Node, kind: EdgeKind, pins: Pins) -> Route {
+    if kind != EdgeKind::Step && pins == (None, None) {
         return Route::curve(curve(a, b));
     }
-    let (sa, sb) = ends(a, b, from);
+    let (sa, sb) = ends(a, b, pins);
     let ((p0, n0), (p3, n3)) = (anchor(a, sa), anchor(b, sb));
     if kind == EdgeKind::Step { step(p0, n0, p3, n3) } else { Route::curve(curve_between(p0, n0, p3, n3)) }
 }
@@ -667,8 +676,8 @@ mod tests {
             (node("b", 60.0, 250.0), Side::Bottom, Side::Top),
             (node("b", -60.0, -250.0), Side::Top, Side::Bottom),
         ] {
-            assert_eq!(ends(&a, &b, None), (sa, sb));
-            let p = edge_path(&a, &b, EdgeKind::Step, None);
+            assert_eq!(ends(&a, &b, (None, None)), (sa, sb));
+            let p = edge_path(&a, &b, EdgeKind::Step, (None, None));
             assert!(near(p.start(), anchor(&a, sa).0) && near(p.end(), anchor(&b, sb).0));
             let first = p.segs()[0];
             let last = p.segs()[p.segs().len() - 1];
@@ -679,10 +688,10 @@ mod tests {
             assert!(radii.iter().all(|r| (r - STEP_RADIUS).abs() < 1e-9));
         }
         // On one line: a straight path with no corner.
-        let p = edge_path(&a, &node("b", 300.0, 0.0), EdgeKind::Step, None);
+        let p = edge_path(&a, &node("b", 300.0, 0.0), EdgeKind::Step, (None, None));
         assert_eq!(p.segs().len(), 1);
         // A short side step makes smaller corners.
-        let radii = check_step(&edge_path(&a, &node("b", 300.0, 8.0), EdgeKind::Step, None));
+        let radii = check_step(&edge_path(&a, &node("b", 300.0, 8.0), EdgeKind::Step, (None, None)));
         assert!(radii.iter().all(|r| (r - 4.0).abs() < 1e-9), "{radii:?}");
     }
 
@@ -690,21 +699,45 @@ mod tests {
     fn step_with_a_chosen_source_side() {
         let (a, b) = (node("a", 0.0, 0.0), node("b", 300.0, 0.0));
         // From the top of A to B at the right: up, right, down into the left side of B.
-        assert_eq!(ends(&a, &b, Some(Side::Top)), (Side::Top, Side::Left));
-        let p = edge_path(&a, &b, EdgeKind::Step, Some(Side::Top));
+        assert_eq!(ends(&a, &b, (Some(Side::Top), None)), (Side::Top, Side::Left));
+        let p = edge_path(&a, &b, EdgeKind::Step, (Some(Side::Top), None));
         check_step(&p);
         assert!(near(p.start(), (50.0, 0.0)) && near(p.end(), (300.0, 25.0)));
         let [_, y0, _, _] = p.bbox();
         assert!((y0 + STEP_OFFSET).abs() < 1e-9, "it goes up first");
         // From the right side to B at the right: the facing side, as with no choice.
-        assert_eq!(ends(&a, &b, Some(Side::Right)), (Side::Right, Side::Left));
+        assert_eq!(ends(&a, &b, (Some(Side::Right), None)), (Side::Right, Side::Left));
         // A curve from a chosen side leaves along its normal.
-        let c = edge_path(&a, &b, EdgeKind::Arrow, Some(Side::Bottom));
+        let c = edge_path(&a, &b, EdgeKind::Arrow, (Some(Side::Bottom), None));
         let s = c.segs()[0];
         assert!(near(s[0], (50.0, 50.0)) && s[1].0 == 50.0 && s[1].1 > 50.0);
         // The same sides: the old curve, point for point.
         let old = curve(&a, &b);
-        assert_eq!(edge_path(&a, &b, EdgeKind::Arrow, None).segs(), &[old]);
+        assert_eq!(edge_path(&a, &b, EdgeKind::Arrow, (None, None)).segs(), &[old]);
+    }
+
+    #[test]
+    fn chosen_target_side_and_both_sides() {
+        let (a, b, c) = (node("a", 0.0, 0.0), node("b", 300.0, 0.0), node("c", 0.0, 200.0));
+        // Into the top of B at the right: A leaves by its side that faces the top anchor.
+        assert_eq!(ends(&a, &b, (None, Some(Side::Top))), (Side::Right, Side::Top));
+        // Into the left side of B: the facing sides, as with no choice.
+        assert_eq!(ends(&a, &b, (None, Some(Side::Left))), (Side::Right, Side::Left));
+        // Into the bottom of C below A: A leaves by a side across, toward the anchor.
+        assert_eq!(ends(&a, &c, (None, Some(Side::Bottom))), (Side::Left, Side::Bottom));
+        // A curve into a chosen side comes in against its normal.
+        let p = edge_path(&a, &b, EdgeKind::Arrow, (None, Some(Side::Top)));
+        let s = p.segs()[0];
+        assert!(near(s[0], (100.0, 25.0)) && near(s[3], (350.0, 0.0)));
+        assert!(s[2].0 == 350.0 && s[2].1 < 0.0);
+        // Both sides stay as they are, also when they face away.
+        assert_eq!(ends(&a, &b, (Some(Side::Top), Some(Side::Bottom))), (Side::Top, Side::Bottom));
+        assert_eq!(ends(&a, &b, (Some(Side::Left), Some(Side::Right))), (Side::Left, Side::Right));
+        let p = edge_path(&a, &b, EdgeKind::Step, (Some(Side::Top), Some(Side::Bottom)));
+        check_step(&p);
+        assert!(near(p.start(), (50.0, 0.0)) && near(p.end(), (350.0, 50.0)));
+        let [_, y0, _, y1] = p.bbox();
+        assert!((y0 + STEP_OFFSET).abs() < 1e-9 && (y1 - 50.0 - STEP_OFFSET).abs() < 1e-9, "up out of A, up into B");
     }
 
     #[test]
@@ -718,7 +751,7 @@ mod tests {
         // The point at the middle of a Bezier curve between the same anchors is not on the step.
         let mid = bezier(&curve(s.node("a").unwrap(), s.node("b").unwrap()), 0.3);
         assert_eq!(s.hit(mid.0, mid.1, 3.0), None);
-        let p = edge_path(s.node("a").unwrap(), s.node("b").unwrap(), EdgeKind::Step, None);
+        let p = edge_path(s.node("a").unwrap(), s.node("b").unwrap(), EdgeKind::Step, (None, None));
         let m = p.middle();
         assert!(p.distance(m, 1.0).unwrap() < 0.01, "the label point is on the path");
         assert!(near(m, (200.0, 125.0)), "{m:?}");

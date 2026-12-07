@@ -1536,32 +1536,44 @@ fn side(v: Value<'_>) -> Result<Option<Side>> {
     }
 }
 
-/// Set the source side of edge ID: SIDE "left", "right", "top", "bottom", or nil for the
-/// facing sides. `set-edges` sets all edges back to nil.
+/// The sides of an edge from SIDES: a side name or nil for the source side alone, or a
+/// vector [FROM-SIDE TO-SIDE] of side names or nils.
+fn pins(v: Value<'_>) -> Result<render::route::Pins> {
+    if v.env.call("vectorp", (v,))?.is_not_nil() {
+        let p = sized(v.into_rust()?, 2, "Sides")?;
+        Ok((side(p.get(0)?)?, side(p.get(1)?)?))
+    } else {
+        Ok((side(v)?, None))
+    }
+}
+
+/// Set the sides of edge ID: SIDES is the source side ("left", "right", "top", "bottom",
+/// or nil for the facing sides), or a vector [FROM-SIDE TO-SIDE] with the target side
+/// too. `set-edges` sets all edges back to nil.
 #[defun]
-fn set_edge_side(board: i64, id: String, side: Value<'_>) -> Result<()> {
-    let side = self::side(side)?;
+fn set_edge_side(board: i64, id: String, sides: Value<'_>) -> Result<()> {
+    let pins = self::pins(sides)?;
     with_board(board, |s| {
         if !s.edges.iter().any(|e| e.id == id) {
             return Err(unknown("edge", &id));
         }
-        match side {
-            Some(d) => s.edge_sides.insert(id, d),
-            None => s.edge_sides.remove(&id),
+        match pins {
+            (None, None) => s.edge_sides.remove(&id),
+            p => s.edge_sides.insert(id, p),
         };
         Ok(())
     })
 }
 
 /// Return [X0 Y0 SIDE0 X1 Y1 SIDE1]: the anchors and sides of an edge from node FROM to
-/// node TO, with the source side SIDE (a side name or nil for the facing sides).
+/// node TO, with SIDES as in `set_edge_side`.
 #[defun]
-fn edge_ends<'e>(env: &'e Env, board: i64, from: String, to: String, side: Value<'e>) -> Result<Value<'e>> {
-    let side = self::side(side)?;
+fn edge_ends<'e>(env: &'e Env, board: i64, from: String, to: String, sides: Value<'e>) -> Result<Value<'e>> {
+    let pins = self::pins(sides)?;
     let (a, b, sa, sb) = with_board(board, |s| {
         let a = s.node(&from).ok_or_else(|| unknown("node", &from))?;
         let b = s.node(&to).ok_or_else(|| unknown("node", &to))?;
-        let (sa, sb) = render::route::ends(a, b, side);
+        let (sa, sb) = render::route::ends(a, b, pins);
         Ok((render::route::anchor_of(a, sa), render::route::anchor_of(b, sb), sa, sb))
     })?;
     env.vector((a.0, a.1, sa.name(), b.0, b.1, sb.name()))

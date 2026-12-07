@@ -226,6 +226,34 @@ A is at 0, 0, B at the right of A and C below A, all 100 x 50."
     (should-error (rary-core-set-edge-side rary--board "nope" nil))
     (should-error (rary-core-edge-ends rary--board "a" "b" "middle"))))
 
+(ert-deftest rary-link-test-to-side ()
+  (rary-link-test--with-board
+    ;; Into the top of B: A leaves by its right side, which faces it.
+    (should (equal (rary-core-edge-ends rary--board "a" "b" [nil "top"])
+                   [100.0 25.0 "right" 350.0 0.0 "top"]))
+    (should (equal (rary-core-edge-ends rary--board "a" "b" ["bottom" "top"])
+                   [50.0 50.0 "bottom" 350.0 0.0 "top"]))
+    ;; A side name alone is the source side, as before.
+    (should (equal (rary-core-edge-ends rary--board "a" "b" ["top" nil])
+                   (rary-core-edge-ends rary--board "a" "b" "top")))
+    (rary-add-edge "a" "b" :id "ab" :data '(:to-side "top"))
+    ;; The module draws the edge into the top of B: it comes down from above.
+    (should (equal (rary-hit 349 -10) '(edge "ab")))
+    (rary-update-edge "ab" :data nil)
+    (should-not (rary-hit 349 -10))
+    (rary-undo)
+    (should (equal (rary-hit 349 -10) '(edge "ab")))
+    ;; Both keys: out of the bottom of A too.
+    (should-not (rary-hit 58 54))
+    (rary-update-edge "ab" :data '(:from-side "bottom" :to-side "top"))
+    (should (equal (rary-hit 58 54) '(edge "ab")))
+    (should (equal (rary-hit 341 -4) '(edge "ab")))
+    ;; A full sync sends the sides again.
+    (rary--sync)
+    (should (equal (rary-hit 58 54) '(edge "ab")))
+    (should-error (rary-core-set-edge-side rary--board "ab" ["top"]))
+    (should-error (rary-core-edge-ends rary--board "a" "b" [nil "middle"]))))
+
 (ert-deftest rary-link-test-file-keeps-side-and-step ()
   (let* ((dir (make-temp-file "rary-link-test-" t))
          (file (expand-file-name "b.rary" dir)))
