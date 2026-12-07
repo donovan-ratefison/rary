@@ -1080,7 +1080,8 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
 
 `(rary-core-set-link BOARD LINK)`
 
-- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`.
+- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`
+  or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT PORTS]`.
 - X0, Y0: the start, a port. SIDE0: its side name (not nil).
 - X1, Y1: the end. SIDE1: the side of the target that the end goes into, or
   nil for a free end. A free end of a curve points at X1, Y1. A free end of
@@ -1094,7 +1095,9 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
 - A valid target has a soft glow and a ring of 1.5 logical pixels, 3 logical
   pixels outside its box, in the selection color with the opacity AMOUNT, and
   a dot at the anchor of SIDE1 with a radius from 0.4 to 1 times the port
-  radius as AMOUNT grows. A target that is not valid has a dim: a fill in the
+  radius as AMOUNT grows. With PORTS non-nil, a valid target of kind
+  `"card"`, `"text"` or `"frame"` also shows its four ports (as on a
+  selected node) with the opacity 0.5 x AMOUNT, below the dot. A target that is not valid has a dim: a fill in the
   background color with the opacity 0.45 x AMOUNT, and the line is the
   selection color mixed with the edge color by AMOUNT.
 - The line is in the selection color with round ends. It draws above the

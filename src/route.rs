@@ -20,6 +20,8 @@ const PULSE_W_PX: f64 = 3.0;
 const RING_GAP_PX: f64 = 3.0;
 const RING_PX: f64 = 1.5;
 const DIM_ALPHA: f64 = 0.45;
+/// Opacity of the ports of a valid target that takes a drop on a port.
+const PORTS_ALPHA: f64 = 0.5;
 /// Most segments of a path: 5 straight parts and 4 corners.
 const MAX: usize = 9;
 /// Control point distance of a quarter circle drawn as one cubic, for a radius of 1.
@@ -483,6 +485,8 @@ pub struct Link {
     pub target: Option<String>,
     pub valid: bool,
     pub amount: f64,
+    /// True when a valid target shows its ports: a drop on one ends the edge there.
+    pub ports: bool,
 }
 
 impl Link {
@@ -510,8 +514,8 @@ impl Scene {
         let Some(link) = self.link.clone() else { return Ok(()) };
         let t = self.theme.clone();
         let k = link.amount.clamp(0.0, 1.0);
-        let target = link.target.as_deref().and_then(|id| self.node(id)).map(|n| (n.x, n.y, n.w, n.h));
-        if let Some((x, y, w, h)) = target {
+        let target = link.target.as_deref().and_then(|id| self.node(id)).map(|n| (n.x, n.y, n.w, n.h, n.kind));
+        if let Some((x, y, w, h, kind)) = target {
             let z = view.zoom;
             let r = (RADIUS * z).min(w.min(h) * z / 2.0).floor() / z;
             if link.valid && k > 0.0 {
@@ -528,6 +532,9 @@ impl Scene {
                 rgba(cr, t.selection, k);
                 cr.set_line_width(RING_PX * px);
                 cr.stroke()?;
+                if link.ports && matches!(kind, NodeKind::Card | NodeKind::Text | NodeKind::Frame) {
+                    draw_ports(cr, [x, y, w, h], PORT_PX * px, 1.5 * px, t.background, t.selection, PORTS_ALPHA * k)?;
+                }
                 if let Some(s) = link.side1 {
                     let back = Node { x, y, w, h, ..Node::empty() };
                     let (p, _) = anchor(&back, s);
@@ -828,7 +835,7 @@ mod tests {
         let at = |px: &[u32], x: f64, y: f64| px[(y + 20.0) as usize * 460 + (x + 20.0) as usize];
         let mut link = Link {
             from: (100.0, 25.0), side0: Side::Right, to: (300.0, 25.0), side1: Some(Side::Left),
-            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0,
+            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0, ports: false,
         };
         s.link = Some(link.clone());
         let valid = render(&mut s, 460, 100, view);
@@ -837,6 +844,13 @@ mod tests {
         assert!(blue(at(&valid, 200.0, 25.0)));
         assert_ne!(at(&valid, 350.0, -3.0), at(&plain, 350.0, -3.0), "ring");
         assert_eq!(at(&valid, 300.0, 22.0), 0xff2563eb, "dot");
+        // With the ports: a pale disc on the top of B, the dot stays.
+        s.link = Some(Link { ports: true, ..link.clone() });
+        let ports = render(&mut s, 460, 100, view);
+        assert_eq!(at(&valid, 350.0, 2.0), at(&plain, 350.0, 2.0));
+        assert_ne!(at(&ports, 350.0, 2.0), at(&plain, 350.0, 2.0), "port");
+        assert_ne!(at(&ports, 350.0, 2.0), 0xff2563eb, "half opacity");
+        assert_eq!(at(&ports, 300.0, 22.0), 0xff2563eb, "dot");
         // Not valid: no ring, no dot, a dim on B, and a muted line.
         link.valid = false;
         link.side1 = None;

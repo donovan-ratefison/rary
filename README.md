@@ -1290,6 +1290,10 @@ add an edge.
   take the edge, the end snaps to the anchor of the final edge in
   80 ms. The card shows a ring in the selection color, and a dot grows
   on its side that takes the edge.
+- The card that takes the edge shows its four ports. Near one of them
+  (12 logical pixels), the end snaps to that port, and a release there
+  ends the edge on it. Elsewhere on the card, the end goes to the side
+  that faces the source.
 - A card that cannot take the edge (the source itself, or a card that
   has an edge from the source already) shows a dim. The end does not
   snap.
@@ -1304,10 +1308,15 @@ add an edge.
 - An edge uses the facing sides of its nodes. When you drag from the
   port of another side, the edge keeps that side for its source: rary
   stores it as `:from-side` (`"left"`, `"right"`, `"top"` or
-  `"bottom"`) in the edge data, and the board file saves it. The key
-  `:to-side` keeps the side of the target in the same way; with it
-  alone, the source leaves by its side that faces the target. Remove
-  the keys to go back to the facing sides.
+  `"bottom"`) in the edge data, and the board file saves it. A release
+  on a port of the target that is not on the facing side keeps it as
+  `:to-side` in the same way; with it alone, the source leaves by its
+  side that faces the target. Remove the keys to go back to the facing
+  sides.
+- `rary-edge-ports` (default `t`): set it to nil to keep no side. A
+  drag from any port and a release on any port then make an edge
+  between the facing sides, and the target shows no ports. The edges
+  that have `:from-side` or `:to-side` keep them.
 
 ## Edge styles
 

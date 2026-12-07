@@ -586,6 +586,18 @@ with `setq-local' for one board.  `rary-add-edge' keeps `arrow' as
 its default."
   :type '(choice (const arrow) (const line) (const dashed) (const flow) (const step)))
 
+(defcustom rary-edge-ports t
+  "Non-nil: a link drag pins the ends of the new edge to ports.
+A drag from a port that is not on the side that faces the target keeps
+that side as :from-side in the edge data, and a release near a port of
+the target (12 logical pixels or less) ends the edge on that port and
+keeps its side as :to-side; the ports of the target show during the
+drag.  Elsewhere on the target, the edge ends on the side that faces
+its source, with no :to-side.  Nil: a new edge keeps no side, and it
+uses the facing sides.  The edges that have the keys keep
+them and draw with them, whatever the value."
+  :type 'boolean)
+
 (defcustom rary-flow-style 'dashes
   "Look of the `flow' edges: `dashes' that move from the source to the
 target, or `pulse', a short bright segment in the selection color that
@@ -3545,18 +3557,24 @@ buffer as modified."
 (defconst rary--link-retract-time 0.15
   "Seconds of the return of the edge in creation to its port.")
 
+(defconst rary--link-port-px 12.0
+  "Distance in logical pixels from a port at which the edge in creation ends on it.")
+
 (cl-defstruct (rary--link (:constructor rary--link-make) (:copier nil))
   "State of a link drag.
 FROM is the source node ID, SIDE the side name of the port of the
 press, X0 and Y0 the world point of that port.  TARGET is the node ID
 near the pointer or nil, VALID non-nil when it can take the edge.
-ANCHOR is (X Y SIDE FIXED) of a valid target: the end of the final
-edge, the side of TARGET that takes it, and FIXED non-nil when the
-edge keeps SIDE as its :from-side.  T0 is the time of the last change
-of TARGET, ORIGIN the end point (X . Y) at that time, END the end
-point on the screen and AMOUNT the progress of the ring, of the dot or
-of the dim, from 0.0 to 1.0."
-  from side x0 y0 target valid anchor (t0 0.0) origin end (amount 0.0))
+ANCHOR is (X Y SIDE START PINS) of a valid target: the end of the
+final edge and the side of TARGET that takes it, START the list
+\(X0 Y0 SIDE0) of the start of the final edge, and PINS nil or
+\(FROM-SIDE . TO-SIDE), the sides that the edge keeps as :from-side and
+:to-side (a side name or nil).  T0 is the time of the last change of
+TARGET or ANCHOR, ORIGIN the end point (X . Y) at that time, END the
+end point on the screen.  T1 is the time of the last change of TARGET,
+and AMOUNT the progress of the ring, of the dot or of the dim, from
+0.0 to 1.0."
+  from side x0 y0 target valid anchor (t0 0.0) (t1 0.0) origin end (amount 0.0))
 
 (defun rary--ease-in (u)
   "Return the ease-in value of U for a motion from 0 to 1.
@@ -3629,60 +3647,97 @@ the start."
     (rary--link-make :from from :side (car port) :x0 (cadr port) :y0 (cddr port)
                      :origin (cdr port) :end (cdr port))))
 
-(defun rary--link-anchor-to (link to)
-  "Return (X Y SIDE FIXED) of an edge of LINK to node TO.
-X, Y is the end of the edge and SIDE the side of TO.  FIXED is non-nil
-when the side of the port is not the side of the facing sides: the edge
-keeps it as its :from-side."
+(defun rary--link-port (node px py)
+  "Return the side name of the port of NODE near canvas pixel PX, PY, or nil.
+A port is near at `rary--link-port-px' logical pixels or less.  The
+value is nil when `rary-edge-ports' is nil, when PX is nil and for a
+node of kind `image' or `caption': it has no port."
+  (when (and rary-edge-ports px (not (memq (rary-node-kind node) '(image caption))))
+    (let* ((w (rary-pixel-to-world px py))
+           (port (rary--port-at node (car w) (cdr w)))
+           (r (/ rary--link-port-px rary--zoom)))
+      (and (<= (+ (expt (- (cadr port) (car w)) 2) (expt (- (cddr port) (cdr w)) 2)) (* r r))
+           (car port)))))
+
+(defun rary--link-anchor-to (link to &optional px py)
+  "Return the anchor (X Y SIDE START PINS) of an edge of LINK to node TO.
+See `rary--link'.  PX, PY is the pointer, a canvas pixel, or nil.
+With `rary-edge-ports' non-nil, the edge ends on the port of TO near
+the pointer (see `rary--link-port'), and starts on the port of the
+press.  It keeps the side of such a port as its :to-side or
+:from-side when it is not the side that the edge takes without it.
+Else it uses the facing sides."
   (let* ((from (rary--link-from link))
-         (auto (rary-core-edge-ends rary--board from to nil))
-         (fixed (not (equal (aref auto 2) (rary--link-side link))))
-         (v (if fixed (rary-core-edge-ends rary--board from to (rary--link-side link)) auto)))
-    (list (aref v 3) (aref v 4) (aref v 5) fixed)))
+         (side (and rary-edge-ports (rary--link-side link)))
+         (port (rary--link-port (rary-node to) px py))
+         (port (and port (not (equal port (aref (rary-core-edge-ends rary--board from to
+                                                                     (vector side nil))
+                                                5)))
+                    port))
+         (side (and side (not (equal side (aref (rary-core-edge-ends rary--board from to
+                                                                     (vector nil port))
+                                                2)))
+                    side))
+         (v (rary-core-edge-ends rary--board from to (vector side port))))
+    (list (aref v 3) (aref v 4) (aref v 5) (list (aref v 0) (aref v 1) (aref v 2))
+          (and (or side port) (cons side port)))))
 
 (defun rary--link-send (link)
-  "Send the edge in creation of LINK to the module."
-  (let ((target (rary--link-target link)))
-    (rary-core-set-link
-     rary--board
-     (vector (rary--link-x0 link) (rary--link-y0 link) (rary--link-side link)
-             (car (rary--link-end link)) (cdr (rary--link-end link))
-             (nth 2 (rary--link-anchor link)) (symbol-name rary-default-edge-kind)
-             target (rary--link-valid link) (rary--link-amount link)))))
+  "Send the edge in creation of LINK to the module.
+It starts at the start of the final edge, else at the port of the press.
+With `rary-edge-ports' non-nil, a valid target shows its ports."
+  (let ((target (rary--link-target link))
+        (anchor (rary--link-anchor link)))
+    (pcase-let ((`(,x0 ,y0 ,side0) (or (nth 3 anchor)
+                                       (list (rary--link-x0 link) (rary--link-y0 link)
+                                             (rary--link-side link)))))
+      (rary-core-set-link
+       rary--board
+       (vector x0 y0 side0 (car (rary--link-end link)) (cdr (rary--link-end link))
+               (nth 2 anchor) (symbol-name rary-default-edge-kind)
+               target (rary--link-valid link) (rary--link-amount link) rary-edge-ports)))))
 
 (defun rary--link-step (link px py now)
   "Move the edge in creation of LINK to the pointer at canvas pixel PX, PY.
 NOW is the time in seconds.  Near a card that takes the edge, the end
 moves to the anchor of the final edge in `rary--link-snap-time' with an
 ease-out motion, and the card shows a ring; a card that cannot take it
-shows a dim.  Send the result to the module.  Return non-nil while the
-end moves: the drag loop then draws a frame without an event."
-  (pcase-let ((`(,id . ,valid) (rary--link-candidate (rary--link-from link) px py))
-              (w (rary-pixel-to-world px py)))
-    (unless (equal id (rary--link-target link))
+shows a dim.  The anchor is a port of the card when the pointer is
+near it (see `rary--link-anchor-to').  Send the result to the module.
+Return non-nil while the end moves: the drag loop then draws a frame
+without an event."
+  (pcase-let* ((`(,id . ,valid) (rary--link-candidate (rary--link-from link) px py))
+               (anchor (and id valid (rary--link-anchor-to link id px py)))
+               (w (rary-pixel-to-world px py)))
+    (unless (and (equal id (rary--link-target link)) (equal anchor (rary--link-anchor link)))
+      (unless (equal id (rary--link-target link))
+        (setf (rary--link-t1 link) now))
       (setf (rary--link-target link) id
             (rary--link-valid link) valid
-            (rary--link-anchor link) (and id valid (rary--link-anchor-to link id))
+            (rary--link-anchor link) anchor
             (rary--link-t0 link) now
             (rary--link-origin link) (rary--link-end link)))
-    (let* ((anchor (rary--link-anchor link))
-           (goal (if anchor (cons (nth 0 anchor) (nth 1 anchor)) w))
+    (let* ((goal (if anchor (cons (nth 0 anchor) (nth 1 anchor)) w))
            (u (if rary-animate (/ (- now (rary--link-t0 link)) rary--link-snap-time) 1.0))
            (k (rary--ease-out u))
+           (a (if rary-animate (/ (- now (rary--link-t1 link)) rary--link-snap-time) 1.0))
            (o (rary--link-origin link)))
       (setf (rary--link-end link) (if (>= u 1.0) goal
                                     (cons (+ (car o) (* k (- (car goal) (car o))))
                                           (+ (cdr o) (* k (- (cdr goal) (cdr o))))))
-            (rary--link-amount link) (if id k 0.0))
+            (rary--link-amount link) (if id (rary--ease-out a) 0.0))
       (rary--link-send link)
       (< u 1.0))))
 
-(defun rary--link-add (link to)
+(defun rary--link-add (link to &optional px py)
   "Add the edge of LINK to node TO and return its ID.
-The edge has the kind `rary-default-edge-kind' and no label."
-  (let ((anchor (rary--link-anchor-to link to)))
+PX, PY is the pointer at the release, a canvas pixel, or nil: the data
+of the edge has the sides of `rary--link-anchor-to'.  The edge has the
+kind `rary-default-edge-kind' and no label."
+  (let ((pins (nth 4 (rary--link-anchor-to link to px py))))
     (rary-add-edge (rary--link-from link) to :kind rary-default-edge-kind
-                   :data (and (nth 3 anchor) (list :from-side (rary--link-side link))))))
+                   :data (append (and (car pins) (list :from-side (car pins)))
+                                 (and (cdr pins) (list :to-side (cdr pins)))))))
 
 (defun rary--link-release (link px py control)
   "End the link drag of LINK at canvas pixel PX, PY.
@@ -3698,7 +3753,7 @@ edge ID, or nil."
            ;; The edge in creation is on the final edge already: no
            ;; `rary-fx' growth of the new edge, which starts at its source.
            (let ((this-command nil))
-             (rary--link-add link id)))
+             (rary--link-add link id px py)))
           ((and control (not id))
            (rary-core-set-link rary--board nil)
            (rary-undo-group
