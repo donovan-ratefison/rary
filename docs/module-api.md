@@ -957,7 +957,12 @@ Look (all colors come from the theme, so light and dark themes both work):
   of 20 world units out of the sides, a turn in the middle between facing
   sides, and corners with a radius of 10 world units (less when a part is
   shorter). `"arrow"`, `"dashed"`, `"flow"` and `"step"` have an arrow
-  head at the target. A selected edge, and an edge of a selected node, draws
+  head at the target. A selected edge has a grab handle at each end of its
+  path, above the nodes: a disc in the background color of radius 7
+  logical pixels, a ring in the selection color of radius 5.5 and width
+  2, and the background color inside. An edge with an alpha effect of 0
+  (see "Effects"), or between nodes that do not draw, has no handle.
+  A selected edge, and an edge of a selected node, draws
   in the selection color. The label is at the middle of the curve (t = 0.5) or of the length of a step path, in a
   rounded box on the background color. The label text is centered and wraps
   at word boundaries in at most 260 world units, on at most 4 lines. A longer
@@ -1059,6 +1064,7 @@ on the toast of the last render.
 | `"node"` | `"port"` | The point is on a link port (the middle of a side) of a selected node, or of a node whose port hint shows. A drag from the port makes an edge. |
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
+| `"edge"` | `"from"` or `"to"` | The point is on the grab handle of the start or of the end of a selected edge. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
 | `"toast"` | (none) | `["toast" PART]`: PART `"action"` on the text button, `""` on the rest of the toast. |
@@ -1066,7 +1072,7 @@ on the toast of the last render.
 | `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The toast wins over all other elements, then the panel, the toolbar, the board title, the action bar and the popover. A port and a resize handle exist
+The toast wins over all other elements, then the panel, the toolbar, the board title, the action bar and the popover, then the grab handles of the edges (above the nodes). A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in
@@ -1080,8 +1086,8 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
 
 `(rary-core-set-link BOARD LINK)`
 
-- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`
-  or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT PORTS]`.
+- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`,
+  with the optional elements PORTS and REVERSE at the end.
 - X0, Y0: the start, a port. SIDE0: its side name (not nil).
 - X1, Y1: the end. SIDE1: the side of the target that the end goes into, or
   nil for a free end. A free end of a curve points at X1, Y1. A free end of
@@ -1100,6 +1106,9 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
   selected node) with the opacity 0.5 x AMOUNT, below the dot. A target that is not valid has a dim: a fill in the
   background color with the opacity 0.45 x AMOUNT, and the line is the
   selection color mixed with the edge color by AMOUNT.
+- REVERSE non-nil: the arrow head is at the start X0, Y0 in place of the
+  end (the same path from its end to its start), for the drag of the
+  source end of an edge.
 - The line is in the selection color with round ends. It draws above the
   nodes and the front decor, with the overlay.
 - An error for a bad vector length, a number that is not finite or a bad

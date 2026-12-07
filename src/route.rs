@@ -22,6 +22,11 @@ const RING_PX: f64 = 1.5;
 const DIM_ALPHA: f64 = 0.45;
 /// Opacity of the ports of a valid target that takes a drop on a port.
 const PORTS_ALPHA: f64 = 0.5;
+/// Radius of the grab handle at each end of a selected edge, the width of its ring and of
+/// the ring in the background color around it, in logical pixels.
+pub const END_PX: f64 = 5.5;
+const END_RING_PX: f64 = 2.0;
+pub const END_HALO_PX: f64 = 1.5;
 /// Most segments of a path: 5 straight parts and 4 corners.
 const MAX: usize = 9;
 /// Control point distance of a quarter circle drawn as one cubic, for a radius of 1.
@@ -152,6 +157,15 @@ impl Route {
 
     pub fn start(&self) -> P {
         self.segs[0][0]
+    }
+
+    /// The same path from its end to its start.
+    pub fn reversed(&self) -> Route {
+        let mut r = *self;
+        for (i, c) in self.segs().iter().rev().enumerate() {
+            r.segs[i] = [c[3], c[2], c[1], c[0]];
+        }
+        r
     }
 
     pub fn end(&self) -> P {
@@ -487,6 +501,9 @@ pub struct Link {
     pub amount: f64,
     /// True when a valid target shows its ports: a drop on one ends the edge there.
     pub ports: bool,
+    /// True when the arrow head is at the start: the end is the source of the edge (the
+    /// drag of the source end of an edge).
+    pub reverse: bool,
 }
 
 impl Link {
@@ -552,7 +569,7 @@ impl Scene {
                 cr.fill()?;
             }
         }
-        let path = link.path();
+        let path = if link.reverse { link.path().reversed() } else { link.path() };
         let chord = len(sub(path.end(), path.start()));
         if chord < 0.5 * px {
             return Ok(());
@@ -571,6 +588,46 @@ impl Scene {
         if let Some(len) = head {
             path.add_head(cr, len);
             cr.fill()?;
+        }
+        Ok(())
+    }
+
+    /// The ends of each selected edge that draws, with its ID: the start and the end of its
+    /// path, where its grab handles are. PX is world units per logical pixel (the lift of a
+    /// node moves the end of its edges).
+    pub(super) fn edge_handles(&self, px: f64) -> Vec<(&str, P, P)> {
+        if self.selected_edges.is_empty() {
+            return Vec::new();
+        }
+        self.edges
+            .iter()
+            .filter(|e| self.selected_edges.contains(&e.id))
+            .filter_map(|e| {
+                let (a, b) = (&self.slots[*self.index.get(&e.from)?], &self.slots[*self.index.get(&e.to)?]);
+                let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
+                if (a.alpha * a.fx.alpha).min(b.alpha * b.fx.alpha) * fx.alpha <= 0.0 {
+                    return None;
+                }
+                let pins = self.edge_sides.get(&e.id).copied().unwrap_or_default();
+                let p = edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, pins);
+                Some((e.id.as_str(), p.start(), p.end()))
+            })
+            .collect()
+    }
+
+    /// Draws the grab handles of the selected edges, above the nodes: a ring in the
+    /// selection color on the background color, at each end. PX is world units per logical
+    /// pixel.
+    pub(super) fn draw_edge_handles(&self, cr: &Context, px: f64) -> Result<(), cairo::Error> {
+        let t = &self.theme;
+        for (_, p, q) in self.edge_handles(px) {
+            for c in [p, q] {
+                for (r, color) in [(END_PX + END_HALO_PX, t.background), (END_PX, t.selection), (END_PX - END_RING_PX, t.background)] {
+                    rgb(cr, color);
+                    cr.arc(c.0, c.1, r * px, 0.0, std::f64::consts::TAU);
+                    cr.fill()?;
+                }
+            }
         }
         Ok(())
     }
@@ -801,6 +858,37 @@ mod tests {
     }
 
     #[test]
+    fn grab_handles_at_the_ends_of_a_selected_edge() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.put_node(node("b", 300.0, 0.0));
+        s.put_edge(edge("e", "a", "b", EdgeKind::Arrow));
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        let view = View { x: -20.0, y: -20.0, zoom: 1.0 };
+        let at = |px: &[u32], x: f64, y: f64| px[(y + 20.0) as usize * 460 + (x + 20.0) as usize];
+        render(&mut s, 460, 100, view);
+        // An edge that is not selected has no handle.
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("node", "a".into(), "body")));
+        s.set_selection(HashSet::new(), ids(&["e"]));
+        let sel = render(&mut s, 460, 100, view);
+        // The handles are above the nodes, the rest of the edge as before.
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("edge", "e".into(), "from")));
+        assert_eq!(s.hit(303.0, 27.0, 0.0), Some(("edge", "e".into(), "to")));
+        assert_eq!(s.hit(200.0, 25.0, 0.0), Some(("edge", "e".into(), "")));
+        assert_eq!(s.hit(310.0, 25.0, 0.0), Some(("node", "b".into(), "body")));
+        // A ring in the selection color, the background color in its middle.
+        assert_eq!(at(&sel, 104.0, 25.0), 0xff2563eb);
+        assert_eq!(at(&sel, 100.0, 25.0), at(&sel, 200.0, 45.0));
+        // The handle follows a chosen side.
+        s.edge_sides.insert("e".into(), (None, Some(Side::Top)));
+        assert_eq!(s.hit(350.0, 1.0, 0.0), Some(("edge", "e".into(), "to")));
+        // An edge that does not draw has no handle.
+        s.set_edge_fx("e", "alpha", 0.0).unwrap();
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("node", "a".into(), "body")));
+        assert_eq!(s.hit(350.0, 1.0, 0.0), Some(("node", "b".into(), "body")));
+    }
+
+    #[test]
     fn pulse_moves_with_the_clock_only() {
         let mut s = Scene::default();
         s.put_node(node("a", 0.0, 0.0));
@@ -835,7 +923,7 @@ mod tests {
         let at = |px: &[u32], x: f64, y: f64| px[(y + 20.0) as usize * 460 + (x + 20.0) as usize];
         let mut link = Link {
             from: (100.0, 25.0), side0: Side::Right, to: (300.0, 25.0), side1: Some(Side::Left),
-            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0, ports: false,
+            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0, ports: false, reverse: false,
         };
         s.link = Some(link.clone());
         let valid = render(&mut s, 460, 100, view);
@@ -860,6 +948,15 @@ mod tests {
         assert_eq!(at(&dim, 350.0, -3.0), at(&plain, 350.0, -3.0));
         assert_ne!(at(&dim, 350.0, 40.0), at(&plain, 350.0, 40.0));
         assert!(!blue(at(&dim, 200.0, 25.0)) && at(&dim, 200.0, 25.0) != at(&plain, 200.0, 25.0));
+        // Reversed: the same line with the head at the start.
+        s.link = Some(Link { reverse: true, ..link.clone() });
+        assert_ne!(render(&mut s, 460, 100, view), dim);
+        let p = Link { reverse: true, ..link.clone() }.path();
+        let r = p.reversed();
+        assert!(near(r.start(), p.end()) && near(r.end(), p.start()));
+        let st = step((0.0, 0.0), (1.0, 0.0), (200.0, 80.0), (-1.0, 0.0));
+        assert!(st.segs().len() > 1 && st.reversed().reversed().segs() == st.segs());
+        assert!(near(st.reversed().segs()[0][0], (200.0, 80.0)));
         // A line that went back to its port draws nothing.
         s.link = Some(Link { to: (100.0, 25.0), target: None, ..link });
         assert_eq!(render(&mut s, 460, 100, view), plain);

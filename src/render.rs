@@ -2057,6 +2057,15 @@ impl Scene {
     /// The port and the resize handle have their pixel size at the zoom of the last frame.
     pub fn hit(&mut self, x: f64, y: f64, tol: f64) -> Option<(&'static str, String, &'static str)> {
         let px = self.pixel_scale / self.zoom;
+        // The grab handles of the selected edges are above the nodes.
+        let r = route::END_PX * px + tol;
+        for (id, p, q) in self.edge_handles(px) {
+            for (c, part) in [(q, "to"), (p, "from")] {
+                if (x - c.0).hypot(y - c.1) <= r {
+                    return Some(("edge", id.to_string(), part));
+                }
+            }
+        }
         for i in (0..self.slots.len()).rev() {
             let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
             if n.kind == NodeKind::Caption || fx.ghost {
@@ -3291,6 +3300,7 @@ impl Scene {
             add_head(cr, &p, head);
             cr.fill()?;
         }
+        self.draw_edge_handles(cr, px)?;
         self.draw_link(cr, view, px)?;
         cr.identity_matrix();
         self.draw_popover(cr, width, height, view)?;

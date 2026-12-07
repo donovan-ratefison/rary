@@ -340,6 +340,7 @@ On a board:
 | Drag a node | Move the selected nodes. They snap to the other nodes and guides show it: see [Guides and snapping](#guides-and-snapping). Alt held at the press turns the snap off. |
 | Drag a port (middle of a side of a selected or hovered card) to a node | Add an edge. Near a card, the end snaps to it. See [Linking](#linking). |
 | Ctrl at the release of a port drag on the background | Add a node there and an edge to it. |
+| Drag the handle of an end of a selected edge to a node | Move that end to the node, or to one of its ports. Escape or a release elsewhere leaves the edge as it was. See [Linking](#linking). |
 | Drag the handle (bottom right corner of a selected node) | Resize the node. The right and the bottom edges snap to the other nodes. |
 | Drag the background, or drag with the middle button | Pan. A fast drag glides on after the release. |
 | Shift+drag the background | Select the nodes in a frame. |
@@ -1313,10 +1314,25 @@ add an edge.
   `:to-side` in the same way; with it alone, the source leaves by its
   side that faces the target. Remove the keys to go back to the facing
   sides.
+- A selected edge has a grab handle at each end: a ring in the
+  selection color. Drag a handle to move that end. The edge shows as
+  the line in creation from its other end, and the cards take it as
+  for a new edge: the same card or another one, a port of the card or
+  its facing side. A release on a card that takes it moves the end
+  there: rary changes the `from` or `to` of the edge and its
+  `:from-side` or `:to-side` (kept for a port, removed elsewhere), in
+  one undo step and through `rary-update-edge`, so
+  `rary-change-functions` runs. A card that cannot take it (a loop on
+  the other end, or a second edge between the same two cards in the
+  same direction), the background and Escape leave the edge as it was:
+  the end goes back to its place. `rary-hit` gives `(edge ID from)` or
+  `(edge ID to)` on a handle; the context menu and a double click of
+  a handle are those of its edge.
 - `rary-edge-ports` (default `t`): set it to nil to keep no side. A
   drag from any port and a release on any port then make an edge
-  between the facing sides, and the target shows no ports. The edges
-  that have `:from-side` or `:to-side` keep them.
+  between the facing sides, and the target shows no ports. The drag
+  of a handle removes the side of the end that moves. The edges that
+  have `:from-side` or `:to-side` keep them.
 
 ## Edge styles
 
@@ -2242,7 +2258,9 @@ pattern (`dots`, `grid`, `cross`, `lines` or `none`); a key that is not
 given does not change, and `(rary-background)` returns the plist
 `(:color COLOR :pattern PATTERN)`. `(rary-set-edge-color COLOR)` sets
 the color of the selected edges, and `rary-add-edge` and
-`rary-update-edge` take the key `:color`. `rary-board-changed-hook`
+`rary-update-edge` take the key `:color`. `rary-update-edge` also
+takes `:from` and `:to`, a node ID: the edge moves its end to that
+node. `rary-board-changed-hook`
 runs after a change of the appearance or the background. The module
 functions are `rary-core-set-pattern` and `rary-core-set-edge-color`.
 

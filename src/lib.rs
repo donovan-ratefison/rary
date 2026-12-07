@@ -1579,14 +1579,14 @@ fn edge_ends<'e>(env: &'e Env, board: i64, from: String, to: String, sides: Valu
     env.vector((a.0, a.1, sa.name(), b.0, b.1, sb.name()))
 }
 
-/// Set the edge in creation LINK [X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT PORTS]
-/// (PORTS optional), or remove it with nil.
+/// Set the edge in creation LINK [X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT PORTS
+/// REVERSE] (PORTS and REVERSE optional), or remove it with nil.
 #[defun]
 fn set_link(board: i64, link: Option<Vector<'_>>) -> Result<()> {
     let l = link
         .map(|v| {
-            if !(10..=11).contains(&v.len()) {
-                return Err(Error::msg(format!("Link vector has length {}, not 10 or 11", v.len())));
+            if !(10..=12).contains(&v.len()) {
+                return Err(Error::msg(format!("Link vector has length {}, not 10 to 12", v.len())));
             }
             let p = [num(v.get(0)?)?, num(v.get(1)?)?, num(v.get(3)?)?, num(v.get(4)?)?, num(v.get(9)?)?];
             if !p.iter().all(|c| c.is_finite()) {
@@ -1602,6 +1602,7 @@ fn set_link(board: i64, link: Option<Vector<'_>>) -> Result<()> {
                 valid: v.get::<Value>(8)?.is_not_nil(),
                 amount: p[4].clamp(0.0, 1.0),
                 ports: v.len() > 10 && v.get::<Value>(10)?.is_not_nil(),
+                reverse: v.len() > 11 && v.get::<Value>(11)?.is_not_nil(),
             })
         })
         .transpose()?;
