@@ -112,7 +112,8 @@ pub(super) struct Last {
     decor: Vec<Decor>,
     hud: Vec<HudItem>,
     /// The ink boxes of the toolbar, the action bar, the popover, the link preview, the
-    /// selection frame, the edge in creation, the panel, the title pill, the empty hint and the guide.
+    /// grab handles of the selected edges, the selection frame, the edge in creation, the
+    /// panel, the title pill, the empty hint and the guide.
     overlays: Vec<Px>,
     /// The state and the boxes of the chrome (see `Scene::chrome_key`).
     chrome: Option<(panel::ChromeKey, Vec<Px>)>,
@@ -403,6 +404,13 @@ impl Scene {
                 sc.draw_link(cr, view, px)
             })?);
         }
+        // One box per grab handle: the handles of two far edges do not make a large box.
+        let r = (route::END_PX + route::END_HALO_PX) * s + PAD_PX;
+        for (_, p, q) in self.edge_handles(px) {
+            for c in [p, q] {
+                out.push(to_px([c.0, c.1, c.0, c.1], view, r));
+            }
+        }
         if let Some([x, y, rw, rh]) = self.overlay_rect {
             out.push(to_px([x.min(x + rw), y.min(y + rh), x.max(x + rw), y.max(y + rh)], view, s + PAD_PX));
         }
@@ -544,7 +552,7 @@ impl Scene {
                 let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
                 let alpha = (a.alpha * a.fx.alpha).min(b.alpha * b.fx.alpha) * fx.alpha;
                 if alpha > 0.0 {
-                    let side = self.edge_sides.get(&e.id).copied();
+                    let side = self.edge_sides.get(&e.id).copied().unwrap_or_default();
                     let p = match (a.fx.lift, b.fx.lift) {
                         (0.0, 0.0) => route::edge_path(&a.node, &b.node, e.kind, side),
                         _ => route::edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, side),
@@ -1081,6 +1089,23 @@ mod tests {
         for d in partial_equals_full(&mut s, changes) {
             assert!(d.is_some());
         }
+    }
+
+    #[test]
+    fn edge_handles_draw_partial_frames() {
+        let mut s = board();
+        let changes = vec![
+            step(|s| s.set_selection(HashSet::new(), ["e1".to_string(), "long".to_string()].into())),
+            step(|s| assert!(s.move_node("n2", 505.0, 60.0))),
+            step(|s| s.set_node_fx("n1", "lift", 0.8).unwrap()),
+            step(|s| s.set_edge_fx("e1", "alpha", 0.0).unwrap()),
+            step(|s| s.set_edge_fx("e1", "alpha", 1.0).unwrap()),
+            step(|s| s.set_selection(HashSet::new(), HashSet::new())),
+        ];
+        let d = partial_equals_full(&mut s, changes);
+        assert!(d.iter().all(|d| d.is_some()));
+        // The handles of the long edge are two small boxes, not the box of the edge.
+        assert!(area(d[0].as_ref().unwrap()) < (W * H) as i64 / 4);
     }
 
     #[test]

@@ -504,8 +504,8 @@ pub struct Scene {
     pub overlay_line: Option<[f64; 4]>,
     /// Edge in creation with its target (`rary-core-set-link`).
     pub link: Option<route::Link>,
-    /// The source side that the user chose, by edge ID. `set_edges` empties it.
-    pub edge_sides: HashMap<String, Side>,
+    /// The source and target sides that the user chose, by edge ID. `set_edges` empties it.
+    pub edge_sides: HashMap<String, route::Pins>,
     /// True when the `flow` edges draw a pulse in place of the dashes.
     pub flow_pulse: bool,
     /// Rectangles below the edges and nodes, in order. When there are some, the dots are not drawn.
@@ -2057,6 +2057,15 @@ impl Scene {
     /// The port and the resize handle have their pixel size at the zoom of the last frame.
     pub fn hit(&mut self, x: f64, y: f64, tol: f64) -> Option<(&'static str, String, &'static str)> {
         let px = self.pixel_scale / self.zoom;
+        // The grab handles of the selected edges are above the nodes.
+        let r = route::END_PX * px + tol;
+        for (id, p, q) in self.edge_handles(px) {
+            for (c, part) in [(q, "to"), (p, "from")] {
+                if (x - c.0).hypot(y - c.1) <= r {
+                    return Some(("edge", id.to_string(), part));
+                }
+            }
+        }
         for i in (0..self.slots.len()).rev() {
             let (n, fx) = (&self.slots[i].node, self.slots[i].fx);
             if n.kind == NodeKind::Caption || fx.ghost {
@@ -2102,7 +2111,7 @@ impl Scene {
         let mut best: Option<(f64, &Edge)> = None;
         for e in &self.edges {
             let (Some(a), Some(b)) = (self.node(&e.from), self.node(&e.to)) else { continue };
-            let p = route::edge_path(a, b, e.kind, self.edge_sides.get(&e.id).copied());
+            let p = route::edge_path(a, b, e.kind, self.edge_sides.get(&e.id).copied().unwrap_or_default());
             let on_label = self.label_box(e, &p).is_some_and(|[lx, ly, lw, lh]| inside(x, y, lx, ly, lw, lh));
             let Some(d) = (if on_label { Some(0.0) } else { p.distance((x, y), tol) }) else { continue };
             if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
@@ -2759,7 +2768,7 @@ impl Scene {
             if alpha <= 0.0 {
                 continue;
             }
-            let side = if self.edge_sides.is_empty() { None } else { self.edge_sides.get(&e.id).copied() };
+            let side = if self.edge_sides.is_empty() { (None, None) } else { self.edge_sides.get(&e.id).copied().unwrap_or_default() };
             let p = match (a.fx.lift, b.fx.lift) {
                 (0.0, 0.0) => route::edge_path(&a.node, &b.node, e.kind, side),
                 _ => route::edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, side),
@@ -3291,6 +3300,7 @@ impl Scene {
             add_head(cr, &p, head);
             cr.fill()?;
         }
+        self.draw_edge_handles(cr, px)?;
         self.draw_link(cr, view, px)?;
         cr.identity_matrix();
         self.draw_popover(cr, width, height, view)?;

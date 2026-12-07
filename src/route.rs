@@ -20,6 +20,13 @@ const PULSE_W_PX: f64 = 3.0;
 const RING_GAP_PX: f64 = 3.0;
 const RING_PX: f64 = 1.5;
 const DIM_ALPHA: f64 = 0.45;
+/// Opacity of the ports of a valid target that takes a drop on a port.
+const PORTS_ALPHA: f64 = 0.5;
+/// Radius of the grab handle at each end of a selected edge, the width of its ring and of
+/// the ring in the background color around it, in logical pixels.
+pub const END_PX: f64 = 5.5;
+const END_RING_PX: f64 = 2.0;
+pub const END_HALO_PX: f64 = 1.5;
 /// Most segments of a path: 5 straight parts and 4 corners.
 const MAX: usize = 9;
 /// Control point distance of a quarter circle drawn as one cubic, for a radius of 1.
@@ -150,6 +157,15 @@ impl Route {
 
     pub fn start(&self) -> P {
         self.segs[0][0]
+    }
+
+    /// The same path from its end to its start.
+    pub fn reversed(&self) -> Route {
+        let mut r = *self;
+        for (i, c) in self.segs().iter().rev().enumerate() {
+            r.segs[i] = [c[3], c[2], c[1], c[0]];
+        }
+        r
     }
 
     pub fn end(&self) -> P {
@@ -292,12 +308,20 @@ impl Route {
     }
 }
 
-/// The sides of an edge from A to B. FROM is the side of A that the user chose, or None
-/// for the facing sides of `sides`. With FROM, B gets its side that faces the anchor of A.
-pub fn ends(a: &Node, b: &Node, from: Option<Side>) -> (Side, Side) {
-    match from {
-        None => sides(a, b),
-        Some(s) => (s, facing(anchor(a, s).0, s, b.x, b.y, b.w, b.h)),
+/// The sides of an edge that the user chose: the side of the source and the side of the
+/// target, None where the geometry chooses (see `ends`).
+pub type Pins = (Option<Side>, Option<Side>);
+
+/// The sides of an edge from A to B. PINS are the sides that the user chose: with none, the
+/// facing sides of `sides`. With the side of A only, B gets its side that faces the anchor
+/// of A, and with the side of B only, A gets its side that faces the anchor of B. Both
+/// sides stay as they are.
+pub fn ends(a: &Node, b: &Node, pins: Pins) -> (Side, Side) {
+    match pins {
+        (None, None) => sides(a, b),
+        (Some(s), None) => (s, facing(anchor(a, s).0, s, b.x, b.y, b.w, b.h)),
+        (None, Some(t)) => (facing(anchor(b, t).0, t, a.x, a.y, a.w, a.h), t),
+        (Some(s), Some(t)) => (s, t),
     }
 }
 
@@ -424,12 +448,13 @@ fn round(pts: &[P]) -> Route {
     path
 }
 
-/// The path of an edge of KIND from A to B. FROM is the side of A that the user chose.
-pub fn edge_path(a: &Node, b: &Node, kind: EdgeKind, from: Option<Side>) -> Route {
-    if kind != EdgeKind::Step && from.is_none() {
+/// The path of an edge of KIND from A to B. PINS are the sides that the user chose (see
+/// `ends`).
+pub fn edge_path(a: &Node, b: &Node, kind: EdgeKind, pins: Pins) -> Route {
+    if kind != EdgeKind::Step && pins == (None, None) {
         return Route::curve(curve(a, b));
     }
-    let (sa, sb) = ends(a, b, from);
+    let (sa, sb) = ends(a, b, pins);
     let ((p0, n0), (p3, n3)) = (anchor(a, sa), anchor(b, sb));
     if kind == EdgeKind::Step { step(p0, n0, p3, n3) } else { Route::curve(curve_between(p0, n0, p3, n3)) }
 }
@@ -474,6 +499,11 @@ pub struct Link {
     pub target: Option<String>,
     pub valid: bool,
     pub amount: f64,
+    /// True when a valid target shows its ports: a drop on one ends the edge there.
+    pub ports: bool,
+    /// True when the arrow head is at the start: the end is the source of the edge (the
+    /// drag of the source end of an edge).
+    pub reverse: bool,
 }
 
 impl Link {
@@ -501,8 +531,8 @@ impl Scene {
         let Some(link) = self.link.clone() else { return Ok(()) };
         let t = self.theme.clone();
         let k = link.amount.clamp(0.0, 1.0);
-        let target = link.target.as_deref().and_then(|id| self.node(id)).map(|n| (n.x, n.y, n.w, n.h));
-        if let Some((x, y, w, h)) = target {
+        let target = link.target.as_deref().and_then(|id| self.node(id)).map(|n| (n.x, n.y, n.w, n.h, n.kind));
+        if let Some((x, y, w, h, kind)) = target {
             let z = view.zoom;
             let r = (RADIUS * z).min(w.min(h) * z / 2.0).floor() / z;
             if link.valid && k > 0.0 {
@@ -519,6 +549,9 @@ impl Scene {
                 rgba(cr, t.selection, k);
                 cr.set_line_width(RING_PX * px);
                 cr.stroke()?;
+                if link.ports && matches!(kind, NodeKind::Card | NodeKind::Text | NodeKind::Frame) {
+                    draw_ports(cr, [x, y, w, h], PORT_PX * px, 1.5 * px, t.background, t.selection, PORTS_ALPHA * k)?;
+                }
                 if let Some(s) = link.side1 {
                     let back = Node { x, y, w, h, ..Node::empty() };
                     let (p, _) = anchor(&back, s);
@@ -536,7 +569,7 @@ impl Scene {
                 cr.fill()?;
             }
         }
-        let path = link.path();
+        let path = if link.reverse { link.path().reversed() } else { link.path() };
         let chord = len(sub(path.end(), path.start()));
         if chord < 0.5 * px {
             return Ok(());
@@ -555,6 +588,46 @@ impl Scene {
         if let Some(len) = head {
             path.add_head(cr, len);
             cr.fill()?;
+        }
+        Ok(())
+    }
+
+    /// The ends of each selected edge that draws, with its ID: the start and the end of its
+    /// path, where its grab handles are. PX is world units per logical pixel (the lift of a
+    /// node moves the end of its edges).
+    pub(super) fn edge_handles(&self, px: f64) -> Vec<(&str, P, P)> {
+        if self.selected_edges.is_empty() {
+            return Vec::new();
+        }
+        self.edges
+            .iter()
+            .filter(|e| self.selected_edges.contains(&e.id))
+            .filter_map(|e| {
+                let (a, b) = (&self.slots[*self.index.get(&e.from)?], &self.slots[*self.index.get(&e.to)?]);
+                let fx = self.edge_fx.get(&e.id).copied().unwrap_or_default();
+                if (a.alpha * a.fx.alpha).min(b.alpha * b.fx.alpha) * fx.alpha <= 0.0 {
+                    return None;
+                }
+                let pins = self.edge_sides.get(&e.id).copied().unwrap_or_default();
+                let p = edge_path(&lifted(&a.node, a.fx, px), &lifted(&b.node, b.fx, px), e.kind, pins);
+                Some((e.id.as_str(), p.start(), p.end()))
+            })
+            .collect()
+    }
+
+    /// Draws the grab handles of the selected edges, above the nodes: a ring in the
+    /// selection color on the background color, at each end. PX is world units per logical
+    /// pixel.
+    pub(super) fn draw_edge_handles(&self, cr: &Context, px: f64) -> Result<(), cairo::Error> {
+        let t = &self.theme;
+        for (_, p, q) in self.edge_handles(px) {
+            for c in [p, q] {
+                for (r, color) in [(END_PX + END_HALO_PX, t.background), (END_PX, t.selection), (END_PX - END_RING_PX, t.background)] {
+                    rgb(cr, color);
+                    cr.arc(c.0, c.1, r * px, 0.0, std::f64::consts::TAU);
+                    cr.fill()?;
+                }
+            }
         }
         Ok(())
     }
@@ -667,8 +740,8 @@ mod tests {
             (node("b", 60.0, 250.0), Side::Bottom, Side::Top),
             (node("b", -60.0, -250.0), Side::Top, Side::Bottom),
         ] {
-            assert_eq!(ends(&a, &b, None), (sa, sb));
-            let p = edge_path(&a, &b, EdgeKind::Step, None);
+            assert_eq!(ends(&a, &b, (None, None)), (sa, sb));
+            let p = edge_path(&a, &b, EdgeKind::Step, (None, None));
             assert!(near(p.start(), anchor(&a, sa).0) && near(p.end(), anchor(&b, sb).0));
             let first = p.segs()[0];
             let last = p.segs()[p.segs().len() - 1];
@@ -679,10 +752,10 @@ mod tests {
             assert!(radii.iter().all(|r| (r - STEP_RADIUS).abs() < 1e-9));
         }
         // On one line: a straight path with no corner.
-        let p = edge_path(&a, &node("b", 300.0, 0.0), EdgeKind::Step, None);
+        let p = edge_path(&a, &node("b", 300.0, 0.0), EdgeKind::Step, (None, None));
         assert_eq!(p.segs().len(), 1);
         // A short side step makes smaller corners.
-        let radii = check_step(&edge_path(&a, &node("b", 300.0, 8.0), EdgeKind::Step, None));
+        let radii = check_step(&edge_path(&a, &node("b", 300.0, 8.0), EdgeKind::Step, (None, None)));
         assert!(radii.iter().all(|r| (r - 4.0).abs() < 1e-9), "{radii:?}");
     }
 
@@ -690,21 +763,45 @@ mod tests {
     fn step_with_a_chosen_source_side() {
         let (a, b) = (node("a", 0.0, 0.0), node("b", 300.0, 0.0));
         // From the top of A to B at the right: up, right, down into the left side of B.
-        assert_eq!(ends(&a, &b, Some(Side::Top)), (Side::Top, Side::Left));
-        let p = edge_path(&a, &b, EdgeKind::Step, Some(Side::Top));
+        assert_eq!(ends(&a, &b, (Some(Side::Top), None)), (Side::Top, Side::Left));
+        let p = edge_path(&a, &b, EdgeKind::Step, (Some(Side::Top), None));
         check_step(&p);
         assert!(near(p.start(), (50.0, 0.0)) && near(p.end(), (300.0, 25.0)));
         let [_, y0, _, _] = p.bbox();
         assert!((y0 + STEP_OFFSET).abs() < 1e-9, "it goes up first");
         // From the right side to B at the right: the facing side, as with no choice.
-        assert_eq!(ends(&a, &b, Some(Side::Right)), (Side::Right, Side::Left));
+        assert_eq!(ends(&a, &b, (Some(Side::Right), None)), (Side::Right, Side::Left));
         // A curve from a chosen side leaves along its normal.
-        let c = edge_path(&a, &b, EdgeKind::Arrow, Some(Side::Bottom));
+        let c = edge_path(&a, &b, EdgeKind::Arrow, (Some(Side::Bottom), None));
         let s = c.segs()[0];
         assert!(near(s[0], (50.0, 50.0)) && s[1].0 == 50.0 && s[1].1 > 50.0);
         // The same sides: the old curve, point for point.
         let old = curve(&a, &b);
-        assert_eq!(edge_path(&a, &b, EdgeKind::Arrow, None).segs(), &[old]);
+        assert_eq!(edge_path(&a, &b, EdgeKind::Arrow, (None, None)).segs(), &[old]);
+    }
+
+    #[test]
+    fn chosen_target_side_and_both_sides() {
+        let (a, b, c) = (node("a", 0.0, 0.0), node("b", 300.0, 0.0), node("c", 0.0, 200.0));
+        // Into the top of B at the right: A leaves by its side that faces the top anchor.
+        assert_eq!(ends(&a, &b, (None, Some(Side::Top))), (Side::Right, Side::Top));
+        // Into the left side of B: the facing sides, as with no choice.
+        assert_eq!(ends(&a, &b, (None, Some(Side::Left))), (Side::Right, Side::Left));
+        // Into the bottom of C below A: A leaves by a side across, toward the anchor.
+        assert_eq!(ends(&a, &c, (None, Some(Side::Bottom))), (Side::Left, Side::Bottom));
+        // A curve into a chosen side comes in against its normal.
+        let p = edge_path(&a, &b, EdgeKind::Arrow, (None, Some(Side::Top)));
+        let s = p.segs()[0];
+        assert!(near(s[0], (100.0, 25.0)) && near(s[3], (350.0, 0.0)));
+        assert!(s[2].0 == 350.0 && s[2].1 < 0.0);
+        // Both sides stay as they are, also when they face away.
+        assert_eq!(ends(&a, &b, (Some(Side::Top), Some(Side::Bottom))), (Side::Top, Side::Bottom));
+        assert_eq!(ends(&a, &b, (Some(Side::Left), Some(Side::Right))), (Side::Left, Side::Right));
+        let p = edge_path(&a, &b, EdgeKind::Step, (Some(Side::Top), Some(Side::Bottom)));
+        check_step(&p);
+        assert!(near(p.start(), (50.0, 0.0)) && near(p.end(), (350.0, 50.0)));
+        let [_, y0, _, y1] = p.bbox();
+        assert!((y0 + STEP_OFFSET).abs() < 1e-9 && (y1 - 50.0 - STEP_OFFSET).abs() < 1e-9, "up out of A, up into B");
     }
 
     #[test]
@@ -718,7 +815,7 @@ mod tests {
         // The point at the middle of a Bezier curve between the same anchors is not on the step.
         let mid = bezier(&curve(s.node("a").unwrap(), s.node("b").unwrap()), 0.3);
         assert_eq!(s.hit(mid.0, mid.1, 3.0), None);
-        let p = edge_path(s.node("a").unwrap(), s.node("b").unwrap(), EdgeKind::Step, None);
+        let p = edge_path(s.node("a").unwrap(), s.node("b").unwrap(), EdgeKind::Step, (None, None));
         let m = p.middle();
         assert!(p.distance(m, 1.0).unwrap() < 0.01, "the label point is on the path");
         assert!(near(m, (200.0, 125.0)), "{m:?}");
@@ -761,6 +858,37 @@ mod tests {
     }
 
     #[test]
+    fn grab_handles_at_the_ends_of_a_selected_edge() {
+        let mut s = Scene::default();
+        s.put_node(node("a", 0.0, 0.0));
+        s.put_node(node("b", 300.0, 0.0));
+        s.put_edge(edge("e", "a", "b", EdgeKind::Arrow));
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        let view = View { x: -20.0, y: -20.0, zoom: 1.0 };
+        let at = |px: &[u32], x: f64, y: f64| px[(y + 20.0) as usize * 460 + (x + 20.0) as usize];
+        render(&mut s, 460, 100, view);
+        // An edge that is not selected has no handle.
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("node", "a".into(), "body")));
+        s.set_selection(HashSet::new(), ids(&["e"]));
+        let sel = render(&mut s, 460, 100, view);
+        // The handles are above the nodes, the rest of the edge as before.
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("edge", "e".into(), "from")));
+        assert_eq!(s.hit(303.0, 27.0, 0.0), Some(("edge", "e".into(), "to")));
+        assert_eq!(s.hit(200.0, 25.0, 0.0), Some(("edge", "e".into(), "")));
+        assert_eq!(s.hit(310.0, 25.0, 0.0), Some(("node", "b".into(), "body")));
+        // A ring in the selection color, the background color in its middle.
+        assert_eq!(at(&sel, 104.0, 25.0), 0xff2563eb);
+        assert_eq!(at(&sel, 100.0, 25.0), at(&sel, 200.0, 45.0));
+        // The handle follows a chosen side.
+        s.edge_sides.insert("e".into(), (None, Some(Side::Top)));
+        assert_eq!(s.hit(350.0, 1.0, 0.0), Some(("edge", "e".into(), "to")));
+        // An edge that does not draw has no handle.
+        s.set_edge_fx("e", "alpha", 0.0).unwrap();
+        assert_eq!(s.hit(99.0, 25.0, 0.0), Some(("node", "a".into(), "body")));
+        assert_eq!(s.hit(350.0, 1.0, 0.0), Some(("node", "b".into(), "body")));
+    }
+
+    #[test]
     fn pulse_moves_with_the_clock_only() {
         let mut s = Scene::default();
         s.put_node(node("a", 0.0, 0.0));
@@ -795,7 +923,7 @@ mod tests {
         let at = |px: &[u32], x: f64, y: f64| px[(y + 20.0) as usize * 460 + (x + 20.0) as usize];
         let mut link = Link {
             from: (100.0, 25.0), side0: Side::Right, to: (300.0, 25.0), side1: Some(Side::Left),
-            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0,
+            kind: EdgeKind::Arrow, target: Some("b".into()), valid: true, amount: 1.0, ports: false, reverse: false,
         };
         s.link = Some(link.clone());
         let valid = render(&mut s, 460, 100, view);
@@ -804,6 +932,13 @@ mod tests {
         assert!(blue(at(&valid, 200.0, 25.0)));
         assert_ne!(at(&valid, 350.0, -3.0), at(&plain, 350.0, -3.0), "ring");
         assert_eq!(at(&valid, 300.0, 22.0), 0xff2563eb, "dot");
+        // With the ports: a pale disc on the top of B, the dot stays.
+        s.link = Some(Link { ports: true, ..link.clone() });
+        let ports = render(&mut s, 460, 100, view);
+        assert_eq!(at(&valid, 350.0, 2.0), at(&plain, 350.0, 2.0));
+        assert_ne!(at(&ports, 350.0, 2.0), at(&plain, 350.0, 2.0), "port");
+        assert_ne!(at(&ports, 350.0, 2.0), 0xff2563eb, "half opacity");
+        assert_eq!(at(&ports, 300.0, 22.0), 0xff2563eb, "dot");
         // Not valid: no ring, no dot, a dim on B, and a muted line.
         link.valid = false;
         link.side1 = None;
@@ -813,6 +948,15 @@ mod tests {
         assert_eq!(at(&dim, 350.0, -3.0), at(&plain, 350.0, -3.0));
         assert_ne!(at(&dim, 350.0, 40.0), at(&plain, 350.0, 40.0));
         assert!(!blue(at(&dim, 200.0, 25.0)) && at(&dim, 200.0, 25.0) != at(&plain, 200.0, 25.0));
+        // Reversed: the same line with the head at the start.
+        s.link = Some(Link { reverse: true, ..link.clone() });
+        assert_ne!(render(&mut s, 460, 100, view), dim);
+        let p = Link { reverse: true, ..link.clone() }.path();
+        let r = p.reversed();
+        assert!(near(r.start(), p.end()) && near(r.end(), p.start()));
+        let st = step((0.0, 0.0), (1.0, 0.0), (200.0, 80.0), (-1.0, 0.0));
+        assert!(st.segs().len() > 1 && st.reversed().reversed().segs() == st.segs());
+        assert!(near(st.reversed().segs()[0][0], (200.0, 80.0)));
         // A line that went back to its port draws nothing.
         s.link = Some(Link { to: (100.0, 25.0), target: None, ..link });
         assert_eq!(render(&mut s, 460, 100, view), plain);

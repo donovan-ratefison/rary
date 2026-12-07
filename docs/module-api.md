@@ -104,7 +104,7 @@ Edge vector: `[ID FROM-ID TO-ID LABEL KIND]`
 | `(rary-core-set-caption-style BOARD STYLE)` | Set the look of the `"caption"` nodes. See "Captions" below. |
 | `(rary-core-set-hud-style BOARD OUTLINE WIDTH)` | Set the outline of the HUD texts. See "HUD" below. |
 | `(rary-core-set-text-min-px BOARD PX)` | Text smaller than PX logical pixels on the screen shows as placeholder bars. PX is a number from 0 to 100, default 7. |
-| `(rary-core-set-edge-side BOARD ID SIDE)` | Set the source side of edge ID: `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides. The target gets its side that faces the anchor of the source (see "Drawing"). `put-edge` keeps the side, `set-edges` sets all edges back to nil. An unknown ID or side is an error. |
+| `(rary-core-set-edge-side BOARD ID SIDES)` | Set the sides of edge ID. SIDES is the source side, `"left"`, `"right"`, `"top"` or `"bottom"`, or nil for the facing sides: the target gets its side that faces the anchor of the source (see "Drawing"). Or SIDES is a vector `[FROM-SIDE TO-SIDE]` of side names or nils: the source side and the target side, and a nil side faces the anchor of the other side. `put-edge` keeps the sides, `set-edges` sets all edges back to nil. An unknown ID or side, or a vector that does not have 2 elements, is an error. |
 | `(rary-core-set-link BOARD LINK)` | Set the edge in creation and its target, or remove it with nil. See "Link preview" below. |
 | `(rary-core-set-flow-style BOARD STYLE)` | `"dashes"` (default): the `"flow"` edges have moving dashes. `"pulse"`: a solid track at 0.3 opacity and short pulses (22 logical pixels, 3 wide, round ends, every 260 logical pixels) in the selection color that go from the source to the target at 130 logical pixels per second of the board clock. Another STYLE is an error. |
 | `(rary-core-set-exact-colors BOARD FLAG)` | When FLAG is nil (default), a `"card"` with a COLOR shows a dark tone of its color in a dark theme (see "Look"). Non-nil shows the colors as they are. |
@@ -948,13 +948,21 @@ Look (all colors come from the theme, so light and dark themes both work):
   larger gap (right to left, bottom to top, and the reverse), as a Bezier
   curve. With a source side (`rary-core-set-edge-side`), the edge leaves
   that side, and the target side is the opposite side when it is ahead of
-  the source anchor, else the side across that faces it. A `"step"` edge
+  the source anchor, else the side across that faces it. With a target
+  side only, the edge goes into that side, and the source side faces the
+  target anchor in the same way. With both sides, the edge leaves and
+  enters these sides. A `"step"` edge
   goes on a path of horizontal and vertical parts: it leaves its source
   side and goes into its target side at a right angle, with straight parts
   of 20 world units out of the sides, a turn in the middle between facing
   sides, and corners with a radius of 10 world units (less when a part is
   shorter). `"arrow"`, `"dashed"`, `"flow"` and `"step"` have an arrow
-  head at the target. A selected edge, and an edge of a selected node, draws
+  head at the target. A selected edge has a grab handle at each end of its
+  path, above the nodes: a disc in the background color of radius 7
+  logical pixels, a ring in the selection color of radius 5.5 and width
+  2, and the background color inside. An edge with an alpha effect of 0
+  (see "Effects"), or between nodes that do not draw, has no handle.
+  A selected edge, and an edge of a selected node, draws
   in the selection color. The label is at the middle of the curve (t = 0.5) or of the length of a step path, in a
   rounded box on the background color. The label text is centered and wraps
   at word boundaries in at most 260 world units, on at most 4 lines. A longer
@@ -1041,7 +1049,7 @@ Look (all colors come from the theme, so light and dark themes both work):
 | `(rary-core-text-height BOARD ID)` | The height in world units that node ID needs to show all its title and body at its current width. With this height, the draw shows all the body at every zoom. For a node of kind `"image"`, H. For a node of kind `"caption"`, the height of its text. |
 | `(rary-core-text-index-at BOARD ID X Y)` | The character index (0-based, in the body text without the markup tags) under the world point X, Y, or nil when the point is not on body text. Always nil for a `"frame"`, an `"image"` and a `"caption"`. |
 | `(rary-core-bounds BOARD)` | The bounding box `[X Y W H]` of all nodes (floats), or nil for a board without nodes. |
-| `(rary-core-edge-ends BOARD FROM TO SIDE)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with the source side SIDE (a side name, or nil for the facing sides). The draw uses the same anchors. |
+| `(rary-core-edge-ends BOARD FROM TO SIDES)` | `[X0 Y0 SIDE0 X1 Y1 SIDE1]`: the anchors and the side names of an edge from node FROM to node TO, with SIDES as in `set-edge-side` (a source side name, nil for the facing sides, or `[FROM-SIDE TO-SIDE]`). The draw uses the same anchors. |
 | `(rary-core-part-box BOARD PART KEY)` | The canvas box `[X0 Y0 X1 Y1]` (floats, canvas pixels) of a part of the last render, or nil when the last render did not draw it (and before the first render). PART `"toolbar"` with KEY a button key string, `"popover"` with KEY a button key string, or `"panel"` with KEY `[PART N I]` as `rary-core-hit` gives it. The guide of a film uses it to find the target of the pointer. Another PART is an error. |
 | `(rary-core-minimap-hit BOARD PX PY)` | For the pixel PX, PY of the last render, the world point `[X Y]` (floats) that the minimap shows there, or nil when the pixel is outside the minimap panel, the minimap is off, or the board has no nodes. A pixel in the panel but outside the box of the nodes and the view gives a world point outside that box, so a drag can go on to the edge of the panel. |
 
@@ -1056,6 +1064,7 @@ on the toast of the last render.
 | `"node"` | `"port"` | The point is on a link port (the middle of a side) of a selected node, or of a node whose port hint shows. A drag from the port makes an edge. |
 | `"node"` | `"resize"` | The point is on the resize handle of a selected node (bottom right corner). |
 | `"edge"` | `""` | The point is at TOLERANCE world units or less from the edge, or in the box of its label when the labels show. |
+| `"edge"` | `"from"` or `"to"` | The point is on the grab handle of the start or of the end of a selected edge. |
 | `"popover"` | KEY or `""` | The point is on the popover of the last render: on the button KEY, or on the rest of the card. The space between the card and the node is a part of the card. ID is the node ID of the popover. |
 | `"actions"` | KEY or `""` | The point is on the action bar of the last render: on the button KEY, or on the rest of the bar. The 4 logical pixels below a bar above its node are a part of the bar (the 6 next pixels are for the top port of the node). ID is the node ID of the bar. |
 | `"toast"` | (none) | `["toast" PART]`: PART `"action"` on the text button, `""` on the rest of the toast. |
@@ -1063,7 +1072,7 @@ on the toast of the last render.
 | `"title"` | (none) | `["title"]`: the point is on the board title pill of the last render. |
 | `"toolbar"` | (none) | `["toolbar" KEY]`: the point is on the toolbar of the last render, on the button KEY, or KEY is `""` on the rest of the bar (a separator and a button `"off"` included). The tip is not a part of the toolbar. |
 
-The toast wins over all other elements, then the panel, the toolbar, the board title, the action bar and the popover. A port and a resize handle exist
+The toast wins over all other elements, then the panel, the toolbar, the board title, the action bar and the popover, then the grab handles of the edges (above the nodes). A port and a resize handle exist
 only on a selected node that is not of kind `"image"`. A port also exists on
 a `"card"` or `"text"` node with a `"port"` effect of 0.5 or more (see
 "Effects"), and a node with the `"ghost"` effect is never hit. Their size is in
@@ -1077,7 +1086,8 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
 
 `(rary-core-set-link BOARD LINK)`
 
-- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`.
+- LINK: nil (remove it) or `[X0 Y0 SIDE0 X1 Y1 SIDE1 KIND TARGET VALID AMOUNT]`,
+  with the optional elements PORTS and REVERSE at the end.
 - X0, Y0: the start, a port. SIDE0: its side name (not nil).
 - X1, Y1: the end. SIDE1: the side of the target that the end goes into, or
   nil for a free end. A free end of a curve points at X1, Y1. A free end of
@@ -1091,9 +1101,14 @@ of kind `"caption"` is never hit: the point reaches the elements below it.
 - A valid target has a soft glow and a ring of 1.5 logical pixels, 3 logical
   pixels outside its box, in the selection color with the opacity AMOUNT, and
   a dot at the anchor of SIDE1 with a radius from 0.4 to 1 times the port
-  radius as AMOUNT grows. A target that is not valid has a dim: a fill in the
+  radius as AMOUNT grows. With PORTS non-nil, a valid target of kind
+  `"card"`, `"text"` or `"frame"` also shows its four ports (as on a
+  selected node) with the opacity 0.5 x AMOUNT, below the dot. A target that is not valid has a dim: a fill in the
   background color with the opacity 0.45 x AMOUNT, and the line is the
   selection color mixed with the edge color by AMOUNT.
+- REVERSE non-nil: the arrow head is at the start X0, Y0 in place of the
+  end (the same path from its end to its start), for the drag of the
+  source end of an edge.
 - The line is in the selection color with round ends. It draws above the
   nodes and the front decor, with the overlay.
 - An error for a bad vector length, a number that is not finite or a bad
