@@ -23,7 +23,7 @@ Emacs 32 with the canvas image type; the install script builds one.
 **Install.** In an Emacs 32 with canvas, run
 `(package-vc-install "https://github.com/donovan-ratefison/rary")`,
 then `M-x rary-install-module`: it downloads the module of the
-[v0.2.0 release](https://github.com/donovan-ratefison/rary/releases/tag/v0.2.0)
+[v0.3.0 release](https://github.com/donovan-ratefison/rary/releases/tag/v0.3.0)
 and checks its SHA-256 sum. No Emacs with canvas yet: see
 [Install](#install).
 
@@ -223,7 +223,7 @@ ways to get it:
 - `M-x rary-install-module` downloads the prebuilt module of the
   GitHub release `v` + the package version (for example
   `rary-core-x86_64-linux-gnu.so` and its `.sha256` file from release
-  `v0.2.0`). It checks the SHA-256 sum before it installs the file.
+  `v0.3.0`). It checks the SHA-256 sum before it installs the file.
   The prebuilt module needs glibc 2.30 or later (Debian 11, Ubuntu
   20.04 and later). Only GNU/Linux on x86_64 has a prebuilt module.
 
@@ -302,7 +302,7 @@ containers.
 - `Cannot load the rary-core module: it is not built.` The package has
   no module yet. Run `M-x rary-build-module` or
   `M-x rary-install-module`.
-- `HTTP status 404. The release v0.2.0 has no module ... yet.` No
+- `HTTP status 404. The release v0.3.0 has no module ... yet.` No
   release has a prebuilt module for this version. Run
   `M-x rary-build-module`.
 - A black board. The Emacs is a master build after `c9f0656d47`. Use
