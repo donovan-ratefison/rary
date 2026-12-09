@@ -5,6 +5,11 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `rary-search` (`C-s`, and `isearch-forward` remapped on a board): an incremental search of the title and the text of the nodes. At each change of the input, it selects the first node in reading order that contains the string (the rows from top to bottom, each row from left to right, with 40 world units of tolerance on the top of a row) and reveals it. The end of the minibuffer shows the match count and the label of the match, for example ` [2/5] Fix the parser`, or ` [no match]`. In the minibuffer, `C-s` and `C-r` go to the next and the previous match with a wrap, and with an empty input they use the last search string (`rary-search-history`). `RET` keeps the match selected; `C-g` puts back the selection and the view. The case follows `case-fold-search` and the upper-case rule of Isearch. `rary-search-backward` (`C-r`) starts at the last match. The background context menu has the item "Search the board...".
+- `rary-echo-selection` (default t): when the selection changes to one node, the echo area shows its title, or the first non-empty line of its text; for two or more nodes, "N selected". A screen reader such as Emacspeak reads it. The text does not go to the `*Messages*` buffer, and the search and the drags show no echo.
+
 ### Fixed
 
 - A board shows no line numbers, also with `global-display-line-numbers-mode` on. Before, the line numbers took a part of the window width, and the right part of the canvas went outside the window.

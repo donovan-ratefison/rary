@@ -540,7 +540,7 @@
       ;; Background menu: no clipboard, no kill, no redo.
       (let ((m (rary-context-menu nil 10 20)))
         (should (equal (rary-test--keys m)
-                       '(new-node paste paste-text sep-view select-all fit-view layout minimap
+                       '(new-node paste paste-text sep-view select-all search fit-view layout minimap
                          appearance background undo redo)))
         (should-not (rary-test--enabled m 'paste))
         (should-not (rary-test--enabled m 'paste-text))

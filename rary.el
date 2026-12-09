@@ -623,6 +623,16 @@ call `rary-refresh-theme' in the open boards."
   "Maximum number of undo steps of a board."
   :type 'natnum)
 
+(defcustom rary-echo-selection t
+  "Non-nil means that the echo area tells the selected node.
+When the selection changes to one node, the echo area shows its title,
+or the first line of its text when it has no title.  For two or more
+nodes, it shows \"N selected\".  A screen reader such as Emacspeak
+reads the echo area, so a user can follow the selection without the
+image.  The text does not go to the *Messages* buffer.  `rary-search'
+and a drag show no echo."
+  :type 'boolean)
+
 (defcustom rary-new-node-function #'rary-new-node-default
   "Function that adds a new node and returns its ID.
 `rary-new-node' calls it with the world point X, Y for the node.
@@ -4519,6 +4529,7 @@ not change the board."
                    (and (ignore-errors (current-kill 0 t)) t))
        (rary--item map 'sep-view "--" nil)
        (rary--item map 'select-all "Select all" #'rary-select-all (and rary--order t))
+       (rary--item map 'search "Search the board..." #'rary-search (and rary--order t))
        (rary--item map 'fit-view "Fit view" #'rary-fit-view t)
        (rary--item map 'layout "Lay out" #'rary-layout (and rary--order t))
        (rary--item map 'minimap "Minimap" #'rary-toggle-minimap t
@@ -4619,6 +4630,174 @@ See `rary--nearest'.  Skip the nodes of kind `caption'.  Reveal the node."
         (message "Select one node")
       (when-let* ((to (rary--nearest from (rary--selectable-nodes) dir)))
         (rary--focus to)))))
+
+;;; Search and echo of the selection
+
+(defun rary--node-label (node)
+  "Return the title of NODE, else the first non-empty line of its text, or nil."
+  (seq-find (lambda (s) (not (string-empty-p s)))
+            (mapcar #'string-trim (cons (or (rary-node-title node) "")
+                                        (split-string (or (rary-node-text node) "") "\n")))))
+
+(defun rary--selection-echo ()
+  "Return the echo text of the selected nodes, or nil.
+One node gives its label (see `rary--node-label'), two or more nodes
+give \"N selected\", no node gives nil."
+  (pcase rary--selected-nodes
+    ('nil nil)
+    (`(,id) (rary--node-label (rary-node id)))
+    (ids (format "%d selected" (length ids)))))
+
+(defvar rary--search-board nil
+  "The board buffer of the running `rary-search', or nil.")
+
+(defun rary--echo-selection ()
+  "Show the selected node in the echo area.  See `rary-echo-selection'.
+Do nothing during `rary-search' and during a drag."
+  (when-let* (((and rary-echo-selection (not rary--search-board) (not track-mouse)))
+              (text (rary--selection-echo)))
+    (let ((message-log-max nil))
+      (message "%s" text))))
+
+(defun rary--reading-order (nodes)
+  "Return a new list of NODES in reading order.
+The rows go from top to bottom, and each row goes from left to right.
+A node is in a row when its top is 40 world units or less below the
+top of the first node of the row."
+  (let (rows)
+    (dolist (n (sort nodes :key #'rary-node-y))
+      (if (and rows (<= (- (rary-node-y n) (rary-node-y (car (last (car rows))))) 40))
+          (push n (car rows))
+        (push (list n) rows)))
+    (mapcan (lambda (row) (sort row :key #'rary-node-x)) (nreverse rows))))
+
+(defun rary--search-matches (string)
+  "Return the IDs of the nodes whose title or text contain STRING.
+The IDs are in reading order (see `rary--reading-order').  The nodes
+of kind `caption' do not count.  An empty STRING matches no node.  The
+case follows `case-fold-search', but an upper-case letter in STRING
+makes the search case sensitive, as in Isearch."
+  (unless (string-empty-p string)
+    (let ((case-fold-search (and case-fold-search (isearch-no-upper-case-p string nil)))
+          (re (regexp-quote string)))
+      (cl-loop for n in (rary--reading-order (rary--selectable-nodes))
+               when (cl-some (lambda (s) (and s (string-match-p re s)))
+                             (list (rary-node-title n) (rary-node-text n)))
+               collect (rary-node-id n)))))
+
+(defvar rary-search-history nil
+  "History of the strings of `rary-search'.")
+
+(defvar rary--search-backward nil
+  "Non-nil when the running `rary-search' starts at the last match.")
+(defvar rary--search-matches nil
+  "The node IDs that match the input of the running `rary-search'.")
+(defvar rary--search-index 0
+  "The index of the current match in `rary--search-matches'.")
+(defvar rary--search-overlay nil
+  "The overlay that shows the match count at the end of the minibuffer.")
+
+(defun rary--search-step (index)
+  "Make match INDEX, modulo the match count, the current match.
+Select the node and reveal it.  With no match, do nothing."
+  (when rary--search-matches
+    (setq rary--search-index (mod index (length rary--search-matches)))
+    (with-current-buffer rary--search-board
+      (rary--focus (rary-node (nth rary--search-index rary--search-matches))))))
+
+(defun rary--search-status (input)
+  "Return the status text of the search for INPUT.
+For example \" [2/5] Fix the parser\" or \" [no match]\".  An empty
+INPUT gives \"\"."
+  (cond ((string-empty-p input) "")
+        ((null rary--search-matches) " [no match]")
+        (t (format " [%d/%d] %s" (1+ rary--search-index) (length rary--search-matches)
+                   (or (with-current-buffer rary--search-board
+                         (rary--node-label (rary-node (nth rary--search-index
+                                                           rary--search-matches))))
+                       "")))))
+
+(defun rary--search-refresh ()
+  "Show the search status at the end of the minibuffer."
+  (move-overlay rary--search-overlay (point-max) (point-max))
+  (overlay-put rary--search-overlay 'after-string
+               (rary--search-status (minibuffer-contents-no-properties))))
+
+(defun rary--search-changed (&rest _)
+  "Search the board again for the minibuffer input and go to the first match.
+With `rary-search-backward', go to the last match."
+  (setq rary--search-matches (with-current-buffer rary--search-board
+                               (rary--search-matches (minibuffer-contents-no-properties))))
+  (rary--search-step (if rary--search-backward -1 0))
+  (rary--search-refresh))
+
+(defun rary--search-setup ()
+  "Prepare the minibuffer of `rary-search'."
+  (setq rary--search-overlay (make-overlay (point-max) (point-max)))
+  (add-hook 'after-change-functions #'rary--search-changed nil t))
+
+(defun rary--search-move (n)
+  "Go N matches forward in the running `rary-search', with a wrap.
+With an empty input, insert the last search string."
+  (if (and (string-empty-p (minibuffer-contents-no-properties)) rary-search-history)
+      (insert (car rary-search-history))
+    (rary--search-step (+ rary--search-index n))
+    (rary--search-refresh)))
+
+(defun rary-search-next ()
+  "Go to the next match of `rary-search'.  After the last, go to the first.
+With an empty input, use the last search string."
+  (interactive)
+  (rary--search-move 1))
+
+(defun rary-search-previous ()
+  "Go to the previous match of `rary-search'.  Before the first, go to the last.
+With an empty input, use the last search string."
+  (interactive)
+  (rary--search-move -1))
+
+(defvar-keymap rary-search-map
+  :parent minibuffer-local-map
+  "C-s" #'rary-search-next
+  "C-r" #'rary-search-previous)
+
+(defun rary-search (&optional backward)
+  "Search the title and the text of the nodes as you type.
+Read a string in the minibuffer.  At each change of the input, select
+the first node in reading order that contains it, and reveal it (see
+`rary--search-matches' for the case rule).  The end of the minibuffer
+shows the match count and the label of the match.
+\\<rary-search-map>\\[rary-search-next] goes to the next match, \\[rary-search-previous] to the previous one.  With an
+empty input, they use the last search string.  `RET' ends the search
+with the match selected.  `C-g' puts back the selection and the view
+of before the search.  With BACKWARD, start at the last match."
+  (interactive)
+  (rary--check)
+  (let ((rary--search-board (current-buffer))
+        (rary--search-backward backward)
+        (rary--search-matches nil)
+        (rary--search-index 0)
+        (rary--search-overlay nil)
+        (nodes rary--selected-nodes)
+        (edges rary--selected-edges)
+        (view (rary-view))
+        done)
+    (unwind-protect
+        (progn
+          (minibuffer-with-setup-hook #'rary--search-setup
+            (read-from-minibuffer "Search board: " nil rary-search-map nil 'rary-search-history))
+          (setq done t))
+      (when rary--search-overlay
+        (delete-overlay rary--search-overlay))
+      (unless done
+        (with-current-buffer rary--search-board
+          (rary-select nodes edges)
+          (apply #'rary-animate-view view))))))
+
+(defun rary-search-backward ()
+  "Run `rary-search' from the last match in reading order."
+  (interactive)
+  (rary-search t))
 
 (defun rary-nudge (dir)
   "Move the selected nodes by 10 world units in direction DIR.
@@ -4797,6 +4976,10 @@ motion and no angle: its scale is the start scale."
   "C-g" #'rary-select-none
   "<escape>" #'rary-select-none
   "<remap> <mark-whole-buffer>" #'rary-select-all
+  "C-s" #'rary-search
+  "<remap> <isearch-forward>" #'rary-search
+  "C-r" #'rary-search-backward
+  "<remap> <isearch-backward>" #'rary-search-backward
   "C-/" #'rary-undo
   "C-_" #'rary-undo
   "<remap> <undo>" #'rary-undo
@@ -4876,6 +5059,9 @@ Keys:
   \\[rary-zoom-out] move the view with a short animation.
 - \\[rary-layout] places the nodes with a force-directed layout.  Any input
   stops it.  \\[rary-undo] puts all nodes back.
+- \\[rary-search] searches the title and the text of the nodes as you type
+  and selects the match (\\[rary-search-backward] from the last match).  With
+  `rary-echo-selection', the echo area tells the selected node.
 - \\[rary-toggle-appearance] switches between the light and the dark appearance, as
   the round button at the top right does.  The background menu sets
   the appearance, the background color and the background pattern.
@@ -4912,6 +5098,7 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
   (add-hook 'window-buffer-change-functions #'rary--shown nil t)
   (add-function :after after-focus-change-function #'rary--focus-changed)
   (add-hook 'pre-command-hook #'rary--input nil t)
+  (add-hook 'rary-selection-changed-hook #'rary--echo-selection nil t)
   ;; The buffer text is the canvas glyph: never write it to a file.
   (add-hook 'write-contents-functions #'rary--refuse-write nil t)
   (add-hook 'enable-theme-functions #'rary--theme-changed)

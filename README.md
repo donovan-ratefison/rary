@@ -33,6 +33,7 @@ and checks its SHA-256 sum. No Emacs with canvas yet: see
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Keys and mouse](#keys-and-mouse)
+- [Search and screen readers](#search-and-screen-readers)
 - [Moving around](#moving-around)
 - [Guides and snapping](#guides-and-snapping)
 - [Context menu and clipboard](#context-menu-and-clipboard)
@@ -370,6 +371,7 @@ On a board:
 | `DEL`, `<delete>` | Delete the selected nodes and edges, after a confirmation. |
 | `TAB`, `S-TAB` | Select the next or the previous node. |
 | `M-<arrow>` | Select the nearest node in that direction. |
+| `C-s`, `C-r` | Search the title and the text of the nodes, from the first or from the last match. See [Search and screen readers](#search-and-screen-readers). |
 | `S-<arrow>` | Move the selected nodes by 10 units. |
 | `<arrow>` | Pan. |
 | `+`, `=`, `-` | Zoom in, zoom out. |
@@ -456,6 +458,43 @@ You can change the major mode of an editor, for example with
 node and its wrap state stay. An editor of a referenced heading stays
 narrowed to the heading and keeps the live sync. `M-x revert-buffer` in
 such an editor reverts the source file, and the editor stays on.
+
+## Search and screen readers
+
+You can find and follow the text of a board without the image.
+
+`C-s` (`rary-search`) reads a string in the minibuffer. At each change
+of the input, it selects the first node whose title or text contains
+the string, and it moves the view to show that node. The order is the
+reading order: the rows from top to bottom, and each row from left to
+right. Nodes whose tops are 40 world units or less apart are in the
+same row. The search reads the title and the source text of the node
+(Org or Markdown markup included). It skips the nodes of kind
+`caption`. The case follows `case-fold-search`, and an upper-case
+letter in the string makes the search case sensitive, as in Isearch.
+
+The end of the minibuffer shows the match count and the label of the
+match, for example ` [2/5] Fix the parser`, or ` [no match]`.
+
+| Key in the minibuffer | Action |
+|---|---|
+| `C-s` | Go to the next match. After the last match, go to the first. With an empty input, use the last search string. |
+| `C-r` | Go to the previous match. Before the first match, go to the last. With an empty input, use the last search string. |
+| `RET` | End the search. The match stays selected. |
+| `C-g` | End the search. The selection and the view of before the search come back. |
+
+`C-r` on the board (`rary-search-backward`) starts the search at the
+last match. The search history is in `rary-search-history`. The
+background context menu has the item "Search the board...".
+
+When the selection changes to one node, the echo area shows its title,
+or the first line of its text when it has no title. When two or more
+nodes are selected, it shows "N selected", for example "3 selected".
+A screen reader such as Emacspeak reads the echo area, so the user
+hears the selected node after a click, `TAB`, `M-<arrow>` or a search.
+The text is plain, and it does not go to the `*Messages*` buffer. A
+cleared selection shows nothing. The search and the drags show no
+echo. Set `rary-echo-selection` to nil to turn the echo off.
 
 ## Moving around
 
