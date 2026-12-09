@@ -1,7 +1,7 @@
 ;;; rary.el --- Node canvas boards drawn by a Rust module  -*- lexical-binding: t; -*-
 
 ;; Author: Donovan Ratefison
-;; Version: 0.3.0
+;; Version: 0.3.1
 ;; Package-Requires: ((emacs "32"))
 ;; Keywords: outlines, hypermedia
 ;; URL: https://github.com/donovan-ratefison/rary
@@ -4726,8 +4726,9 @@ INPUT gives \"\"."
 (defun rary--search-changed (&rest _)
   "Search the board again for the minibuffer input and go to the first match.
 With `rary-search-backward', go to the last match."
-  (setq rary--search-matches (with-current-buffer rary--search-board
-                               (rary--search-matches (minibuffer-contents-no-properties))))
+  (let ((input (minibuffer-contents-no-properties)))
+    (setq rary--search-matches (with-current-buffer rary--search-board
+                                 (rary--search-matches input))))
   (rary--search-step (if rary--search-backward -1 0))
   (rary--search-refresh))
 

@@ -66,6 +66,12 @@ In reading order: \"b\" (0, 10), \"a\" (300, 0), \"c\" (0, 200), \"d\"
     (should (equal (rary-selected-nodes) '("b")))
     (should (equal rary-search-history '("parser")))))
 
+(ert-deftest rary-search-test-reads-input ()
+  "The search reads the minibuffer input, not the text of the board buffer."
+  (rary-search-test--with-board
+    (execute-kbd-macro (kbd "C-s a l p RET"))
+    (should (equal (rary-selected-nodes) '("a")))))
+
 (ert-deftest rary-search-test-next-and-wrap ()
   "C-s goes to the next match and wraps; C-r goes back."
   (rary-search-test--with-board

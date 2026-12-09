@@ -5,6 +5,12 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+### Fixed
+
+- `rary-search` reads the input of the minibuffer. Before, it read the text of the board buffer, so each node with a space in its title or text matched: "quote" gave `[1/6]` on a board of 6 cards.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
