@@ -3,6 +3,12 @@
 All notable changes to this project are in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A board shows no line numbers, also with `global-display-line-numbers-mode` on. Before, the line numbers took a part of the window width, and the right part of the canvas went outside the window.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

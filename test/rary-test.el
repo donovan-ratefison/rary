@@ -36,6 +36,19 @@
          (with-current-buffer buf ,@body)
        (kill-buffer buf))))
 
+(defvar display-line-numbers-mode)
+
+(ert-deftest rary-test-mode-no-line-numbers ()
+  "A board shows no line numbers, also with the global mode on."
+  (let ((global global-display-line-numbers-mode))
+    (unwind-protect
+        (progn
+          (global-display-line-numbers-mode 1)
+          (rary-test--with-board
+            (should display-line-numbers-mode)
+            (should-not display-line-numbers)))
+      (global-display-line-numbers-mode (if global 1 -1)))))
+
 (ert-deftest rary-test-node-add-update-delete ()
   (rary-test--with-board
     (should (equal (rary-add-node :id "a" :title "A" :text "body") "a"))

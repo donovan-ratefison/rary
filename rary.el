@@ -4889,6 +4889,9 @@ nodes fade in.  Set `rary-animate' to nil to turn them off.
               truncate-lines t
               left-fringe-width 0
               right-fringe-width 0
+              ;; No line numbers, also with `global-display-line-numbers-mode':
+              ;; they take a part of the body width that the canvas fills.
+              display-line-numbers-type nil
               buffer-display-table (make-display-table))
   ;; A narrow truncation glyph: Emacs keeps its width free at the right.
   (set-display-table-slot buffer-display-table 'truncation
